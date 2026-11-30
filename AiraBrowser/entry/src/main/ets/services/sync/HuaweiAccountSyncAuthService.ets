@@ -70,7 +70,7 @@ class AgcHuaweiAccountSyncAuthAdapter implements HuaweiAccountSyncAuthAdapter {
         if (isMissingOrUnauthorizedCachedSession(detail)) {
           return;
         }
-        throw error;
+        throw error as Error;
       });
   }
 
