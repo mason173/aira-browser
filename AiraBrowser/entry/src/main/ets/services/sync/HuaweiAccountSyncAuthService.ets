@@ -65,9 +65,9 @@ class AgcHuaweiAccountSyncAuthAdapter implements HuaweiAccountSyncAuthAdapter {
   async resetSignInState(): Promise<void> {
     const auth = await this.resolveAuth();
     return auth.signOut()
-      .catch((error: Error) => {
+      .catch((error: Object) => {
         const detail = error as HuaweiAccountSyncErrorDetail;
-        if (detail.code === 1210002 || detail.message === 'no user signed in.') {
+        if (isMissingOrUnauthorizedCachedSession(detail)) {
           return;
         }
         throw error;
@@ -77,6 +77,9 @@ class AgcHuaweiAccountSyncAuthAdapter implements HuaweiAccountSyncAuthAdapter {
   async getCurrentIdentity(): Promise<HuaweiAccountSyncIdentity | undefined> {
     const auth = await this.resolveAuth();
     const user = await auth.getCurrentUser().catch((error: Object) => {
+      if (isMissingOrUnauthorizedCachedSession(error as HuaweiAccountSyncErrorDetail)) {
+        return null;
+      }
       throw HuaweiAccountOperationError.from('cached-user-read', error);
     });
     if (user === null) {
@@ -416,6 +419,12 @@ export class HuaweiAccountSyncAuthService implements HuaweiAccountAccessTokenPro
 interface HuaweiAccountSyncErrorDetail {
   code?: number | string;
   message?: string;
+}
+
+function isMissingOrUnauthorizedCachedSession(error: HuaweiAccountSyncErrorDetail): boolean {
+  const code = Number(error.code);
+  const message = String(error.message || '').trim().toLowerCase();
+  return code === 1210002 || code === 401 || message === 'no user signed in.';
 }
 
 interface HuaweiAccountSyncAccessToken {
