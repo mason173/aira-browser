@@ -1,13 +1,14 @@
 import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
+import { common } from '@kit.AbilityKit';
 import { uniformTypeDescriptor } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { fileIo, fileUri } from '@kit.CoreFileKit';
+import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { systemShare } from '@kit.ShareKit';
-import { webview } from '@kit.ArkWeb';
+import { WebCookieHeaderService } from './WebCookieHeaderService';
 import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
 import { resolveAppResourceText } from '../../core/resources/AppResourceText';
 
@@ -22,6 +23,7 @@ const WEB_IMAGE_CONTEXT_LOG_TAG: string = 'AiraWebImageContext';
 export interface WebImageContextActionInput {
   imageUrl: string;
   pageUrl?: string;
+  incognito: boolean;
   title?: string;
 }
 
@@ -39,6 +41,31 @@ interface WebImageContextCachedFile {
 }
 
 export class WebImageContextActionService {
+  private readonly cookieHeaderService: WebCookieHeaderService = new WebCookieHeaderService();
+
+  async saveAs(context: common.UIAbilityContext, input: WebImageContextActionInput): Promise<WebImageContextActionResult> {
+    try {
+      const data = await this.fetchImageBytes(input);
+      const extension = this.resolveImageExtension(input.imageUrl, data);
+      const title = this.resolveImageTitle(input.title ?? '', input.imageUrl);
+      const documentPicker = new picker.DocumentViewPicker(context);
+      const uris = await documentPicker.save({
+        newFileNames: [`${title}.${extension}`],
+        fileSuffixChoices: [`.${extension}`]
+      });
+      const targetUri = uris[0]?.trim() ?? '';
+      if (targetUri.length === 0) {
+        return { ok: false, message: resolveAppResourceText($r('app.string.context_menu_image_not_saved')) };
+      }
+      const target = await fileIo.open(targetUri, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      await this.writeAndCloseImageFile(target, data);
+      return { ok: true, message: resolveAppResourceText($r('app.string.context_menu_image_saved_to_file')) };
+    } catch (error) {
+      this.logActionFailure('save_image_as', error);
+      return { ok: false, message: resolveAppResourceText($r('app.string.context_menu_image_save_failed')) };
+    }
+  }
+
   async saveToGallery(input: WebImageContextActionInput): Promise<WebImageContextActionResult> {
     try {
       const file = await this.prepareImageFile(input);
@@ -58,7 +85,7 @@ export class WebImageContextActionService {
       if (destinationUri.length === 0 || destinationUri.indexOf('-') === 0) {
         throw new Error(`invalid-gallery-uri:${destinationUri}`);
       }
-      await this.writeDataToUri(destinationUri, file.data);
+      await this.writeAndCloseImageFile(await this.openWritableUri(destinationUri), file.data);
       hilog.info(WEB_IMAGE_CONTEXT_LOG_DOMAIN, WEB_IMAGE_CONTEXT_LOG_TAG,
         'save_to_gallery wrote uri=%{public}s bytes=%{public}d ext=%{public}s',
         destinationUri, file.data.byteLength, file.extension);
@@ -79,7 +106,7 @@ export class WebImageContextActionService {
     let imageSource: image.ImageSource | undefined = undefined;
     let pixelMap: image.PixelMap | undefined = undefined;
     try {
-      const bytes = await this.fetchImageBytes(input.imageUrl, input.pageUrl ?? '');
+      const bytes = await this.fetchImageBytes(input);
       imageSource = image.createImageSource(bytes);
       pixelMap = await imageSource.createPixelMap({
         editable: false
@@ -139,9 +166,9 @@ export class WebImageContextActionService {
     if (imageUrl.length === 0) {
       throw new Error('empty-image-url');
     }
-    const bytes = await this.fetchImageBytes(imageUrl, input.pageUrl ?? '');
+    const bytes = await this.fetchImageBytes(input);
     const extension = this.resolveImageExtension(imageUrl, bytes);
-    const title = this.resolveImageTitle(input.title ?? '', imageUrl, extension);
+    const title = this.resolveImageTitle(input.title ?? '', imageUrl);
     const path = `${this.getCacheDir()}/${this.hashString(imageUrl)}-${Date.now()}.${extension}`;
     await this.writeFile(path, bytes);
     return {
@@ -153,8 +180,9 @@ export class WebImageContextActionService {
     };
   }
 
-  private async fetchImageBytes(imageUrl: string, pageUrl: string): Promise<ArrayBuffer> {
-    if (imageUrl.trim().toLowerCase().indexOf('data:image/') === 0) {
+  private async fetchImageBytes(input: WebImageContextActionInput): Promise<ArrayBuffer> {
+    const imageUrl = input.imageUrl.trim();
+    if (imageUrl.toLowerCase().indexOf('data:image/') === 0) {
       return this.decodeDataImageUrl(imageUrl);
     }
     const request = new AiraSystemHttpRequest('image_action');
@@ -164,8 +192,8 @@ export class WebImageContextActionService {
         expectDataType: http.HttpDataType.ARRAY_BUFFER,
         connectTimeout: WEB_IMAGE_CONTEXT_REQUEST_TIMEOUT_MS,
         readTimeout: WEB_IMAGE_CONTEXT_REQUEST_TIMEOUT_MS,
-        usingCache: true,
-        header: this.buildRequestHeaders(imageUrl, pageUrl)
+        usingCache: !input.incognito,
+        header: this.buildRequestHeaders(imageUrl, input.pageUrl ?? '', input.incognito)
       });
       if (response.responseCode < 200 || response.responseCode >= 300 || !(response.result instanceof ArrayBuffer)) {
         throw new Error('image-http-failed');
@@ -177,7 +205,7 @@ export class WebImageContextActionService {
     }
   }
 
-  private buildRequestHeaders(imageUrl: string, pageUrl: string): Record<string, string> {
+  private buildRequestHeaders(imageUrl: string, pageUrl: string, incognito: boolean): Record<string, string> {
     const headers: Record<string, string> = {
       'Accept': 'image/avif,image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8,*/*;q=0.4',
       'User-Agent': 'AiraBrowser/1.0'
@@ -186,35 +214,18 @@ export class WebImageContextActionService {
     if (referer.length > 0 && referer !== imageUrl.trim()) {
       headers['Referer'] = referer;
     }
-    const cookie = this.resolveCookieHeader(imageUrl);
-    if (cookie.length > 0) {
-      headers['Cookie'] = cookie;
-    }
+    this.cookieHeaderService.putCookieHeaderIfAbsent(headers, imageUrl, incognito);
     return headers;
-  }
-
-  private resolveCookieHeader(url: string): string {
-    try {
-      return webview.WebCookieManager.fetchCookieSync(url, false).trim();
-    } catch (_error) {
-      return '';
-    }
   }
 
   private async writeFile(path: string, data: ArrayBuffer): Promise<void> {
     this.assertImagePayload(data);
     await this.ensureCacheDir();
     const file = await fileIo.open(path, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
-    try {
-      await fileIo.write(file.fd, data);
-    } finally {
-      await fileIo.close(file);
-    }
+    await this.writeAndCloseImageFile(file, data);
   }
 
-  private async writeDataToUri(uri: string, data: ArrayBuffer): Promise<void> {
-    this.assertImagePayload(data);
-    const file = await this.openWritableUri(uri);
+  private async writeAndCloseImageFile(file: fileIo.File, data: ArrayBuffer): Promise<void> {
     try {
       let offset = 0;
       while (offset < data.byteLength) {
@@ -225,7 +236,7 @@ export class WebImageContextActionService {
           length: chunk.byteLength
         });
         if (written <= 0) {
-          throw new Error('gallery-write-stalled');
+          throw new Error('image-write-stalled');
         }
         offset += written;
       }
@@ -385,11 +396,11 @@ export class WebImageContextActionService {
     return uniformTypeDescriptor.UniformDataType.IMAGE;
   }
 
-  private resolveImageTitle(title: string, imageUrl: string, extension: string): string {
-    const fileName = this.resolveFileNameFromUrl(imageUrl);
-    const fileTitle = this.stripKnownExtension(fileName);
+  private resolveImageTitle(title: string, imageUrl: string): string {
+    const fileName = imageUrl.slice(0, 5).toLowerCase() === 'data:' ? '' : this.resolveFileNameFromUrl(imageUrl);
+    const fileTitle = this.sanitizeAssetTitle(this.stripKnownExtension(fileName));
     if (fileTitle.length > 0) {
-      return this.sanitizeAssetTitle(fileTitle);
+      return fileTitle;
     }
     const normalizedTitle = this.sanitizeAssetTitle(title);
     if (normalizedTitle.length > 0) {

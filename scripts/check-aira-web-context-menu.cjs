@@ -13,11 +13,11 @@ const inertModule = new Proxy({}, { get: () => class {} });
 const cache = new Map();
 const baseline = process.argv.includes('--baseline');
 
-function load(relativePath) {
+function load(relativePath, modules) {
   const filename = path.join(sourceRoot, relativePath);
-  if (cache.has(filename)) return cache.get(filename);
+  if (!modules && cache.has(filename)) return cache.get(filename);
   const exports = {};
-  cache.set(filename, exports);
+  if (!modules) cache.set(filename, exports);
   let source = fs.readFileSync(filename, 'utf8');
   if (baseline && !filename.endsWith('WebLinkTextScriptService.ets')) {
     source = execFileSync('git', ['show', 'HEAD:' + path.relative(path.resolve(__dirname, '..'), filename)],
@@ -29,6 +29,7 @@ function load(relativePath) {
   vm.runInNewContext(compiled, {
     exports, console, px2vp: value => value / 3, vp2px: value => value * 3, $r: value => value,
     require(name) {
+      if (modules && name in modules) return modules[name];
       if (name.endsWith('/AppResourceText')) return { resolveAppResourceText: value => value };
       if (name.endsWith('/BrowserWindowRuntime')) return {
         BrowserWindowRuntime: { resolveActiveShellPresentationSurface: () => 'compact' }
@@ -52,7 +53,7 @@ const { BrowserWebEventHostCoordinator } = load('core/browser/BrowserWebEventHos
 const { buildGenerationBoundHostedWebNodeCallbacks } = load('core/browser/BrowserHostedWebNodeGenerationCallbacks.ets');
 const textService = new WebLinkTextScriptService();
 const linkUrl = 'https://example.test/article';
-const facts = { activeTabId: 'source', showPageErrorSurface: false, tabTitle: 'Entire page title', currentTitle: '',
+const facts = { context: { id: 'source-window' }, activeTabId: 'source', showPageErrorSurface: false, tabTitle: 'Entire page title', currentTitle: '',
   pageUrl: 'https://page.example.test/', privacyMode: 'normal', dataScope: 'persistent',
   viewport: { rootWidthVp: 390, rootHeightVp: 844, hostedWebLayerMeasured: true,
     hostedWebLayerLeftVp: 0, hostedWebLayerTopVp: 48, hostedWebLayerWidthVp: 390,
@@ -626,7 +627,7 @@ async function main() {
     assert.equal(textService.parseText(JSON.stringify('Line one\nLine two')), 'Line one\nLine two');
   });
 
-  await check('image menus retain image actions without attempting to extract link text', () => {
+  await check('desktop image menus add Save as and route it to the originating window', async () => {
     let reads = 0;
     const f = fixture(() => { reads += 1; return Promise.resolve('"text"'); });
     f.event.param.getSourceUrl = () => 'https://example.test/image.png';
@@ -635,7 +636,66 @@ async function main() {
     f.show();
     assert.equal(f.presentation.state.kind, 'image');
     assert.deepEqual(Array.from(f.presentation.state.items, item => item.action), ['save_image', 'copy_image', 'share_image']);
+    f.menu.resolveOverlayPresentation = () => 'desktop';
+    f.show();
+    assert.deepEqual(Array.from(f.presentation.state.items, item => item.action),
+      ['save_image', 'save_image_as', 'copy_image', 'share_image']);
+    f.menu.imageActionService = { async saveAs(context, input) {
+      assert.equal(context, facts.context);
+      assert.equal(input.imageUrl, 'https://example.test/image.png');
+      return { ok: true, message: 'Saved' };
+    } };
+    f.select('save_image_as');
+    await flush();
+    assert.deepEqual(f.toasts, ['Saved']);
     assert.equal(reads, 0);
+  });
+
+  await check('Save as suggests the image format and writes the original bytes only to the chosen file', async () => {
+    const uri = 'file://docs/renamed.gif';
+    const opened = [], writes = [], closed = [], names = [];
+    let selection = [uri];
+    const fileIo = {
+      OpenMode: { WRITE_ONLY: 1, TRUNC: 2 },
+      async open(target, mode) { opened.push([target, mode]); return { fd: 8 }; },
+      async write(fd, data, options) {
+        assert.equal(fd, 8);
+        assert.equal(options.offset, writes.length);
+        const chunk = Buffer.from(data).subarray(0, 4);
+        writes.push(...chunk);
+        return chunk.length;
+      },
+      async close(file) { closed.push(file.fd); }
+    };
+    class DocumentViewPicker {
+      constructor(context) { assert.equal(context, facts.context); }
+      async save(options) { names.push(options.newFileNames[0]); return selection; }
+    }
+    const { WebImageContextActionService } = load('services/web/WebImageContextActionService.ets', {
+      '@kit.CoreFileKit': { picker: { DocumentViewPicker }, fileIo },
+      '@kit.PerformanceAnalysisKit': { hilog: { warn() {} } }
+    });
+    const service = new WebImageContextActionService();
+    const bytes = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+    const input = { imageUrl: 'data:image/gif;base64,' + bytes.toString('base64'), title: 'My:picture', incognito: false };
+    const result = await service.saveAs(facts.context, input);
+    assert.equal(result.message, 'app.string.context_menu_image_saved_to_file');
+    assert.deepEqual(names, ['My_picture.gif']);
+    assert.deepEqual(Buffer.from(writes), bytes);
+    assert.deepEqual(opened, [[uri, 3]]);
+    assert.deepEqual(closed, [8]);
+
+    selection = [];
+    service.fetchImageBytes = async () => Uint8Array.from(bytes).buffer;
+    const cancelled = await service.saveAs(facts.context, { ...input, imageUrl: 'https://example.test/cat%20photo.jpg?size=2' });
+    assert.equal(names.at(-1), 'cat photo.gif');
+    assert.equal(cancelled.message, 'app.string.context_menu_image_not_saved');
+    assert.equal(opened.length, 1);
+
+    selection = [uri];
+    fileIo.write = async () => 0;
+    assert.equal((await service.saveAs(facts.context, input)).message, 'app.string.context_menu_image_save_failed');
+    assert.deepEqual(closed, [8, 8]);
   });
   if (failures > 0) process.exitCode = 1;
 }

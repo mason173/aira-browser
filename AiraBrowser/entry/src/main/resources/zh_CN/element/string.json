@@ -21901,6 +21901,10 @@
       "value": "保存至图库"
     },
     {
+      "name": "context_menu_save_image_as",
+      "value": "另存为…"
+    },
+    {
       "name": "context_menu_copy_image",
       "value": "复制图片"
     },
@@ -21947,6 +21951,10 @@
     {
       "name": "context_menu_image_saved",
       "value": "已保存至图库。"
+    },
+    {
+      "name": "context_menu_image_saved_to_file",
+      "value": "图片已保存。"
     },
     {
       "name": "context_menu_image_save_failed",

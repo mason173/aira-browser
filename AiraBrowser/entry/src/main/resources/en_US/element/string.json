@@ -21901,6 +21901,10 @@
       "value": "Save to gallery"
     },
     {
+      "name": "context_menu_save_image_as",
+      "value": "Save as…"
+    },
+    {
       "name": "context_menu_copy_image",
       "value": "Copy image"
     },
@@ -21947,6 +21951,10 @@
     {
       "name": "context_menu_image_saved",
       "value": "Saved to gallery."
+    },
+    {
+      "name": "context_menu_image_saved_to_file",
+      "value": "Image saved."
     },
     {
       "name": "context_menu_image_save_failed",

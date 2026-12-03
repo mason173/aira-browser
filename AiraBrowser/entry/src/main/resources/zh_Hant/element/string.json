@@ -21901,6 +21901,10 @@
       "value": "儲存至相簿"
     },
     {
+      "name": "context_menu_save_image_as",
+      "value": "另存新檔…"
+    },
+    {
       "name": "context_menu_copy_image",
       "value": "複製圖片"
     },
@@ -21947,6 +21951,10 @@
     {
       "name": "context_menu_image_saved",
       "value": "已儲存至相簿。"
+    },
+    {
+      "name": "context_menu_image_saved_to_file",
+      "value": "圖片已儲存。"
     },
     {
       "name": "context_menu_image_save_failed",

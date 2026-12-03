@@ -1,3 +1,4 @@
+import { common } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
 import { resolveAppResourceText } from '../resources/AppResourceText';
 import { BrowserDataScope, BrowserSessionPrivacyMode } from '../../common/models/BrowserModels';
@@ -41,6 +42,7 @@ export type WebLinkContextMenuAction =
   'download_link' |
   'run_userscript' |
   'save_image' |
+  'save_image_as' |
   'copy_image' |
   'share_image';
 
@@ -102,6 +104,7 @@ export interface WebContextMenuViewportFacts {
 }
 
 export interface WebContextMenuSessionFacts {
+  context: common.UIAbilityContext;
   activeTabId: string;
   showPageErrorSurface: boolean;
   tabTitle: string;
@@ -461,6 +464,7 @@ export class WebLinkContextMenuCoordinator {
     }
     switch (item.action) {
       case 'save_image':
+      case 'save_image_as':
       case 'copy_image':
       case 'share_image':
         this.applyResult(this.buildResult([], this.executeImageAction(item.action, state, facts)));
@@ -543,6 +547,16 @@ export class WebLinkContextMenuCoordinator {
     const title = request.pageTitle.trim().length > 0
       ? request.pageTitle.trim()
       : resolveAppResourceText($r('app.string.context_menu_web_image'));
+    const items: WebLinkContextMenuItem[] = [
+      { action: 'save_image', label: resolveAppResourceText($r('app.string.context_menu_save_to_gallery')), group: 'image' }
+    ];
+    if (this.resolveOverlayPresentation() === 'desktop') {
+      items.push({ action: 'save_image_as', label: resolveAppResourceText($r('app.string.context_menu_save_image_as')), group: 'image' });
+    }
+    items.push(
+      { action: 'copy_image', label: resolveAppResourceText($r('app.string.context_menu_copy_image')), group: 'image' },
+      { action: 'share_image', label: resolveAppResourceText($r('app.string.context_menu_share_image')), group: 'image' }
+    );
     return {
       visible: true,
       kind: 'image',
@@ -551,11 +565,7 @@ export class WebLinkContextMenuCoordinator {
       title: title,
       x: this.safeNumber(() => request.event.param.x()),
       y: this.safeNumber(() => request.event.param.y()),
-      items: [
-        { action: 'save_image', label: resolveAppResourceText($r('app.string.context_menu_save_to_gallery')), group: 'image' },
-        { action: 'copy_image', label: resolveAppResourceText($r('app.string.context_menu_copy_image')), group: 'image' },
-        { action: 'share_image', label: resolveAppResourceText($r('app.string.context_menu_share_image')), group: 'image' }
-      ]
+      items: items
     };
   }
 
@@ -715,18 +725,21 @@ export class WebLinkContextMenuCoordinator {
   }
 
   private executeImageAction(
-    action: 'save_image' | 'copy_image' | 'share_image',
+    action: 'save_image' | 'save_image_as' | 'copy_image' | 'share_image',
     state: WebLinkContextMenuState,
     facts: WebContextMenuSessionFacts
   ): Promise<WebContextMenuEffect[]> {
     const input: WebImageContextActionInput = {
       imageUrl: state.url,
       pageUrl: facts.pageUrl,
+      incognito: this.isPrivateBoundary(facts.privacyMode, facts.dataScope),
       title: state.title
     };
     let task: Promise<WebImageContextActionResult>;
     if (action === 'save_image') {
       task = this.imageActionService.saveToGallery(input);
+    } else if (action === 'save_image_as') {
+      task = this.imageActionService.saveAs(facts.context, input);
     } else if (action === 'copy_image') {
       task = this.imageActionService.copyImage(input);
     } else {

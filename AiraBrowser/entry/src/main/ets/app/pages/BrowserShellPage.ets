@@ -11857,6 +11857,7 @@ struct BrowserShellPage {
   private buildWebContextMenuSessionFacts(tabId: string): WebContextMenuSessionFacts {
     const tab = this.tabManager.getTab(this.tabs, tabId);
     return {
+      context: this.getAbilityContext(),
       activeTabId: this.activeTabId,
       showPageErrorSurface: this.showPageErrorSurface,
       tabTitle: tab?.title ?? '',
