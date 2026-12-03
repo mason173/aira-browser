@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.9.11 (1000601)
+
+2026-12-03
+
+Keep your place when unfolding your phone and reach older sites and router settings more reliably.
+
+- Continue reading from the same position when switching from the cover screen to the inner screen.
+- Public sites use HTTPS first. Local routers open with the protocol you enter. Turn on strict HTTPS mode to get a prompt before falling back to HTTP.
+- When external apps are blocked, links to sites such as Zhihu open in the browser.
+- View Mermaid diagrams offline in Markdown documents.
+
 ## 3.9.9 (1000595)
 
 2026-11-23
