@@ -79,6 +79,87 @@
     }
   }
 
+  function renderMermaidDiagrams() {
+    if (document.body.classList.contains('code-preview')) return;
+    var blocks = Array.from(document.querySelectorAll('#markdown-root pre > code[class~="language-mermaid" i]'))
+      .filter(function (code) { return code.textContent.length <= 50000; });
+    if (!blocks.length) return;
+
+    var rendererUrl = new URL('markdown-mermaid.html', document.currentScript.src).href;
+    var frame;
+    var channel;
+    var remaining = blocks.length;
+    var observer;
+    function finish() {
+      if (observer) observer.disconnect();
+      channel.port1.close();
+      frame.remove();
+    }
+
+    function accept(event) {
+      var result = event.data;
+      if (result.unavailable) {
+        finish();
+        return;
+      }
+      var code = blocks[result.index];
+      if (result.svg) {
+        var figure = document.createElement('figure');
+        figure.className = 'markdown-diagram';
+        figure.style.setProperty('--diagram-width', Math.ceil(result.width) + 'px');
+        var image = new Image();
+        image.alt = result.title || code.textContent;
+        var url = URL.createObjectURL(new Blob([result.svg], { type: 'image/svg+xml' }));
+        image.onload = function () {
+          figure.appendChild(image);
+          code.parentElement.replaceWith(figure);
+          URL.revokeObjectURL(url);
+        };
+        image.onerror = function () { URL.revokeObjectURL(url); };
+        image.src = url;
+      }
+      if (--remaining === 0) finish();
+    }
+
+    function enqueue(code, index) {
+      if (!frame) {
+        channel = new MessageChannel();
+        channel.port1.onmessage = accept;
+        frame = document.createElement('iframe');
+        frame.className = 'markdown-diagram-renderer';
+        frame.tabIndex = -1;
+        frame.setAttribute('aria-hidden', 'true');
+        frame.setAttribute('sandbox', 'allow-scripts');
+        frame.onload = function () {
+          var scheme = getComputedStyle(document.documentElement).colorScheme;
+          var dark = scheme === 'dark' || (scheme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+          frame.contentWindow.postMessage({ dark: dark }, '*', [channel.port2]);
+        };
+        frame.src = rendererUrl;
+        document.body.appendChild(frame);
+      }
+      channel.port1.postMessage({ index: index, source: code.textContent });
+    }
+
+    if (typeof IntersectionObserver !== 'function') {
+      blocks.forEach(enqueue);
+      return;
+    }
+    var indexByBlock = new Map();
+    observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (!entry.isIntersecting) return;
+        observer.unobserve(entry.target);
+        enqueue(entry.target, indexByBlock.get(entry.target));
+      });
+    }, { rootMargin: '500px' });
+    blocks.forEach(function (code, index) {
+      indexByBlock.set(code, index);
+      observer.observe(code);
+    });
+  }
+
   renderMarkdownDocument();
+  renderMermaidDiagrams();
   highlightMarkdownCodeBlocks();
 })();

@@ -16,6 +16,8 @@ components retain their own licenses and notices.
   Provenance, the ported formula mapping, and the MIT license text are at
   `docs/research/stack-swipe-deck-port.md`. The upstream repository declares MIT in its README and
   does not ship a separate license file.
+- **Mermaid 12.4.1** (MIT) renders diagrams in Markdown previews. The unmodified browser bundle and license from the
+  `mermaid@12.4.1` npm package are shipped as `mermaid.min.js` and `mermaid-LICENSE.txt` in the HarmonyOS raw resources.
 - **adblock-rust 0.13.2** is distributed under MPL-2.0. Its pinned source, transitive dependency inventory, redirect
   resource notice, and packaged license texts are described in
   `AiraBrowser/entry/src/main/cpp/rust/aira_adblock_core/NOTICE.md`.

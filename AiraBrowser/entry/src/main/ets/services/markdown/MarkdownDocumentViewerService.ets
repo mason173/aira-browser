@@ -493,6 +493,24 @@ figure img {
   max-width: 100%;
   height: auto;
 }
+.markdown-diagram {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.markdown-diagram img {
+  width: 100%;
+  max-width: var(--diagram-width);
+  min-width: calc(var(--diagram-width) * 0.8);
+}
+.markdown-diagram-renderer {
+  position: absolute;
+  left: -10000px;
+  top: 0;
+  width: 100%;
+  height: 1px;
+  visibility: hidden;
+  border: 0;
+}
 figcaption {
   margin-top: 6px;
   color: var(--muted);
