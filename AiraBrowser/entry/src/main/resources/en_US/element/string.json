@@ -15573,6 +15573,10 @@
       "value": "Enter the server address."
     },
     {
+      "name": "settings_app_proxy_validation_socks_credentials",
+      "value": "Enter both a username and a password for SOCKS5, up to 255 UTF-8 bytes each. Leave both blank for a proxy without authentication."
+    },
+    {
       "name": "settings_app_proxy_validation_port",
       "value": "The port must be between 1 and 65535."
     },
@@ -24067,6 +24071,62 @@
     {
       "name": "app_recommendation_subdock_review_spending_message",
       "value": "I track monthly and annual plans together and check what I spent at the end of the month."
+    },
+    {
+      "name": "app_recommendation_weiguangmusic_name",
+      "value": "Weiguang Music"
+    },
+    {
+      "name": "app_recommendation_weiguangmusic_tagline",
+      "value": "Organize music from your device and NAS in one library"
+    },
+    {
+      "name": "app_recommendation_weiguangmusic_library",
+      "value": "Browse by album or artist"
+    },
+    {
+      "name": "app_recommendation_weiguangmusic_lyrics",
+      "value": "Follow along with synced lyrics"
+    },
+    {
+      "name": "app_recommendation_weiguangmusic_playlists",
+      "value": "Build playlists from your favorite tracks"
+    },
+    {
+      "name": "app_recommendation_weiguangmusic_faq_title",
+      "value": "Where does the music come from?"
+    },
+    {
+      "name": "app_recommendation_weiguangmusic_faq_text",
+      "value": "Import audio files from your device or connect your own NAS or music server."
+    },
+    {
+      "name": "app_recommendation_toki_name",
+      "value": "Toki Authenticator"
+    },
+    {
+      "name": "app_recommendation_toki_tagline",
+      "value": "Generate and manage two-factor codes on your device"
+    },
+    {
+      "name": "app_recommendation_toki_codes",
+      "value": "Generate codes offline"
+    },
+    {
+      "name": "app_recommendation_toki_groups",
+      "value": "Organize and search accounts"
+    },
+    {
+      "name": "app_recommendation_toki_backup",
+      "value": "Export encrypted backups"
+    },
+    {
+      "name": "app_recommendation_toki_faq_title",
+      "value": "How do I move to a new phone?"
+    },
+    {
+      "name": "app_recommendation_toki_faq_text",
+      "value": "Export an encrypted backup on your old phone, then import the file on the new phone and enter your backup password."
     },
     {
       "name": "app_recommendation_aira_tagline",

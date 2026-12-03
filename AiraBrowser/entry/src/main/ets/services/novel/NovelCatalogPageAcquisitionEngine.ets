@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { webview } from '@kit.ArkWeb';
 import { AiraHttpRequestCancelledError, sharedAiraHttpRequestGate } from '../network/AiraHttpRequestGate';
@@ -133,7 +134,7 @@ export class NovelCatalogPageAcquisitionEngine {
   private async fetchJson(url: string, referer: string): Promise<string> {
     // Catalog paging is speculative prefetch, so it shares the novel ceiling and may be abandoned on background.
     return await sharedAiraHttpRequestGate.run('novel', 'background', async (): Promise<string> => {
-      const request = http.createHttp();
+      const request = new AiraSystemHttpRequest('reader');
       try {
         const response = await request.request(url, {
           method: http.RequestMethod.GET,

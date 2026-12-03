@@ -471,6 +471,92 @@ function airaEntry(): AppRecommendationEntry {
   };
 }
 
+function weiguangMusicEntry(): AppRecommendationEntry {
+  return {
+    id: 'weiguangmusic',
+    storeId: 'com.weiguang.music',
+    icon: $r('app.media.app_recommendation_weiguangmusic'),
+    name: $r('app.string.app_recommendation_weiguangmusic_name'),
+    tagline: $r('app.string.app_recommendation_weiguangmusic_tagline'),
+    badges: [],
+    featuresTitle: $r('app.string.app_recommendation_key_features_title'),
+    features: [
+      {
+        key: 'library',
+        title: $r('app.string.app_recommendation_weiguangmusic_library'),
+        icon: $r('app.media.app_recommendation_ic_music'),
+        plate: $r('app.color.app_recommendation_feature_blue')
+      },
+      {
+        key: 'lyrics',
+        title: $r('app.string.app_recommendation_weiguangmusic_lyrics'),
+        icon: $r('app.media.app_recommendation_focus_play'),
+        plate: $r('app.color.app_recommendation_feature_purple')
+      },
+      {
+        key: 'playlists',
+        title: $r('app.string.app_recommendation_weiguangmusic_playlists'),
+        icon: $r('app.media.app_recommendation_inbox_fill'),
+        plate: $r('app.color.app_recommendation_feature_orange')
+      }
+    ],
+    reviewsTitle: '',
+    reviews: [],
+    faqsTitle: $r('app.string.app_recommendation_faq_title'),
+    faqs: [
+      {
+        key: 'faq_title',
+        icon: $r('app.media.app_recommendation_ic_laptop'),
+        title: $r('app.string.app_recommendation_weiguangmusic_faq_title'),
+        text: $r('app.string.app_recommendation_weiguangmusic_faq_text')
+      }
+    ]
+  };
+}
+
+function tokiEntry(): AppRecommendationEntry {
+  return {
+    id: 'toki',
+    storeId: 'com.toki.authenticator',
+    icon: $r('app.media.app_recommendation_toki'),
+    name: $r('app.string.app_recommendation_toki_name'),
+    tagline: $r('app.string.app_recommendation_toki_tagline'),
+    badges: [],
+    featuresTitle: $r('app.string.app_recommendation_key_features_title'),
+    features: [
+      {
+        key: 'codes',
+        title: $r('app.string.app_recommendation_toki_codes'),
+        icon: $r('app.media.app_recommendation_timer_01'),
+        plate: $r('app.color.app_recommendation_feature_blue')
+      },
+      {
+        key: 'groups',
+        title: $r('app.string.app_recommendation_toki_groups'),
+        icon: $r('app.media.grid_view'),
+        plate: $r('app.color.app_recommendation_feature_purple')
+      },
+      {
+        key: 'backup',
+        title: $r('app.string.app_recommendation_toki_backup'),
+        icon: $r('app.media.app_recommendation_ic_laptop'),
+        plate: $r('app.color.app_recommendation_feature_orange')
+      }
+    ],
+    reviewsTitle: '',
+    reviews: [],
+    faqsTitle: $r('app.string.app_recommendation_faq_title'),
+    faqs: [
+      {
+        key: 'faq_title',
+        icon: $r('app.media.app_recommendation_ic_laptop'),
+        title: $r('app.string.app_recommendation_toki_faq_title'),
+        text: $r('app.string.app_recommendation_toki_faq_text')
+      }
+    ]
+  };
+}
+
 /** Each host lists the other apps in the catalog. */
 export function appRecommendationCatalog(hostId: string = 'aira'): AppRecommendationEntry[] {
   const entries: AppRecommendationEntry[] = [
@@ -478,7 +564,9 @@ export function appRecommendationCatalog(hostId: string = 'aira'): AppRecommenda
     shengxiEntry(),
     pineconeEntry(),
     glimmerClockEntry(),
-    subdockEntry()
+    subdockEntry(),
+    weiguangMusicEntry(),
+    tokiEntry()
   ];
   return entries.filter((entry: AppRecommendationEntry): boolean => entry.id !== hostId);
 }

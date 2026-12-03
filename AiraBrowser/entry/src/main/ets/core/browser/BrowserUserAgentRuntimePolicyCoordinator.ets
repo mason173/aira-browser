@@ -70,8 +70,12 @@ export class BrowserUserAgentRuntimePolicyCoordinator {
     if (this.presentationRefreshListenerKey.length > 0) {
       return;
     }
-    this.presentationRefreshListenerKey = BrowserShellPresentationRefreshSignal.subscribe((): void => {
-      void this.reconcile('user_agent_application_profile_change');
+    this.presentationRefreshListenerKey = BrowserShellPresentationRefreshSignal.subscribe((reason): void => {
+      // Folding changes the default for future loads. Keep the live document
+      // and its controller until the user requests a different interface.
+      if (reason === 'interface_mode_change') {
+        void this.reconcile('user_agent_application_profile_change');
+      }
     });
   }
 

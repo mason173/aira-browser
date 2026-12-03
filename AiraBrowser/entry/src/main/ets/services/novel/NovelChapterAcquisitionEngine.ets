@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import { http } from '@kit.NetworkKit';
@@ -205,7 +206,7 @@ export class NovelChapterAcquisitionEngine {
     // keep many NetStack handles alive at once. The gate caps this class at two and drops the queued remainder
     // when the app leaves the foreground; a dropped fetch reports the same empty result as an HTTP failure.
     return await sharedAiraHttpRequestGate.run('novel', 'background', async (): Promise<string> => {
-      const request = http.createHttp();
+      const request = new AiraSystemHttpRequest('reader');
       try {
         const response = await request.request(url, {
           method: http.RequestMethod.GET,
@@ -569,7 +570,7 @@ export class NovelChapterAcquisitionEngine {
     // Same class as the chapter fetch above: script payloads are speculative prefetch, so a queued one may be
     // dropped when the app leaves the foreground and then reports as an empty result.
     return await sharedAiraHttpRequestGate.run('novel', 'background', async (): Promise<string> => {
-      const request = http.createHttp();
+      const request = new AiraSystemHttpRequest('reader');
       try {
         const response = await request.request(resourceUrl, {
           method: http.RequestMethod.GET,

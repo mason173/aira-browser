@@ -44,7 +44,7 @@ function load(filename) {
         })
       } };
       // Load local service helpers and pure domain rules without replacing their behavior.
-      if (id.startsWith('./') || /\/(DownloadV2Types|DownloadV2TaskEntity|DownloadV2StateMachine|DownloadFileNameService)$/.test(id)) {
+      if (id.startsWith('./') || /\/(DownloadV2Types|DownloadV2TaskEntity|DownloadV2StateMachine|DownloadFileNameService|AiraSystemHttpRequest)$/.test(id)) {
         return load(path.resolve(path.dirname(filename), id + '.ets'));
       }
       return inertModule;

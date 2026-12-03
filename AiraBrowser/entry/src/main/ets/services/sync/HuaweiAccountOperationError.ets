@@ -1,5 +1,5 @@
-export type HuaweiAccountOperationStage = 'settings-initialize' | 'auth-initialize' |
-  'session-reset' | 'cached-user-read' | 'agc-sign-in' | 'settings-save' |
+export type HuaweiAccountOperationStage = 'settings-initialize' |
+  'huawei-login' | 'session-exchange' | 'session-storage' | 'settings-save' |
   'identity-change' | 'huawei-space-capability';
 
 interface HuaweiAccountNativeError {
@@ -38,6 +38,7 @@ export class HuaweiAccountOperationError extends Error {
 
   private static redact(message: string): string {
     return message
+      .replace(/aira_session_[A-Za-z0-9_-]+/g, '[redacted]')
       .replace(/Bearer\s+[^\s,"';}]+/gi, 'Bearer [redacted]')
       .replace(/((?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|authorization[_-]?code|auth[_-]?code|client[_-]?secret|password|unionid|openid|uid)\s*["']?\s*[:=]\s*["']?)[^\s,"';}&]+/gi,
         '$1[redacted]')

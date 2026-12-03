@@ -91,7 +91,7 @@ export class WebPermissionCoordinator {
   private readonly sink: WebPermissionCoordinatorSink;
   private pendingPrompt?: PendingSitePermissionPromptState;
   private permissionFlowInFlight: boolean = false;
-  private pendingSystemPermissionSettingKinds: SitePermissionKind[] = [];
+  private resolveSettingsChoice?: (openSettings: boolean) => void;
 
   constructor(options: WebPermissionCoordinatorOptions) {
     this.permissionPolicyService = new PermissionPolicyService(options.sitePolicyService);
@@ -260,25 +260,17 @@ export class WebPermissionCoordinator {
   }
 
   requestPendingSystemPermissionSettings(): void {
-    const kinds = this.pendingSystemPermissionSettingKinds.slice();
-    this.pendingSystemPermissionSettingKinds = [];
-    if (kinds.length === 0) {
-      return;
-    }
-    this.requestAppPermissionSettingsForKinds(kinds)
-      .then((granted: boolean) => {
-        if (granted) {
-          this.emitMessage('toast', resolveAppResourceText($r('app.string.web_permission_system_on')));
-          return;
-        }
-        this.emitMessage('toast', resolveAppResourceText($r('app.string.web_permission_system_incomplete')));
-        void this.openSystemSettingsFallback();
-      })
-      .catch((error: Error) => {
-        this.emitMessage('error', resolveAppResourceText($r('app.string.web_permission_settings_open_failed', JSON.stringify(error))));
-        this.emitMessage('toast', resolveAppResourceText($r('app.string.web_permission_settings_manual')));
-        void this.openSystemSettingsFallback();
-      });
+    this.finishSettingsChoice(true);
+  }
+
+  dismissPendingSystemPermissionSettings(): void {
+    this.finishSettingsChoice(false);
+  }
+
+  private finishSettingsChoice(openSettings: boolean): void {
+    const resolve = this.resolveSettingsChoice;
+    this.resolveSettingsChoice = undefined;
+    resolve?.(openSettings);
   }
 
   private beginProtectedResourcePermissionFlow(
@@ -341,7 +333,7 @@ export class WebPermissionCoordinator {
       '站点权限流程等待网站或系统权限决策，暂不回收 runtime。'
     );
     if (promptItems.length === 0) {
-      this.grantProtectedResourcePermission(pendingRequest);
+      void this.grantProtectedResourcePermission(pendingRequest);
       return;
     }
     this.showProtectedResourcePermissionDialog(pendingRequest);
@@ -412,7 +404,7 @@ export class WebPermissionCoordinator {
       this.showProtectedResourcePermissionDialog(pendingRequest);
       return true;
     }
-    this.grantProtectedResourcePermission(pendingRequest);
+    void this.grantProtectedResourcePermission(pendingRequest);
     return false;
   }
 
@@ -423,46 +415,41 @@ export class WebPermissionCoordinator {
     pendingRequest.request.deny();
   }
 
-  private grantProtectedResourcePermission(pendingRequest: PendingWebPermissionRequest): void {
-    this.requestAppPermissionsForKinds(pendingRequest.kinds)
-      .then((result: SystemPermissionGrantResult) => {
-        this.backgroundSessionSyncCoordinator.release(pendingRequest.tabId);
-        if (!result.granted) {
-          pendingRequest.request.deny();
-          const fault = this.browserFaultClassifier.classifyPermissionDenied(
-            result.message
-          );
-          const label = this.getKindsLabel(pendingRequest.kinds);
-          this.presentPermissionFaultDescriptor(label, fault);
-          if (result.settingsRequired) {
-            this.presentSystemPermissionSettingPrompt(
-              pendingRequest.tabId,
-              pendingRequest.kinds,
-              label,
-              result.locationServiceEnabled
-            );
-          }
-          this.setPermissionFlowInFlight(pendingRequest.tabId, false);
-          return;
+  private async grantProtectedResourcePermission(pendingRequest: PendingWebPermissionRequest): Promise<void> {
+    let granted = false;
+    try {
+      const result = await this.requestAppPermissionsForKinds(pendingRequest.kinds);
+      granted = result.granted;
+      if (!granted) {
+        const label = this.getKindsLabel(pendingRequest.kinds);
+        if (result.settingsRequired) {
+          // ArkWeb accepts one answer per request. Keep it pending through the system permission dialog.
+          granted = await this.presentSystemPermissionSettingPrompt(
+            pendingRequest.tabId, pendingRequest.kinds, label, result.locationServiceEnabled);
+        } else {
+          this.presentPermissionFaultDescriptor(label, this.browserFaultClassifier.classifyPermissionDenied(result.message));
         }
+      }
+    } catch (error) {
+      const fault = this.browserFaultClassifier.classifyPermissionDenied(
+        resolveAppResourceText($r('app.string.web_permission_grant_failed', JSON.stringify(error))));
+      this.emitMessage('error', fault.userMessage);
+      this.presentPermissionFaultDescriptor(this.getKindsLabel(pendingRequest.kinds), fault,
+        resolveAppResourceText($r('app.string.web_permission_grant_denied')));
+    }
 
+    try {
+      if (granted) {
         pendingRequest.request.grant(pendingRequest.resources);
-        this.setPermissionFlowInFlight(pendingRequest.tabId, false);
-      })
-      .catch((error: Error) => {
-        this.backgroundSessionSyncCoordinator.release(pendingRequest.tabId);
+      } else {
         pendingRequest.request.deny();
-        const fault = this.browserFaultClassifier.classifyPermissionDenied(
-          resolveAppResourceText($r('app.string.web_permission_grant_failed', JSON.stringify(error)))
-        );
-        this.emitMessage('error', fault.userMessage);
-        this.presentPermissionFaultDescriptor(
-          this.getKindsLabel(pendingRequest.kinds),
-          fault,
-          resolveAppResourceText($r('app.string.web_permission_grant_denied'))
-        );
-        this.setPermissionFlowInFlight(pendingRequest.tabId, false);
-      });
+      }
+    } catch (error) {
+      this.emitMessage('error', resolveAppResourceText($r('app.string.web_permission_grant_failed', JSON.stringify(error))));
+    } finally {
+      this.backgroundSessionSyncCoordinator.release(pendingRequest.tabId);
+      this.setPermissionFlowInFlight(pendingRequest.tabId, false);
+    }
   }
 
   private grantGeolocationPermission(pendingRequest: PendingGeolocationPermissionRequest): void {
@@ -477,7 +464,7 @@ export class WebPermissionCoordinator {
           const locationLabel = this.getKindsLabel(['location']);
           this.presentPermissionFaultDescriptor(locationLabel, fault);
           if (result.settingsRequired) {
-            this.presentSystemPermissionSettingPrompt(
+            void this.presentSystemPermissionSettingPrompt(
               pendingRequest.tabId,
               ['location'],
               locationLabel,
@@ -516,27 +503,43 @@ export class WebPermissionCoordinator {
     );
   }
 
-  private presentSystemPermissionSettingPrompt(
+  private async presentSystemPermissionSettingPrompt(
     tabId: string,
     kinds: SitePermissionKind[],
     label: string,
     locationServiceEnabled: boolean = true
-  ): void {
-    this.pendingSystemPermissionSettingKinds = kinds.slice();
-    this.sink.applyEffect({
-      type: 'open_system_permission_setting_prompt',
-      tabId: tabId,
-      title: locationServiceEnabled
-        ? resolveAppResourceText($r('app.string.web_permission_need_system'))
-        : resolveAppResourceText($r('app.string.web_permission_need_location')),
-      message: locationServiceEnabled
-        ? resolveAppResourceText($r('app.string.web_permission_need_system_label', label))
-        : resolveAppResourceText($r('app.string.web_permission_location_service_off'))
+  ): Promise<boolean> {
+    if (this.resolveSettingsChoice !== undefined) {
+      return false;
+    }
+    const openSettings = await new Promise<boolean>((resolve) => {
+      this.resolveSettingsChoice = resolve;
+      this.sink.applyEffect({
+        type: 'open_system_permission_setting_prompt',
+        tabId: tabId,
+        title: locationServiceEnabled
+          ? resolveAppResourceText($r('app.string.web_permission_need_system'))
+          : resolveAppResourceText($r('app.string.web_permission_need_location')),
+        message: locationServiceEnabled
+          ? resolveAppResourceText($r('app.string.web_permission_need_system_label', label))
+          : resolveAppResourceText($r('app.string.web_permission_location_service_off'))
+      });
     });
-  }
-
-  dismissPendingSystemPermissionSettings(): void {
-    this.pendingSystemPermissionSettingKinds = [];
+    if (!openSettings) {
+      return false;
+    }
+    try {
+      if (await this.requestAppPermissionSettingsForKinds(kinds)) {
+        this.emitMessage('toast', resolveAppResourceText($r('app.string.web_permission_system_on')));
+        return true;
+      }
+      this.emitMessage('toast', resolveAppResourceText($r('app.string.web_permission_system_incomplete')));
+    } catch (error) {
+      this.emitMessage('error', resolveAppResourceText($r('app.string.web_permission_settings_open_failed', JSON.stringify(error))));
+      this.emitMessage('toast', resolveAppResourceText($r('app.string.web_permission_settings_manual')));
+    }
+    void this.openSystemSettingsFallback();
+    return false;
   }
 
   private async persistThenAdvanceProtectedResourcePermission(

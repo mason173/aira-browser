@@ -167,6 +167,7 @@ export function createHistoryBackgroundSyncRuntime(config: {
         } else {
           await schedulePeriodic(RETRY_DELAY_MINUTES);
         }
+        await bumpRevision();
         return false;
       }
       const keepAlive = config.startKeepAlive();
@@ -216,6 +217,15 @@ export function createHistoryBackgroundSyncRuntime(config: {
     }
   }
 
+  async function runScheduledSync(forceFullReconciliation = false): Promise<void> {
+    // A handled failure has already chosen its retry delay or cleared the alarms.
+    const success = await runBackgroundSync(forceFullReconciliation).catch(async (error) => {
+      await schedulePeriodic(RETRY_DELAY_MINUTES);
+      throw error;
+    });
+    if (success) await schedulePeriodic();
+  }
+
   async function captureVisited(item: chrome.history.HistoryItem): Promise<void> {
     surface.invalidate(item.url);
     await bumpRevision();
@@ -259,10 +269,12 @@ export function createHistoryBackgroundSyncRuntime(config: {
   async function listForCurrentAccount(message: HistoryRuntimeMessage): Promise<HistoryRuntimeResponse> {
     const resolved = await resolveSession(false);
     if (message.includeNative) {
+      const syncClientId = resolved.status === 'ready' && await readHistorySyncDomainEnabled()
+        ? resolved.session?.deviceId : undefined;
       const synced = resolved.session
         ? await module.listTimeline(resolved.session.uid, {
           query: message.query, deviceId: message.deviceId, limit: HISTORY_SYNC_MAX_VISITS,
-        })
+        }, syncClientId)
         : emptyTimelinePage();
       const page = await surface.list(synced, resolved.session?.deviceId || '', resolved.session?.deviceName || '', message);
       return { success: true, status: typeof globalThis.chrome?.history?.search === 'function' ? 'ready' : resolved.status, page };
@@ -350,16 +362,14 @@ export function createHistoryBackgroundSyncRuntime(config: {
     },
     handleAlarm(alarmName: string): boolean {
       if (alarmName === LOCAL_SYNC_ALARM_NAME || alarmName === PERIODIC_SYNC_ALARM_NAME) {
-        void runBackgroundSync(false)
-          .finally(() => schedulePeriodic())
+        void runScheduledSync()
           .catch((error) => console.error('[Aira][History alarm]', error));
         return true;
       }
       return false;
     },
     notifyStartup(): void {
-      void runBackgroundSync(true)
-        .finally(() => schedulePeriodic())
+      void runScheduledSync(true)
         .catch((error) => console.error('[Aira][History startup]', error));
     },
     notifyStorageChanged(changes: Record<string, unknown>, areaName: string): void {
@@ -371,6 +381,7 @@ export function createHistoryBackgroundSyncRuntime(config: {
           .then(async (enabled) => {
             if (!enabled) {
               await clearSchedules();
+              await bumpRevision();
               return;
             }
             await schedulePeriodic();
@@ -386,8 +397,7 @@ export function createHistoryBackgroundSyncRuntime(config: {
       )) {
         return;
       }
-      void runBackgroundSync(false)
-        .finally(() => schedulePeriodic())
+      void runScheduledSync()
         .catch((error) => console.error('[Aira][History account change]', error));
     },
     handleMessage(message: unknown, sendResponse: (response: HistoryRuntimeResponse) => void): boolean {

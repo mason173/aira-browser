@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AIRA_HOSTED_API_BASE_URL } from '../../common/config/AiraDistributionCapabilityOwner';
@@ -154,7 +155,7 @@ export class RuntimeAiraCloudBookmarkApiAuthProvider implements AiraCloudBookmar
   }
 
   async getAuthorizationHeader(expectedUid: string, forceRefresh: boolean = false): Promise<string> {
-    // The AGC SDK refreshes an expired token itself; forcing a refresh on every
+    // The account session provider renews an expired credential; forcing a refresh on every
     // request hammers Huawei's token endpoint, so force only when 401 recovery needs it.
     const tokenString = (await this.tokenProvider.getCurrentAccessTokenForUid(expectedUid, forceRefresh)).trim();
     if (tokenString.length <= 0) {
@@ -171,7 +172,7 @@ class NetworkAiraCloudBookmarkApiHttpAdapter implements AiraCloudBookmarkApiHttp
     authorization: string,
     timeoutMs: number
   ): Promise<Object | string | null | undefined> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('cloud_bookmarks');
     try {
       const response = await request.request(url, {
         method: http.RequestMethod.POST,

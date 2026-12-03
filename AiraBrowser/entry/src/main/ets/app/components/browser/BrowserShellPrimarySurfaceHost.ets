@@ -1,6 +1,5 @@
 import { createBookmarkAddDraft } from '../../../core/bookmarks/BookmarkAddDraft';
 import {
-  BrowserShellPresentationSurface,
   BrowserShellPresentationSnapshot
 } from '../../../core/browser/BrowserShellPresentationCoordinator';
 import { BrowserLargeScreenPresentationSnapshot } from '../../../core/browser/BrowserLargeScreenPresentationViewModel';
@@ -8,12 +7,12 @@ import {
   BrowserTabsOverviewSceneRenderState,
   shouldUseHomeSurfaceForLargeScreen
 } from '../../../core/browser/tabsOverview/BrowserTabsOverviewSceneDriver';
-import { BrowserLargeScreenPrimarySurface } from './BrowserLargeScreenPrimarySurface';
+import { BrowserPrimarySurfaceLayout } from './BrowserPrimarySurfaceLayout';
 import {
   BrowserQuickSearchSwitchingPresentation,
   createHiddenBrowserQuickSearchSwitchingPresentation
 } from '../../../core/search/BrowserQuickSearchSwitchingCoordinator';
-import { BrowserPhonePrimarySurface } from './BrowserPhonePrimarySurface';
+import { BrowserPrimaryContentLayers } from './BrowserPrimaryContentLayers';
 import { BrowserWebAppPrimarySurface } from './BrowserWebAppPrimarySurface';
 import { BrowserShellPresentationUnavailableSurface } from './BrowserShellPresentationUnavailableSurface';
 import {
@@ -89,7 +88,6 @@ const EMPTY_SEARCH_ENGINE_PRESENTATION: BrowserSearchEngineChromePresentation =
  */
 @Component
 export struct BrowserShellPrimarySurfaceHost {
-  @Prop presentationSurface: BrowserShellPresentationSurface | undefined = undefined;
   @Prop presentationSnapshot: BrowserShellPresentationSnapshot | undefined = undefined;
   @Prop tabsOverviewSceneRenderState: BrowserTabsOverviewSceneRenderState =
     DEFAULT_BROWSER_TABS_OVERVIEW_SCENE_RENDER_STATE;
@@ -134,10 +132,19 @@ export struct BrowserShellPrimarySurfaceHost {
   @BuilderParam elementInspectionDockSlot: () => void = this.emptyBuilder;
 
   build() {
-    if (this.presentationSurface === 'large_screen') {
-      BrowserLargeScreenPrimarySurface({
+    if (this.presentationSnapshot?.surface === 'web_app') {
+      BrowserWebAppPrimarySurface({
+        webSurface: () => {
+          this.buildWebSurface()
+        }
+      })
+    } else if (this.presentationSnapshot?.surface === 'unavailable') {
+      BrowserShellPresentationUnavailableSurface()
+    } else {
+      BrowserPrimarySurfaceLayout({
+        largeScreenActive: this.isLargeScreen(),
         presentation: this.resolveLargeScreenPresentation(),
-        homeSurfaceVisible: shouldUseHomeSurfaceForLargeScreen(
+        homeSurfaceVisible: this.isLargeScreen() && shouldUseHomeSurfaceForLargeScreen(
           this.showHomePage,
           this.tabsOverviewSceneRenderState
         ),
@@ -176,8 +183,8 @@ export struct BrowserShellPrimarySurfaceHost {
         onBookmarkBarAction: (action: BrowserDesktopBookmarkBarAction): void => {
           this.onLargeScreenBookmarkBarAction(action);
         },
-        webSurface: () => {
-          this.buildLargeScreenWebSurface()
+        browserContent: () => {
+          this.buildBrowserContent()
         },
         homeSurface: () => {
           this.buildHomeSurface()
@@ -188,30 +195,11 @@ export struct BrowserShellPrimarySurfaceHost {
           this.buildElementInspectionDock()
         }
       })
-    } else if (this.presentationSurface === 'web_app') {
-      BrowserWebAppPrimarySurface({
-        webSurface: () => {
-          this.buildWebSurface()
-        }
-      })
-    } else if (this.presentationSurface === undefined || this.presentationSurface === 'phone') {
-      BrowserPhonePrimarySurface({
-        homeLiveContentMounted: this.tabsOverviewSceneRenderState.homeLiveContentMounted,
-        homeBackdropLayerMounted: this.tabsOverviewSceneRenderState.homeBackdropLayerMounted,
-        webLayerMounted: this.tabsOverviewSceneRenderState.webLayerMounted,
-        homeSurface: () => {
-          this.buildHomeSurface()
-        },
-        homeBackdropSurface: () => {
-          this.buildHomeBackdropSurface()
-        },
-        webSurface: () => {
-          this.buildWebSurface()
-        }
-      })
-    } else {
-      BrowserShellPresentationUnavailableSurface()
     }
+  }
+
+  private isLargeScreen(): boolean {
+    return this.presentationSnapshot?.surface === 'large_screen';
   }
 
   private resolveLargeScreenSidePanelVisible(): boolean {
@@ -246,20 +234,21 @@ export struct BrowserShellPrimarySurfaceHost {
   }
 
   @Builder
-  private buildLargeScreenWebSurface() {
-    if (shouldUseHomeSurfaceForLargeScreen(this.showHomePage, this.tabsOverviewSceneRenderState)) {
-      Stack({ alignContent: Alignment.Top }) {
-        this.homeSurfaceSlot()
+  private buildBrowserContent() {
+    BrowserPrimaryContentLayers({
+      homeLiveContentMounted: !this.isLargeScreen() && this.tabsOverviewSceneRenderState.homeLiveContentMounted,
+      homeBackdropLayerMounted: !this.isLargeScreen() && this.tabsOverviewSceneRenderState.homeBackdropLayerMounted,
+      webLayerMounted: this.isLargeScreen() || this.tabsOverviewSceneRenderState.webLayerMounted,
+      homeSurface: () => {
+        this.buildHomeSurface()
+      },
+      homeBackdropSurface: () => {
+        this.buildHomeBackdropSurface()
+      },
+      webSurface: () => {
+        this.buildWebSurface()
       }
-      .width('100%')
-      .height('100%')
-    } else {
-      Stack({ alignContent: Alignment.Top }) {
-        this.webSurfaceSlot()
-      }
-      .width('100%')
-      .height('100%')
-    }
+    })
   }
 
   @Builder

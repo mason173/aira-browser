@@ -172,8 +172,9 @@ export class HistorySyncModule {
   listTimeline(
     accountUid: string,
     options: { query?: string; deviceId?: string; offset?: number; limit?: number } = {},
+    syncClientId?: string,
   ): Promise<HistoryTimelinePage> {
-    return this.database.listTimeline(accountUid, options);
+    return this.database.listTimeline(accountUid, options, syncClientId);
   }
 
   async deleteVisit(session: AiraDesktopAuthorizedSession, visitId: string): Promise<boolean> {

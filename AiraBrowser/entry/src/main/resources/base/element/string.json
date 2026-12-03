@@ -15573,6 +15573,10 @@
       "value": "请填写服务器地址。"
     },
     {
+      "name": "settings_app_proxy_validation_socks_credentials",
+      "value": "SOCKS5 认证需要同时填写用户名和密码，每项最多 255 个 UTF-8 字节。免认证时请将两项留空。"
+    },
+    {
       "name": "settings_app_proxy_validation_port",
       "value": "端口需要在 1-65535 之间。"
     },
@@ -24067,6 +24071,62 @@
     {
       "name": "app_recommendation_subdock_review_spending_message",
       "value": "月付和年付都记在一起，月底看统计就知道钱花在哪。"
+    },
+    {
+      "name": "app_recommendation_weiguangmusic_name",
+      "value": "微光音乐"
+    },
+    {
+      "name": "app_recommendation_weiguangmusic_tagline",
+      "value": "把本地和 NAS 里的音乐整理成自己的曲库"
+    },
+    {
+      "name": "app_recommendation_weiguangmusic_library",
+      "value": "按专辑和艺术家浏览收藏"
+    },
+    {
+      "name": "app_recommendation_weiguangmusic_lyrics",
+      "value": "跟随歌词逐句听歌"
+    },
+    {
+      "name": "app_recommendation_weiguangmusic_playlists",
+      "value": "为喜欢的歌曲创建歌单"
+    },
+    {
+      "name": "app_recommendation_weiguangmusic_faq_title",
+      "value": "可以播放哪些音乐？"
+    },
+    {
+      "name": "app_recommendation_weiguangmusic_faq_text",
+      "value": "从设备导入音频文件，或连接自己的 NAS 和音乐服务器。"
+    },
+    {
+      "name": "app_recommendation_toki_name",
+      "value": "Toki身份验证器"
+    },
+    {
+      "name": "app_recommendation_toki_tagline",
+      "value": "在本机生成和管理两步验证码"
+    },
+    {
+      "name": "app_recommendation_toki_codes",
+      "value": "离线生成动态验证码"
+    },
+    {
+      "name": "app_recommendation_toki_groups",
+      "value": "按分组整理并搜索账号"
+    },
+    {
+      "name": "app_recommendation_toki_backup",
+      "value": "导出加密备份"
+    },
+    {
+      "name": "app_recommendation_toki_faq_title",
+      "value": "换手机时如何迁移？"
+    },
+    {
+      "name": "app_recommendation_toki_faq_text",
+      "value": "在旧手机导出加密备份，再在新手机导入文件并输入备份口令。"
     },
     {
       "name": "app_recommendation_aira_tagline",

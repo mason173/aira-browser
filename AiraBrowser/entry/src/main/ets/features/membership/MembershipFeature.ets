@@ -152,7 +152,9 @@ export class MembershipFeature {
   private accountScopeUid: string = '';
   private accountScopeGeneration: number = 0;
   private entitlementRequestGeneration: number = 0;
-  private accountProfileRequestGeneration: number = 0;
+  private sessionEntitlementsFetchedAt: number = 0;
+  private accountProfileFetchedAt: number = 0;
+  private accountProfileRefresh?: Promise<AiraMembershipState>;
 
   constructor(
     repository: MembershipRepository,
@@ -198,7 +200,8 @@ export class MembershipFeature {
     this.accountScopeUid = normalizedUid;
     this.accountScopeGeneration += 1;
     this.invalidateEntitlementRequests();
-    this.accountProfileRequestGeneration += 1;
+    this.accountProfileFetchedAt = 0;
+    this.accountProfileRefresh = undefined;
     if (this.newUserGift.uid !== normalizedUid) {
       this.newUserGift = buildEmptyNewUserGiftView();
     }
@@ -221,7 +224,7 @@ export class MembershipFeature {
     if (this.memberIdRequestGeneration === scope.generation) { return; }
     this.memberIdRequestGeneration = scope.generation;
     try {
-      await this.refreshState({ force: true });
+      await this.refreshSessionEntitlements();
       if (!this.isCurrentAccountScope(scope) || this.memberId.uid === uid) { return; }
       const linked = await new AiraAccountUnionLinkFunctionService().linkUnionId(uid);
       if (linked && this.isCurrentAccountScope(scope)) { await this.refreshState({ force: true }); }
@@ -585,7 +588,16 @@ export class MembershipFeature {
     return this.refreshStateInternal(options);
   }
 
-  private async refreshStateInternal(options: MembershipStateRefreshOptions): Promise<AiraMembershipState> {
+  // Account reconciliation and reminders need a full response from this login.
+  // A saved grant alone has no current gift, renewal or public member ID data.
+  refreshSessionEntitlements(): Promise<AiraMembershipState> {
+    return this.refreshStateInternal({}, true);
+  }
+
+  private async refreshStateInternal(
+    options: MembershipStateRefreshOptions,
+    requireSessionSnapshot: boolean = false
+  ): Promise<AiraMembershipState> {
     await this.repository.initialize();
     const currentState = this.repository.getState();
     const refreshOptions = this.normalizeRefreshOptions(options);
@@ -631,7 +643,13 @@ export class MembershipFeature {
         return this.resolveLocalPlanExpiration(this.restoreVerifiedEntitlement(latestAccountState, uid));
       }
     );
-    if (!refreshOptions.force && !shouldVerifyExpiredPro && this.isRemoteStateFresh(state, refreshOptions.minFreshMs)) {
+    if (!this.isCurrentAccountScope(accountScope)) {
+      return this.getState();
+    }
+    const sessionIsFresh = this.sessionEntitlementsFetchedAt > 0 &&
+      Date.now() - this.sessionEntitlementsFetchedAt < refreshOptions.minFreshMs;
+    if (!refreshOptions.force && !shouldVerifyExpiredPro && (!requireSessionSnapshot || sessionIsFresh) &&
+      this.isRemoteStateFresh(state, refreshOptions.minFreshMs)) {
       return state;
     }
     if (this.remoteStateRefreshPromise !== undefined) {
@@ -690,7 +708,24 @@ export class MembershipFeature {
       return this.getState();
     }
     const accountScope = this.captureAccountScope(uid);
-    const accountProfileRequestGeneration = this.beginAccountProfileRequest();
+    if (this.accountProfileRefresh !== undefined) {
+      return this.accountProfileRefresh;
+    }
+    if (this.accountProfileFetchedAt > 0 &&
+      Date.now() - this.accountProfileFetchedAt < MEMBERSHIP_REFRESH_DEFAULT_FRESH_MS) {
+      return this.getState();
+    }
+    const request = this.fetchAccountProfile(accountScope).finally(() => {
+      if (this.accountProfileRefresh === request) {
+        this.accountProfileRefresh = undefined;
+      }
+    });
+    this.accountProfileRefresh = request;
+    return request;
+  }
+
+  private async fetchAccountProfile(accountScope: MembershipAccountScope): Promise<AiraMembershipState> {
+    const uid = accountScope.uid;
     try {
       const remote = await this.membershipStateFunctionService.fetchAccountProfile(uid);
       if (remote.ok !== true) {
@@ -701,20 +736,21 @@ export class MembershipFeature {
         throw new Error('invalid_account_profile: ' +
           resolveAppResourceText($r('app.string.membership_account_profile_invalid')));
       }
-      if (!this.isCurrentAccountProfileRequest(accountScope, accountProfileRequestGeneration)) {
+      if (!this.isCurrentAccountScope(accountScope)) {
         return this.getState();
       }
       const committedState = await this.repository.updateStateIf(
-        (): boolean => this.isCurrentAccountProfileRequest(accountScope, accountProfileRequestGeneration),
+        (): boolean => this.isCurrentAccountScope(accountScope),
         (latestState: AiraMembershipState): AiraMembershipState => {
           return this.buildStateWithAccountProfile(this.buildStateForUid(latestState, uid), accountProfile);
         }
       );
       if (committedState === undefined ||
-        !this.isCurrentAccountProfileRequest(accountScope, accountProfileRequestGeneration)) {
+        !this.isCurrentAccountScope(accountScope)) {
         return this.getState();
       }
-      this.notifyStateChanged(committedState);
+      // Only the account's first/last-seen timestamps changed.
+      this.accountProfileFetchedAt = Date.now();
       return committedState;
     } catch (error) {
       hilog.warn(
@@ -763,8 +799,9 @@ export class MembershipFeature {
         this.suiteOwned = remoteState.appSuite.owned === true;
         this.suiteRevision += 1;
       }
-      this.captureNewUserGiftState(uid, remoteState.newUserGift ?? undefined, Date.now());
-      this.captureLapsedProState(uid, remoteState.lapsedPro ?? undefined, Date.now());
+      this.sessionEntitlementsFetchedAt = Date.now();
+      this.captureNewUserGiftState(uid, remoteState.newUserGift ?? undefined, this.sessionEntitlementsFetchedAt);
+      this.captureLapsedProState(uid, remoteState.lapsedPro ?? undefined, this.sessionEntitlementsFetchedAt);
       hilog.info(
         MEMBERSHIP_FEATURE_LOG_DOMAIN,
         MEMBERSHIP_FEATURE_LOG_TAG,
@@ -1086,23 +1123,11 @@ export class MembershipFeature {
 
   private invalidateEntitlementRequests(): void {
     this.entitlementRequestGeneration += 1;
+    this.sessionEntitlementsFetchedAt = 0;
     this.remoteStateRefreshPromise = undefined;
     this.remoteStateRefreshUid = '';
     this.remoteStateRefreshAttemptedAt = 0;
     this.remoteStateRefreshAttemptUid = '';
-  }
-
-  private beginAccountProfileRequest(): number {
-    this.accountProfileRequestGeneration += 1;
-    return this.accountProfileRequestGeneration;
-  }
-
-  private isCurrentAccountProfileRequest(
-    accountScope: MembershipAccountScope,
-    requestGeneration: number
-  ): boolean {
-    return this.isCurrentAccountScope(accountScope) &&
-      requestGeneration === this.accountProfileRequestGeneration;
   }
 
   private async initializeSyncConfigIfAvailable(): Promise<void> {

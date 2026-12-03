@@ -40,7 +40,6 @@ import downloadV2StateMachineTest from './DownloadV2StateMachine.test';
 import browserDownloadInlineDocumentPromptTest from './BrowserDownloadInlineDocumentPrompt.test';
 import historyAccountBindingPolicyTest from './HistoryAccountBindingPolicy.test';
 import historyRetentionPolicyTest from './HistoryRetentionPolicy.test';
-import huaweiAgcSdkLoaderTest from './HuaweiAgcSdkLoader.test';
 import settingsDestinationNavigationOwnerTest from './SettingsDestinationNavigationOwner.test';
 import airaBookmarkMergeServiceTest from './AiraBookmarkMergeService.test';
 import siteSettingTargetAndUserAgentTest from './SiteSettingTargetAndUserAgent.test';
@@ -173,7 +172,6 @@ export default function tests(): void {
   browserDownloadInlineDocumentPromptTest();
   historyAccountBindingPolicyTest();
   historyRetentionPolicyTest();
-  huaweiAgcSdkLoaderTest();
   settingsDestinationNavigationOwnerTest();
   airaBookmarkMergeServiceTest();
   siteSettingTargetAndUserAgentTest();

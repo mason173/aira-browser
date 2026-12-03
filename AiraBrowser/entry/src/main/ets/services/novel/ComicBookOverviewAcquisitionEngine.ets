@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import urlUtils from '@ohos.url';
 import { AiraHttpRequestCancelledError, sharedAiraHttpRequestGate } from '../network/AiraHttpRequestGate';
@@ -207,7 +208,7 @@ export class ComicBookOverviewAcquisitionEngine {
       : `${identity.origin}/api/v1/comic1/comic/detail?${query}`;
     // Detail lookups accompany shelf browsing, so they share the novel ceiling and may be abandoned on background.
     return await sharedAiraHttpRequestGate.run('novel', 'background', async (): Promise<string> => {
-      const request = http.createHttp();
+      const request = new AiraSystemHttpRequest('reader');
       try {
         const response = await request.request(endpoint, {
           method: http.RequestMethod.GET,

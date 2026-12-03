@@ -30,7 +30,7 @@ export function useHistorySurfaceData() {
     setLimit(PAGE_SIZE);
   }, []);
 
-  const load = useCallback(async (action: 'open' | 'list' = 'list') => {
+  const load = useCallback(async (action: 'open' | 'list' | 'sync' = 'list') => {
     const currentRequest = ++requestId.current;
     setLoading(true);
     try {
@@ -92,6 +92,8 @@ export function useHistorySurfaceData() {
     total: page.total,
     loading,
     status,
+    syncNotice: page.syncNotice,
+    retrySync: () => load('sync'),
     hasMore,
     loadMore,
     deleteVisit,

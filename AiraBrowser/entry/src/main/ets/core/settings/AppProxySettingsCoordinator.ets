@@ -167,7 +167,10 @@ export class AppProxySettingsCoordinator {
     try {
       const preferences = await this.preferencesRepository.updateExperimentSettings(next);
       if (shouldApplyRuntime) {
-        await this.appProxyService.applyFromExperimentSettings(preferences.experiments);
+        const applied = await this.appProxyService.applyFromExperimentSettings(preferences.experiments);
+        if (applied.status === 'failed') {
+          return { state: this.buildStateFromExperiments(preferences.experiments), message: failureMessage, success: false };
+        }
       }
       if (shouldRequestRuntimeRefresh) {
         this.experimentSettingsRefreshSignal.bump();

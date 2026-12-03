@@ -47,6 +47,7 @@ HISTORY_RETRY_BACKOFF_TEST="${REPO_ROOT}/scripts/check-aira-history-retry-backof
 SEARCH_SUGGESTION_RESPONSIVENESS_TEST="${REPO_ROOT}/scripts/check-aira-search-suggestion-responsiveness.cjs"
 SYNC_DIAGNOSTICS_TEST="${REPO_ROOT}/scripts/check-aira-sync-diagnostics.cjs"
 HUAWEI_LOGIN_DIAGNOSTICS_TEST="${REPO_ROOT}/scripts/check-aira-huawei-login-diagnostics.cjs"
+ACCOUNT_REFRESH_TEST="${REPO_ROOT}/scripts/check-aira-account-refresh.cjs"
 WEBDAV_LOCK_NULL_PLACEHOLDER_TEST="${REPO_ROOT}/scripts/check-aira-webdav-lock-null-placeholder.cjs"
 DIALOG_ACTION_LAYOUT_TEST="${REPO_ROOT}/scripts/check-aira-dialog-action-layout.cjs"
 READING_PAGINATION_TEST="${REPO_ROOT}/scripts/check-aira-reading-pagination.cjs"
@@ -364,6 +365,7 @@ node "${HISTORY_RETRY_BACKOFF_TEST}"
 node "${SEARCH_SUGGESTION_RESPONSIVENESS_TEST}"
 node "${SYNC_DIAGNOSTICS_TEST}"
 node "${HUAWEI_LOGIN_DIAGNOSTICS_TEST}"
+node "${ACCOUNT_REFRESH_TEST}"
 node "${WEBDAV_LOCK_NULL_PLACEHOLDER_TEST}"
 node "${DIALOG_ACTION_LAYOUT_TEST}"
 node "${READING_PAGINATION_TEST}"
@@ -591,6 +593,7 @@ AIRA_NODE_BIN="${NODE_BIN}" "${REPO_ROOT}/scripts/check-aira-downloads.sh"
 "${NODE_BIN}" --test "${REPO_ROOT}/scripts/check-aira-adblock-startup.cjs" \
   "${REPO_ROOT}/scripts/check-aira-userscript-startup.cjs" \
   "${REPO_ROOT}/scripts/check-aira-userscript-lazy-sessions.cjs"
+"${NODE_BIN}" --test "${REPO_ROOT}/scripts/check-aira-network-request-lifecycle.cjs"
 "${NODE_BIN}" "${REPO_ROOT}/scripts/check-aira-video-cast-session.cjs"
 
 if [ ! -x "${IMMERSIVE_LIGHT_SENSE_GUARD_SCRIPT}" ]; then
@@ -846,12 +849,9 @@ if (!isOfficial) {
 writeJson(moduleConfigPath, moduleConfig);
 NODE
 
-  if [ "${DISTRIBUTION}" = "official" ]; then
-    mkdir -p "$(dirname "${AGCONNECT_RAWFILE}")"
-    cp "${AGCONNECT_SOURCE}" "${AGCONNECT_RAWFILE}"
-  else
-    rm -f "${AGCONNECT_RAWFILE}"
-  fi
+  # Account Kit and IAP use the app metadata above. The OAuth exchange belongs
+  # to the service; the private AGConnect input is build-time only.
+  rm -f "${AGCONNECT_RAWFILE}"
   echo "Distribution: ${DISTRIBUTION} (${EXPECTED_APP_NAME}, ${PACKAGE_BUNDLE_NAME})"
 }
 
@@ -1887,6 +1887,25 @@ if [ "${BUILD_VARIANT}" = "release" ]; then
   apply_release_page_pruning
   apply_release_source_pruning
 fi
+
+# Use a distinct versionCode for the control cohort so crash reports identify the build.
+case "${AIRA_MEDIA_VALIDATION_LIMIT:-1}" in
+  1) ;;
+  0)
+    media_flags_file="${PROJECT_DIR}/entry/src/main/ets/common/config/BuildVariantFlags.ets"
+    backup_release_file "${media_flags_file}"
+    "${NODE_BIN}" - "${media_flags_file}" <<'NODE'
+const fs = require('node:fs');
+const file = process.argv[2];
+const source = fs.readFileSync(file, 'utf8');
+const flag = 'export const AIRA_LIMIT_MEDIA_VALIDATION: boolean = true;';
+if (!source.includes(flag)) throw new Error('Missing default media validation limit flag');
+fs.writeFileSync(file, source.replace(flag, flag.replace('true', 'false')));
+NODE
+    echo "Media validation concurrency limit disabled for the control build."
+    ;;
+  *) fail "AIRA_MEDIA_VALIDATION_LIMIT must be 0 or 1." ;;
+esac
 
 case "${AIRA_SYNC_DIAGNOSTICS:-0}" in
   0|1) ;;

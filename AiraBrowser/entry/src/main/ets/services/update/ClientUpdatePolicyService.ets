@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import {
   AIRA_DISTRIBUTION_CAPABILITY_OWNER,
@@ -71,7 +72,7 @@ class NetworkClientUpdatePolicyHttpAdapter implements ClientUpdatePolicyHttpAdap
     body: Object,
     timeoutMs: number
   ): Promise<Object | string | null | undefined> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('update');
     try {
       const response = await request.request(url, {
         method: http.RequestMethod.POST,

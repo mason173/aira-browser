@@ -1,28 +1,10 @@
+import { AIRA_LIMIT_MEDIA_VALIDATION } from '../../common/config/BuildVariantFlags';
+
 /**
- * One bounded queue for the process's `@ohos.net.http` traffic.
- *
- * Every `http.createHttp()` call in this browser creates a native easy handle inside OpenHarmony's NetStack, and
- * NetStack drives those handles from its own `OS_NET_HttpWork` thread over a libcurl multi handle. That thread has
- * crashed in `Curl_llist_append`, `Curl_expire`, `multi_runsingle` and `curl_multi_socket_action` on released
- * list nodes — a use-after-free inside the system library. The faulting frames are all system frames, so the
- * defect itself is not ours to fix. What is ours is how many handles we keep alive at once and when we tear them
- * down.
- *
- * Unbounded fan-out is what this process was doing: a novel shelf, a site-icon pass and a sync round could each
- * start their own requests in the same second, and `onBackground` had no way to stop any of them. Two shapes of
- * that traffic are worth separating, because they deserve opposite treatment when the app leaves the foreground:
- *
- * - `interactive` work is something the reader asked for — a download, a login, a translation. Cancelling it
- *   discards a result a person is waiting on, so it is never cancelled and never blocked behind background work.
- * - `background` work is speculative — icon lookups, probes, feed refreshes, sync rounds, novel prefetch. Nobody
- *   is waiting for it, so leaving the foreground cancels it outright.
- *
- * Callers reach both through `run`, which acquires a slot, hands the body a cancellation token, and releases the
- * slot in a `finally`. The slot is released on every path, including cancellation and throw, so a cancelled
- * request cannot leak capacity.
- *
- * This is a probability reducer, not a fix. The NetStack defect remains; this only removes the concurrency and
- * teardown patterns that made it easy to hit.
+ * Bounds concurrent requests per traffic class. System HTTP crash reports contain frames from
+ * OS_NET_HttpWork and libcurl. They do not identify which app request was active.
+ * On background, drop queued speculative work and let running owners observe cancellation.
+ * Interactive work keeps its own slots. The request wrapper owns native handle teardown.
  */
 
 /** Traffic classes. Each class has its own concurrency ceiling so one cannot starve another. */
@@ -31,6 +13,7 @@ export type AiraHttpRequestScope =
   'site_icon' |
   'sync' |
   'probe' |
+  'media_validation' |
   'update' |
   'user';
 
@@ -51,12 +34,13 @@ const SCOPE_CONCURRENCY: Record<AiraHttpRequestScope, number> = {
   'sync': 1,
   // Probes are pure speculation and the least valuable traffic in the process.
   'probe': 1,
+  'media_validation': AIRA_LIMIT_MEDIA_VALIDATION ? 2 : Number.MAX_SAFE_INTEGER,
   'update': 1,
   // Reader-initiated work is bounded only by the network, and never queues behind background work.
   'user': 4
 };
 
-const SCOPE_ORDER: AiraHttpRequestScope[] = ['user', 'novel', 'site_icon', 'sync', 'update', 'probe'];
+const SCOPE_ORDER: AiraHttpRequestScope[] = ['user', 'novel', 'site_icon', 'sync', 'update', 'probe', 'media_validation'];
 
 /** Cancellation surface handed to a request body. */
 export interface AiraHttpRequestCancellation {
@@ -74,7 +58,7 @@ export interface AiraHttpRequestLease {
 /** Raised when work is abandoned because the app left the foreground. */
 export class AiraHttpRequestCancelledError extends Error {
   constructor(scope: AiraHttpRequestScope) {
-    super(`HTTP ${scope} request cancelled: the app is no longer in the foreground.`);
+    super(`HTTP ${scope} request cancelled.`);
   }
 }
 
@@ -90,6 +74,7 @@ class AiraHttpRequestWaiter {
   readonly scope: AiraHttpRequestScope;
   readonly priority: AiraHttpRequestPriority;
   readonly sequence: number;
+  readonly owner?: Object;
   private readonly grantAction: (lease: AiraHttpRequestLease) => void;
   private readonly rejectAction: (error: AiraHttpRequestCancelledError) => void;
 
@@ -98,11 +83,13 @@ class AiraHttpRequestWaiter {
     priority: AiraHttpRequestPriority,
     sequence: number,
     grantAction: (lease: AiraHttpRequestLease) => void,
-    rejectAction: (error: AiraHttpRequestCancelledError) => void
+    rejectAction: (error: AiraHttpRequestCancelledError) => void,
+    owner?: Object
   ) {
     this.scope = scope;
     this.priority = priority;
     this.sequence = sequence;
+    this.owner = owner;
     this.grantAction = grantAction;
     this.rejectAction = rejectAction;
   }
@@ -134,10 +121,11 @@ export class AiraHttpRequestGate {
   async run<T>(
     scope: AiraHttpRequestScope,
     priority: AiraHttpRequestPriority,
-    execute: (cancellation: AiraHttpRequestCancellation) => Promise<T>
+    execute: (cancellation: AiraHttpRequestCancellation) => Promise<T>,
+    owner?: Object
   ): Promise<T> {
-    const lease = await this.acquire(scope, priority);
     const cancellation = this.buildCancellation(scope, priority);
+    const lease = await this.acquire(scope, priority, owner);
     try {
       cancellation.throwIfCancelled();
       return await execute(cancellation);
@@ -147,7 +135,7 @@ export class AiraHttpRequestGate {
   }
 
   /** Acquires a slot. Rejects if the work is background work and the app is not in the foreground. */
-  acquire(scope: AiraHttpRequestScope, priority: AiraHttpRequestPriority): Promise<AiraHttpRequestLease> {
+  acquire(scope: AiraHttpRequestScope, priority: AiraHttpRequestPriority, owner?: Object): Promise<AiraHttpRequestLease> {
     if (priority === 'background' && !this.backgroundWorkAllowed) {
       return Promise.reject(new AiraHttpRequestCancelledError(scope));
     }
@@ -160,7 +148,8 @@ export class AiraHttpRequestGate {
         priority,
         ++this.nextSequence,
         resolve,
-        reject
+        reject,
+        owner
       ));
     });
   }
@@ -201,7 +190,7 @@ export class AiraHttpRequestGate {
       this.backgroundWorkAllowed = false;
       this.backgroundEpoch += 1;
     }
-    return this.dropQueuedBackgroundWorkers();
+    return this.dropQueued((waiter: AiraHttpRequestWaiter): boolean => waiter.priority === 'background');
   }
 
   /** App is back in the foreground: background work may start again on a fresh epoch. */
@@ -224,11 +213,15 @@ export class AiraHttpRequestGate {
     waiter.reject(new AiraHttpRequestCancelledError(waiter.scope));
   }
 
-  private dropQueuedBackgroundWorkers(): number {
+  cancelPendingFor(owner: Object): number {
+    return this.dropQueued((waiter: AiraHttpRequestWaiter): boolean => waiter.owner === owner);
+  }
+
+  private dropQueued(matches: (waiter: AiraHttpRequestWaiter) => boolean): number {
     const kept: AiraHttpRequestWaiter[] = [];
     const dropped: AiraHttpRequestWaiter[] = [];
     for (const waiter of this.waiters) {
-      if (waiter.priority === 'background') {
+      if (matches(waiter)) {
         dropped.push(waiter);
       } else {
         kept.push(waiter);

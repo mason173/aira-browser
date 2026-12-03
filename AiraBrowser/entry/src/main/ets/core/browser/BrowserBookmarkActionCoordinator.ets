@@ -1,4 +1,4 @@
-import { BookmarkAddDraft, cloneBookmarkAddDraft, createBookmarkAddDraft, validateBookmarkAddDraft, isBookmarkAddDraftValid } from '../bookmarks/BookmarkAddDraft';
+import { BookmarkAddDraft, cloneBookmarkAddDraft, createBookmarkAddDraft, editBookmarkAddText, validateBookmarkAddDraft, isBookmarkAddDraftValid } from '../bookmarks/BookmarkAddDraft';
 import {
   BookmarkStorageScope,
   BrowserDataScope
@@ -197,20 +197,9 @@ export class BrowserBookmarkActionCoordinator {
       return;
     }
     if (action.type === 'edit_title' || action.type === 'edit_url') {
-      const draft = this.snapshot.draft;
-      const currentValue = action.type === 'edit_title' ? draft.title : draft.url;
-      if (action.value === undefined || action.value === currentValue) {
-        return;
+      if (editBookmarkAddText(this.snapshot.draft, action.type === 'edit_title' ? 'title' : 'url', action.value)) {
+        this.emitSnapshot();
       }
-      if (action.type === 'edit_title') {
-        draft.title = action.value;
-        draft.titleError = '';
-      } else {
-        draft.url = action.value;
-        draft.urlError = '';
-      }
-      draft.saveError = '';
-      this.emitSnapshot();
       return;
     }
     if (action.type === 'select_folder') {

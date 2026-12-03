@@ -37,6 +37,7 @@ function load(relative, dependencies = {}, allowUnusedImports = false) {
     module, exports: module.exports, WebResourceResponse: Response,
     require(name) {
       if (name in dependencies) return dependencies[name];
+      if (name.endsWith('/AiraSystemHttpRequest')) return load('services/network/AiraSystemHttpRequest', dependencies);
       // The coordinator constructor is not run: only its production request paths are exercised.
       if (allowUnusedImports) return {};
       throw new Error('Unexpected dependency: ' + name);

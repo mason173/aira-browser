@@ -4,13 +4,13 @@ import { HistorySyncModule } from './HistorySyncModule';
 import { createHistoryBackgroundSyncRuntime } from './HistoryBackgroundSyncRuntime';
 import { HISTORY_MESSAGE_TYPE, type HistoryRuntimeMessage, type HistoryRuntimeResponse } from './historyMessages';
 import { HISTORY_SYNC_DOMAIN_ENABLED_KEY, LEAFTAB_SELECTED_SYNC_SOURCE_KEY } from '../app/leafTabSyncStorageKeys';
-import type { HistorySyncMutation } from './HistorySyncModels';
+import type { HistorySyncBootstrapResponse, HistorySyncMutation } from './HistorySyncModels';
 
 const state = vi.hoisted(() => ({
   storage: {} as Record<string, unknown>,
   session: { uid: '', deviceId: 'edge-runtime', deviceName: 'Edge test', deviceCredential: 'synthetic' },
   refreshMembership: vi.fn(async () => ({})),
-  bootstrap: vi.fn(async () => ({ visits: [], deletedVisitIds: [], deleteRanges: [], clearBefore: 0, bootstrapHead: 0, headCursor: 0, hasMore: false })),
+  bootstrap: vi.fn(async (): Promise<HistorySyncBootstrapResponse> => ({ visits: [], deletedVisitIds: [], deleteRanges: [], clearBefore: 0, bootstrapHead: 0, headCursor: 0, hasMore: false })),
   exchange: vi.fn(async ({ mutations }: { mutations: HistorySyncMutation[] }) => ({
     acknowledgements: mutations.map(m => ({ mutationId: m.mutationId, acceptedSeq: 1, applied: true })),
     changes: mutations.filter(m => m.kind === 'delete_visit').map(m => ({ seq: 1, kind: 'delete_visit', visitId: m.visitId })),
@@ -153,6 +153,7 @@ test('local history remains available without pairing or a supported sync provid
   const scenario = setup();
   const response = await scenario.send('open', undefined, { includeNative: true });
   expect(response.status).toBe('ready');
+  expect(response.page?.syncNotice).toBeUndefined();
   expect(response.page?.visits.map(visit => visit.title)).toEqual(['new', 'old']);
   expect(state.bootstrap).not.toHaveBeenCalled();
   expect(state.exchange).not.toHaveBeenCalled();
@@ -186,4 +187,48 @@ test('only an explicit native row removal deletes its URL, including outside syn
   expect(deleteUrl.mock.calls[0][0].url).toBe('https://example.com/new');
   expect(after.page?.visits.map(visit => visit.title)).toEqual(['old']);
   expect(state.exchange).not.toHaveBeenCalled();
+});
+
+test.each(['manual', 'scheduled'])('an interrupted restore resumes at the saved page on %s retry', async retry => {
+  const { runtime, send } = setup();
+  const surface = { includeNative: true, limit: 1000 };
+  expect((await send('list', undefined, surface)).page?.syncNotice).toBeUndefined();
+  state.storage[HISTORY_SYNC_DOMAIN_ENABLED_KEY] = 'true';
+  expect((await send('list', undefined, surface)).page?.syncNotice).toBe('pending');
+
+  const phoneVisits = Array.from({ length: 601 }, (_, i) => ({
+    visitId: `phone:${i}`, nativeVisitId: String(i), clientId: 'phone', deviceName: 'Phone',
+    url: `https://example.com/phone/${i}`, title: `Phone visit ${i}`,
+    visitedAt: NOW - i, transition: 'link', source: 'native', referrer: '',
+  }));
+  const basePage = { deletedVisitIds: [], deleteRanges: [], clearBefore: 0, bootstrapHead: 601, headCursor: 601 };
+  const nextKey = { updatedSeq: 500, visitId: phoneVisits[499].visitId };
+  state.bootstrap
+    .mockResolvedValueOnce({ ...basePage, visits: phoneVisits.slice(0, 500), hasMore: true, nextKey })
+    .mockRejectedValueOnce(new Error('Interrupted test request'))
+    .mockResolvedValueOnce({ ...basePage, visits: phoneVisits.slice(500), hasMore: false });
+  const alarm = 'aira.history.periodic-sync';
+  expect(runtime.handleAlarm(alarm)).toBe(true);
+  await vi.waitFor(async () => {
+    const partial = await send('list', undefined, surface);
+    expect(partial.status).toBe('ready');
+    expect(partial.page?.syncNotice).toBe('interrupted');
+    expect(partial.page?.visits.filter(visit => visit.clientId === 'phone')).toHaveLength(500);
+    expect(partial.page?.hasMore).toBe(false);
+  });
+  expect(chrome.alarms.create).toHaveBeenLastCalledWith(alarm, { delayInMinutes: 1 });
+
+  if (retry === 'scheduled') {
+    expect(runtime.handleAlarm(alarm)).toBe(true);
+    await vi.waitFor(() => expect(chrome.alarms.create).toHaveBeenLastCalledWith(alarm, { delayInMinutes: 3 }));
+  }
+  const restored = await send(retry === 'scheduled' ? 'list' : 'sync', undefined, surface);
+  expect(restored.success).toBe(true);
+  expect(state.bootstrap).toHaveBeenCalledTimes(3);
+  expect(state.bootstrap).toHaveBeenNthCalledWith(3, {
+    bootstrapHead: 601, afterUpdatedSeq: nextKey.updatedSeq, afterVisitId: nextKey.visitId,
+  });
+  expect(restored.page?.syncNotice).toBeUndefined();
+  expect(restored.page?.visits.filter(visit => visit.clientId === 'phone').map(visit => visit.visitId))
+    .toEqual(phoneVisits.map(visit => visit.visitId));
 });

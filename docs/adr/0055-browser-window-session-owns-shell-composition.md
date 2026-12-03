@@ -152,10 +152,10 @@ The stable host now connects the catalog through `BrowserWindowRuntime` into the
 it does not select the family, inspect WindowStage facts, or own adapter lifetimes. Catalog revisions and profile
 revisions are monotonic, stale profile updates are ignored, and Session release disconnects the presentation connection.
 
-The first real presentation adapter is `BrowserPhonePrimarySurface`. It owns the Phone Shell's Home/Web primary-layer
-ordering and receives shaped state and builder content from the stable host. Hosted Web parking remains mounted by the
-stable host beside the adapter. The adapter does not own tab truth, Web runtime lifetime, discard policy, or Hosted Web
-controller slots.
+For Phone and Large-Screen presentation, the stable host mounts one `BrowserPrimarySurfaceLayout`. The tab strip, side
+panels, and other Large-Screen controls occupy sibling slots around the main stage. `BrowserPrimaryContentLayers` keeps
+the live Web surface at the same ArkUI call site across folding and unfolding, and orders the Phone Home and backdrop
+layers. Hosted Web parking remains mounted beside the layout.
 
 The Novel Reading Session ownership tracer is also in place. `BrowserWindowSessionApplication` constructs and retains
 one `NovelReaderController` for the window, exposes it through an opaque binding, and the Shell connects a fixed
@@ -168,10 +168,6 @@ against both the request identity and original ArkWeb controller, and Shell list
 connections. The Session also retains the loaded Chapter trail for vertical continuous reading, so a renderer remount can
 reconstruct content and restore the Chapter-plus-character checkpoint without treating the latest fetched Chapter as the
 user's reading position. This tracer adds no bookshelf, chapter cache, database, or Sync behavior.
-
-The independent Large-Screen skeleton is `BrowserLargeScreenPrimarySurface`. It only fixes macro-region slots (top
-chrome, tab strip, Web main area, optional side panel, and bottom status); it remains intentionally not ready in the
-adapter catalog until those slots receive the approved product presentation and interaction design.
 
 This ADR does not authorize edits to ADR-0040 Window-Open/BFCache protected paths, frozen Sync architecture, or new
 repository-internal automated tests. It also does not prescribe the visual design of either Shell Family.

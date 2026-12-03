@@ -86,7 +86,10 @@ import {
   DEFAULT_BROWSER_LARGE_SCREEN_WINDOW_FACTS_POLICY,
   BrowserLargeScreenWindowFactsInput
 } from '../../core/browser/BrowserLargeScreenWindowFactsViewModel';
-import { BrowserShellPresentationRefreshSignal } from '../../core/browser/BrowserShellPresentationRefreshSignal';
+import {
+  BrowserShellPresentationRefreshReason,
+  BrowserShellPresentationRefreshSignal
+} from '../../core/browser/BrowserShellPresentationRefreshSignal';
 import { BrowserSystemMemoryPressureLevel } from '../../core/browser/BrowserTabBackgroundTypes';
 import { SiteDataControlService } from '../../services/web/SiteDataControlService';
 import { sharedAiraHttpRequestGate } from '../../services/network/AiraHttpRequestGate';
@@ -453,6 +456,7 @@ export default class EntryAbility extends UIAbility {
     this.browserWindowSessionId = '';
     BrowserSearchInvocationRuntime.clearWindow(this.currentWindowId);
     if (!BrowserWindowRuntime.hasForegroundWindows()) {
+      sharedAppCrashDiagnosticsService.notifyBackground();
       this.pauseArkWebTimersForProcessBackground();
       sharedSyncExperienceCoordinator.notifyAppBackground();
     }
@@ -512,6 +516,7 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     this.appInForeground = true;
+    sharedAppCrashDiagnosticsService.notifyForeground(this.context);
     sharedAiraHttpRequestGate.resumeBackgroundWork();
     const windowId = BrowserWindowRuntime.resolveWindowIdFromStorage(this.pageStorage);
     AiraNavForensicsProbe.markForeground('entry-ability', windowId);
@@ -520,7 +525,6 @@ export default class EntryAbility extends UIAbility {
     this.recordArkWebTimerTransition(arkWebTimerTransition);
     BrowserWindowRuntime.reconcileSessionLifetime(this.browserWindowSessionId, true);
     BrowserSearchInvocationRuntime.notifyForeground(windowId);
-    sharedAppCrashDiagnosticsService.notifyForeground(this.context);
     BrowserPrivateModeForegroundSignal.markForeground();
     sharedActivityForegroundSessionCoordinator.markForeground();
     sharedSyncExperienceCoordinator.notifyAppForeground();
@@ -554,6 +558,7 @@ export default class EntryAbility extends UIAbility {
     BrowserPrivateModeForegroundSignal.markBackground();
     sharedActivityForegroundSessionCoordinator.markBackground();
     if (!BrowserWindowRuntime.hasForegroundWindows()) {
+      sharedAppCrashDiagnosticsService.notifyBackground();
       this.pauseArkWebTimersForProcessBackground();
       sharedSyncExperienceCoordinator.notifyAppBackground();
       // Speculative traffic would otherwise keep the NetStack multi handle busy across the whole background
@@ -1016,7 +1021,9 @@ export default class EntryAbility extends UIAbility {
       if (this.browserPresentationMainWindow !== undefined) {
         this.reconcileBrowserWindowPresentationProfile(
           this.browserPresentationMainWindow,
-          'tablet-interface-mode-change'
+          'tablet-interface-mode-change',
+          false,
+          'interface_mode_change'
         );
       }
     });
@@ -1033,7 +1040,8 @@ export default class EntryAbility extends UIAbility {
   private reconcileBrowserWindowPresentationProfile(
     mainWindow: window.Window,
     source: string,
-    reconcileApplicationIdentity: boolean = false
+    reconcileApplicationIdentity: boolean = false,
+    refreshReason: BrowserShellPresentationRefreshReason = 'window_change'
   ): void {
     if (this.browserWindowSessionId.trim().length <= 0) {
       return;
@@ -1071,7 +1079,7 @@ export default class EntryAbility extends UIAbility {
       }
     }
     if (reconciliation.presentationChanged) {
-      BrowserShellPresentationRefreshSignal.publish();
+      BrowserShellPresentationRefreshSignal.publish(refreshReason);
     }
     this.applyShellFamilyUiFontScale(profile.shellFamily, profile.detectedFormFactor, source);
     hilog.info(

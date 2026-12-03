@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AIRA_HOSTED_API_BASE_URL } from '../../common/config/AiraDistributionCapabilityOwner';
@@ -97,7 +98,7 @@ class NetworkAiraCloudHistoryApiHttpAdapter implements AiraCloudHistoryApiHttpAd
     authorization: string,
     timeoutMs: number
   ): Promise<Object | string | null | undefined> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('cloud_history');
     try {
       const response = await request.request(url, {
         method: http.RequestMethod.POST,

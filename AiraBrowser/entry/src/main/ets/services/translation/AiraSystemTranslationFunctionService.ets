@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { resolveAppResourceText } from '../../core/resources/AppResourceText';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -66,7 +67,7 @@ class NetworkAiraSystemTranslationFunctionAdapter implements AiraSystemTranslati
     body: AiraSystemTranslationRequestBody,
     timeoutMs: number
   ): Promise<Object | string | null | undefined> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('translation');
     try {
       const response = await request.request(url, {
         method: http.RequestMethod.POST,

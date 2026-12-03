@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { resolveAppResourceText } from '../../core/resources/AppResourceText';
 import {
@@ -73,7 +74,7 @@ class NetworkCrossDeviceTabPresenceHttpAdapter implements CrossDeviceTabPresence
     timeoutMs: number,
     authorizationHeader?: string
   ): Promise<Object | string | null | undefined> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('device_tabs');
     try {
       const headers: Record<string, string> = {
         'Accept': 'application/json',

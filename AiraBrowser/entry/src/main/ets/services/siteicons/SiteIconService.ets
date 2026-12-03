@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import http from '@ohos.net.http';
 import urlUtils from '@ohos.url';
 import { image } from '@kit.ImageKit';
@@ -547,7 +548,7 @@ export class SiteIconService {
   }
 
   private async fetchText(url: string, maxBytes: number, useHttpCache: boolean = true): Promise<string> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('site_icon');
     try {
       const response = await request.request(url, {
         method: http.RequestMethod.GET,
@@ -580,7 +581,7 @@ export class SiteIconService {
     useHttpCache: boolean = true,
     referer: string = ''
   ): Promise<ArrayBuffer> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('site_icon');
     try {
       const headers: Record<string, string> = {
         'Accept': 'image/png,image/webp,image/svg+xml,image/jpeg,image/x-icon,image/*;q=0.8,*/*;q=0.4',

@@ -172,15 +172,16 @@ export class SystemSettingsLaunchService {
         message: resolveAppResourceText($r('app.string.settings_launch_market_unavailable'))
       };
     }
+    const query = `id=${encodeURIComponent(storeId)}&channelId=SHARE&source=appshare`;
     const detailPageResult = await this.openAppGalleryDeepLink(
       context,
-      `store://appgallery.huawei.com/app/detail?id=${storeId}`,
+      `store://appgallery.huawei.com/app/detail?${query}`,
       resolveAppResourceText($r('app.string.settings_launch_detail_opened'))
     );
     if (detailPageResult.success) {
       return detailPageResult;
     }
-    return this.openExternalUrl(context, `https://appgallery.huawei.com/app/detail?id=${storeId}`);
+    return this.openExternalUrl(context, `https://appgallery.huawei.com/app/detail?${query}`);
   }
 
   async showAppReviewPrompt(context: common.UIAbilityContext): Promise<SystemSettingsLaunchResult> {

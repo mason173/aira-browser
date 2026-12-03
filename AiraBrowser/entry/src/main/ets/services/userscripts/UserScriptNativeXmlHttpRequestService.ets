@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest, suppressAiraHttpTraceForProcess } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { webview } from '@kit.ArkWeb';
 import { util } from '@kit.ArkTS';
@@ -55,11 +56,14 @@ const MAX_TIMEOUT_MS: number = 120000;
 const MAX_RESPONSE_BYTES: number = 20 * 1024 * 1024;
 
 export class UserScriptNativeXmlHttpRequestService {
-  private activeRequests: Record<string, http.HttpRequest | undefined> = {};
+  private requestsByController: WeakMap<webview.WebviewController, Map<string, AiraSystemHttpRequest>> = new WeakMap();
   private base64Helper: util.Base64Helper = new util.Base64Helper();
   private textDecoder: util.TextDecoder = util.TextDecoder.create('utf-8');
 
   request(payloadJson: string, controller: webview.WebviewController, incognito: boolean = false): void {
+    if (incognito) {
+      suppressAiraHttpTraceForProcess();
+    }
     const payload = this.parsePayload(payloadJson);
     if (payload.id.length === 0) {
       return;
@@ -68,22 +72,36 @@ export class UserScriptNativeXmlHttpRequestService {
       this.dispatch(controller, this.buildFailureEvent(payload, 'error', 'unsupported-url'));
       return;
     }
-    const request = http.createHttp();
-    this.activeRequests[payload.id] = request;
-    const headers = this.buildHeaders(payload, incognito);
-    const extraData = this.resolveRequestBody(payload);
-    request.request(payload.url, {
-      method: this.toRequestMethod(payload.method),
-      customMethod: this.resolveCustomMethod(payload.method),
-      extraData: extraData,
-      expectDataType: this.resolveExpectedDataType(payload.responseType),
-      connectTimeout: payload.timeout,
-      readTimeout: payload.timeout,
-      maxLimit: MAX_RESPONSE_BYTES,
-      usingCache: false,
-      header: headers
-    }).then((response: http.HttpResponse) => {
-      if (this.activeRequests[payload.id] === undefined) {
+    void this.executeRequest(payload, controller, incognito);
+  }
+
+  private async executeRequest(
+    payload: UserScriptNativeXmlHttpRequestPayload,
+    controller: webview.WebviewController,
+    incognito: boolean
+  ): Promise<void> {
+    let requests = this.requestsByController.get(controller);
+    if (requests === undefined) {
+      requests = new Map<string, AiraSystemHttpRequest>();
+      this.requestsByController.set(controller, requests);
+    }
+    let request: AiraSystemHttpRequest | undefined = undefined;
+    try {
+      request = new AiraSystemHttpRequest('script_xhr');
+      requests.get(payload.id)?.markAbandoned();
+      requests.set(payload.id, request);
+      const response = await request.request(payload.url, {
+        method: this.toRequestMethod(payload.method),
+        customMethod: this.resolveCustomMethod(payload.method),
+        extraData: this.resolveRequestBody(payload),
+        expectDataType: this.resolveExpectedDataType(payload.responseType),
+        connectTimeout: payload.timeout,
+        readTimeout: payload.timeout,
+        maxLimit: MAX_RESPONSE_BYTES,
+        usingCache: false,
+        header: this.buildHeaders(payload, incognito)
+      });
+      if (requests.get(payload.id) !== request) {
         return;
       }
       const responseText = this.resolveResponseText(response.result);
@@ -102,25 +120,32 @@ export class UserScriptNativeXmlHttpRequestService {
         responseBase64: responseBase64,
         responseType: payload.responseType
       });
-    }).catch((error: Error) => {
-      if (this.activeRequests[payload.id] === undefined) {
+    } catch (error) {
+      if (request !== undefined && requests.get(payload.id) !== request) {
         return;
       }
-      const message = this.describeError(error);
-      const eventType = this.resolveFailureEventType(error);
+      const message = this.describeError(error as Error);
+      const eventType = this.resolveFailureEventType(error as Error);
       this.dispatch(controller, this.buildFailureEvent(payload, eventType, `request-failed: ${message}`));
-    }).finally(() => {
-      this.release(payload.id, request);
-    });
+    } finally {
+      if (request !== undefined) {
+        if (requests.get(payload.id) === request) {
+          requests.delete(payload.id);
+        }
+        try {
+          request.destroy();
+        } catch (_error) {
+        }
+      }
+    }
   }
 
-  abort(requestId: string): void {
-    const normalizedId = requestId.trim();
-    const request = this.activeRequests[normalizedId];
-    if (request === undefined) {
-      return;
-    }
-    this.release(normalizedId, request);
+  abort(requestId: string, controller: webview.WebviewController): void {
+    // The script observes abort immediately. Only the settled request owns native teardown.
+    const requests = this.requestsByController.get(controller);
+    const id = requestId.trim();
+    requests?.get(id)?.markAbandoned();
+    requests?.delete(id);
   }
 
   dispatchFailure(
@@ -499,14 +524,6 @@ export class UserScriptNativeXmlHttpRequestService {
       });
     } catch (_error) {
       // ArkWeb can reject synchronously before the controller is associated.
-    }
-  }
-
-  private release(id: string, request: http.HttpRequest): void {
-    this.activeRequests[id] = undefined;
-    try {
-      request.destroy();
-    } catch (_error) {
     }
   }
 }

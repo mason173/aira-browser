@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { resolveAppResourceText } from '../../core/resources/AppResourceText';
 import {
@@ -42,7 +43,11 @@ interface ManifestFetchTextResult {
 export class MediaManifestProcessingService {
   private cookieHeaderService: WebCookieHeaderService;
 
-  constructor(cookieHeaderService: WebCookieHeaderService = new WebCookieHeaderService()) {
+  private readonly source: 'media_manifest' | 'media_probe';
+
+  constructor(cookieHeaderService: WebCookieHeaderService = new WebCookieHeaderService(),
+    source: 'media_manifest' | 'media_probe' = 'media_manifest') {
+    this.source = source;
     this.cookieHeaderService = cookieHeaderService;
   }
 
@@ -326,7 +331,7 @@ export class MediaManifestProcessingService {
   }
 
   private async fetchText(url: string, context: MediaManifestRequestContext): Promise<ManifestFetchTextResult> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest(this.source);
     try {
       const response = await request.request(url, {
         method: http.RequestMethod.GET,

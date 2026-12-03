@@ -52,7 +52,7 @@ export class MediaCandidateValidationService {
   private fingerprintService: MediaCandidateValidationFingerprintService = new MediaCandidateValidationFingerprintService();
 
   constructor(
-    manifestService: MediaManifestProcessingService = new MediaManifestProcessingService(),
+    manifestService: MediaManifestProcessingService = new MediaManifestProcessingService(undefined, 'media_probe'),
     httpProbeService: MediaCandidateHttpProbeService = new MediaCandidateHttpProbeService(),
     cookieHeaderService: WebCookieHeaderService = new WebCookieHeaderService()
   ) {

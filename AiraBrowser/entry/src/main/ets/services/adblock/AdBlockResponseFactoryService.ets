@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { webview } from '@kit.ArkWeb';
 import { util } from '@kit.ArkTS';
@@ -159,7 +160,7 @@ export class AdBlockResponseFactoryService {
     target: WebResourceResponse,
     input: AdBlockCspResponseInput
   ): Promise<void> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('adblock_page');
     try {
       const boundary: BrowserDataBoundaryInput = {
         profileId: input.profileId,

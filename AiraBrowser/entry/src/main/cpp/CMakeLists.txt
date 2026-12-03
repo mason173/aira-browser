@@ -136,7 +136,7 @@ add_library(aira_adblock SHARED napi_init.cpp)
 target_include_directories(aira_adblock PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(aira_adblock PRIVATE aira_adblock_rust libace_napi.z.so)
 
-add_library(aira_download SHARED download_napi.cpp download_core.cpp download_hls.cpp)
+add_library(aira_download SHARED download_napi.cpp download_core.cpp download_hls.cpp socks5_relay.cpp)
 target_include_directories(aira_download PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/curl/include"
@@ -150,3 +150,6 @@ target_link_libraries(aira_download PRIVATE
   MbedTLS::mbedcrypto
   libace_napi.z.so
 )
+
+add_library(aira_http_trace SHARED http_crash_trace.cpp)
+target_link_libraries(aira_http_trace PRIVATE libace_napi.z.so libhiappevent_ndk.z.so)

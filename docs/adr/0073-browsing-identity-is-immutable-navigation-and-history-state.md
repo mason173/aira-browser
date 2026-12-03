@@ -149,8 +149,9 @@ Client Hints and must not synthesize Windows/Chrome metadata or write the platfo
 The Android-compatible phone default is a custom Controller identity and therefore accepts ArkWeb's observed BFCache
 tradeoff. This is an Aira product decision, not a Huawei platform guarantee. A foldable phone's active Shell family is
 an explicit input to its applicable default only: `phone` selects the mobile identity and `large_screen` selects the
-untouched ArkWeb identity. Explicit Host/tab/Origin/global choices still win, and Shell changes never rewrite a committed
-navigation transaction; they request a new UA runtime transaction for the active page.
+untouched ArkWeb identity. Explicit Host/tab/Origin/global choices still win. Automatic fold and window changes update
+the default for future navigation. The active document keeps its Controller and current identity. An explicit interface-mode
+change can still request a UA runtime transaction for the active page when its effective identity changes.
 
 ## Catalog And Candidate Boundaries
 
@@ -343,7 +344,8 @@ implementation is a conservative temporary approximation, not this model's norma
 | User saves exact-Origin choice | Yes, after save | Before explicit reload or through controlled transition | Yes when applying now | New committed identity |
 | User changes global choice | Future transactions; active page only through explicit reconcile | Never mid-transaction | Optional explicit active-page reload | Old entries unchanged |
 | Signed cloud Host catalog activates | Future transactions only | Never mid-transaction | No forced reload | Old entries unchanged |
-| Fold/unfold or Shell/interface-mode change | Active page only when the applicable default changes | Existing runtime transition for the active Web tab | Yes only when the selected identity changes | Existing entries unchanged |
+| Automatic fold/unfold or window change | Future navigation | No | No | Keep current entry identity |
+| User changes interface mode | Active page when the applicable default changes | Existing runtime transition for the active Web tab | Yes only when the selected identity changes | Existing entries unchanged |
 | Back/Forward | No; use entry ledger | Prepare entry identity before traversal | Never URL replay | Restore recorded entry |
 | Controlled Controller replacement | No policy drift during transition | New generation only | At most one marked reload | Preserve ledger with WebState |
 | User confirms HTTP fallback | No UA change | No | Transport retry only | Identity transaction remains frozen |
@@ -358,7 +360,7 @@ implementation is a conservative temporary approximation, not this model's norma
 6. Untouched native and custom-with-equal-text are distinct states.
 7. Current policy never rewrites an existing history entry.
 8. Back/Forward uses ArkWeb native history as the normal path.
-9. Fold, Shell, viewport, pointer, and orientation state never select identity.
+9. Automatic fold, viewport, pointer, and orientation changes preserve the live document's identity and Controller.
 10. HTTPS authorization never selects or persists UA state.
 11. A scope change affects only its declared scope; a tab choice cannot mutate another tab or a process-static switch.
 12. Every decision is explainable from its snapshot key, winning source, evidence, and execution fingerprint.

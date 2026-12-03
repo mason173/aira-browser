@@ -121,12 +121,6 @@ body.edge-history-body #root {
   cursor: pointer;
 }
 
-.edge-history-hub-separator {
-  height: 1px;
-  margin: 4px 0;
-  background: var(--eh-line);
-}
-
 .edge-history-search {
   display: flex;
   align-items: center;
@@ -277,6 +271,22 @@ body.edge-history-body #root {
   margin: 0;
   padding: 24px 16px;
   color: var(--eh-secondary);
+}
+
+.edge-history-sync-notice {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 8px 16px;
+  color: var(--eh-secondary);
+}
+
+.edge-history-sync-notice button {
+  color: var(--eh-text);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .edge-history-menu {

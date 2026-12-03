@@ -19,6 +19,7 @@ function load(relative, dependencies = {}, unused = false) {
     module, exports: module.exports, Date, $r: name => name,
     require(name) {
       if (name in dependencies) return dependencies[name];
+      if (name.endsWith('/AiraSystemHttpRequest')) return load('services/network/AiraSystemHttpRequest', dependencies);
       if (/AdBlockSubscription(?:Preprocessor|Policy)Service$/.test(name)) {
         return load('services/adblock/' + path.basename(name), dependencies);
       }

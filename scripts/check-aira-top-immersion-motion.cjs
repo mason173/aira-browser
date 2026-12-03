@@ -271,8 +271,8 @@ for (const topInset of [0, 13, 40, 88]) {
 assert.doesNotMatch(renderer, /\.renderFit\(/, 'do not create another special animation path for bottom avoidance');
 assert.match(renderer, /\.clip\(this\.presentation\.reservedBottomInsetPx > 0\)/,
   'the shortened native viewport must also clip content to its bottom boundary');
-const phoneSurface = fs.readFileSync(path.join(sourceRoot, 'app/components/browser/BrowserPhonePrimarySurface.ets'), 'utf8');
-assert.match(phoneSurface, /if \(this\.webLayerMounted\) \{\s*Stack\(\{ alignContent: Alignment\.Top \}\)/,
+const primaryContent = fs.readFileSync(path.join(sourceRoot, 'app/components/browser/BrowserPrimaryContentLayers.ets'), 'utf8');
+assert.match(primaryContent, /if \(this\.webLayerMounted\) \{\s*Stack\(\{ alignContent: Alignment\.Top \}\)/,
   'the shorter Web host must stay top-aligned, not centered inside the full-height phone slot');
 console.log('Combined safe areas: bottom reservation is equivalent to a shorter native viewport.');
 

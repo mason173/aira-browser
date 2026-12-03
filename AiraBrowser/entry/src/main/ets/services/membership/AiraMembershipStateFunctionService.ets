@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { resolveAppResourceText } from '../../core/resources/AppResourceText';
 import { HuaweiAccountSyncAuthService } from '../sync/HuaweiAccountSyncAuthService';
@@ -77,7 +78,7 @@ class NetworkAiraMembershipStateHttpAdapter implements AiraMembershipStateHttpAd
     body: Object,
     timeoutMs: number
   ): Promise<Object | string | null | undefined> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('membership');
     try {
       const response = await request.request(url, {
         method: http.RequestMethod.POST,

@@ -1461,8 +1461,11 @@ export class PreferencesRepository {
       scheme: this.normalizeAppProxyScheme(settings?.scheme),
       host: this.normalizeShortText(settings?.host, DEFAULT_BROWSER_APP_PROXY_SETTINGS.host, 180),
       port: this.normalizePort(settings?.port),
-      username: this.normalizeShortText(settings?.username, DEFAULT_BROWSER_APP_PROXY_SETTINGS.username, 180),
-      password: this.normalizeShortText(settings?.password, DEFAULT_BROWSER_APP_PROXY_SETTINGS.password, 256),
+      username: this.normalizeShortText(settings?.username, DEFAULT_BROWSER_APP_PROXY_SETTINGS.username,
+        settings?.scheme === 'socks5' ? 255 : 180),
+      password: settings?.scheme === 'socks5' && typeof settings.password === 'string'
+        ? settings.password.slice(0, 256)
+        : this.normalizeShortText(settings?.password, DEFAULT_BROWSER_APP_PROXY_SETTINGS.password, 256),
       bypassHosts: this.normalizeShortText(
         settings?.bypassHosts,
         DEFAULT_BROWSER_APP_PROXY_SETTINGS.bypassHosts,

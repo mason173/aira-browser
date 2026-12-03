@@ -17,13 +17,17 @@ export struct BookmarkManagerAddSheet {
   @Require feature: BookmarkManagementFeature;
   onSaved: () => void = () => {};
   @State private draft: BookmarkAddDraft = createBookmarkAddDraft();
+  @State private choosingFolder: boolean = false;
   @State private options: BookmarkFolderOptionView[] = [];
   @State private preparing: boolean = false;
   @State private folderMessage: ResourceStr = '';
   private session: number = 0;
 
   private coordinator: BookmarkAddFormCoordinator = new BookmarkAddFormCoordinator({
-    applyDraft: (draft: BookmarkAddDraft): void => { this.draft = draft; },
+    applyDraft: (draft: BookmarkAddDraft): void => {
+      this.choosingFolder = draft.choosingFolder;
+      this.draft = draft;
+    },
     resolveFolders: (): BookmarkFolderOptionView[] => this.options,
     hasBookmark: (url: string): boolean => this.feature.hasBookmarkForUrl(url),
     isFolderAvailable: (folderId: string): boolean => this.feature.findSaveFolder(folderId) !== undefined,
@@ -66,7 +70,7 @@ export struct BookmarkManagerAddSheet {
       .height(0)
       .bindSheet(this.initialFolderId.length > 0, this.buildForm(), applyDesktopDialogSheetChrome({
         preferType: SheetType.BOTTOM,
-        height: this.draft.choosingFolder ? '88%' : '68%',
+        height: this.layoutMode === 'phone' && this.choosingFolder ? '88%' : '68%',
         keyboardAvoidMode: SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE,
         dragBar: false,
         showClose: false,

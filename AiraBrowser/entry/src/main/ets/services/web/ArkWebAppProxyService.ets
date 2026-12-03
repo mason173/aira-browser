@@ -1,3 +1,4 @@
+import type { Socks5RelayHandle } from 'libaira_download.so';
 import { webview } from '@kit.ArkWeb';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -27,6 +28,9 @@ export class ArkWebAppProxyService {
   private pendingTask: Promise<ArkWebAppProxyApplyResult> = Promise.resolve(this.buildRemovedResult());
   private lastSignature: string = '';
   private lastProxyRule: string = '';
+  private relay?: Socks5RelayHandle;
+  private relayUsername: string = '';
+  private relayPassword: string = '';
   private hostResolutionService: AppProxyHostResolutionService;
 
   constructor(hostResolutionService: AppProxyHostResolutionService = sharedAppProxyHostResolutionService) {
@@ -72,15 +76,21 @@ export class ArkWebAppProxyService {
     if (!settings.appProxyEnabled || host.length === 0 || port <= 0) {
       return '';
     }
-    return `${this.normalizeProxyScheme(settings.appProxy.scheme)}://${host}:${port}`;
+    const authorityHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+    return `${this.normalizeProxyScheme(settings.appProxy.scheme)}://${authorityHost}:${port}`;
   }
 
-  private applySnapshot(
+  private async applySnapshot(
     snapshot: BrowserExperimentSettings,
     forceReapply: boolean
   ): Promise<ArkWebAppProxyApplyResult> {
     const signature = this.buildSignature(snapshot);
-    if (signature === this.lastSignature && !forceReapply) {
+    const proxy = snapshot.appProxy;
+    const needsRelay = snapshot.appProxyEnabled && proxy.scheme === 'socks5' &&
+      (proxy.username.length > 0 || proxy.password.length > 0);
+    const sameRelay = needsRelay && this.relay !== undefined && signature === this.lastSignature &&
+      proxy.username === this.relayUsername && proxy.password === this.relayPassword;
+    if (signature === this.lastSignature && !forceReapply && (needsRelay ? sameRelay : !this.relay)) {
       hilog.info(DOMAIN, TAG, 'proxy apply skipped noop signature=%{public}s', signature);
       return Promise.resolve(this.buildNoopResult(snapshot));
     }
@@ -99,7 +109,33 @@ export class ArkWebAppProxyService {
         .then(() => this.buildSkippedInvalidResult());
     }
 
-    this.hostResolutionService.refresh(snapshot.appProxy.host);
+    if (proxy.scheme === 'socks5' || this.lastProxyRule.startsWith('socks://')) {
+      // Replace atomically so switching an authenticated route never opens a direct interval.
+      let nextRelay = sameRelay ? this.relay : undefined;
+      if (needsRelay && nextRelay === undefined) {
+        try {
+          const native = await import('libaira_download.so');
+          nextRelay = native.default.startSocks5Relay(proxy.host.trim(), proxy.port, proxy.username, proxy.password);
+        } catch (_error) {
+          // Keep requests pointed at the configured SOCKS endpoint on startup failure.
+          const fallback = await this.applyProxyOverride(snapshot, signature, proxyRule);
+          if (fallback.status === 'applied') this.replaceRelay(undefined);
+          this.lastSignature = '';
+          return this.buildFailedResult('SOCKS5 认证代理启动失败。', proxyRule);
+        }
+      }
+      if (proxy.scheme !== 'socks5') this.hostResolutionService.refresh(proxy.host);
+      const rule = nextRelay ? `socks://127.0.0.1:${nextRelay.port}` : proxyRule;
+      const result = await this.applyProxyOverride(snapshot, signature, proxyRule, rule);
+      if (result.status === 'applied') {
+        this.replaceRelay(nextRelay, proxy.username, proxy.password);
+      } else if (nextRelay !== this.relay) {
+        nextRelay?.close();
+      }
+      return result;
+    }
+
+    this.hostResolutionService.refresh(proxy.host);
 
     if (this.lastProxyRule.length > 0) {
       hilog.info(
@@ -118,16 +154,17 @@ export class ArkWebAppProxyService {
     return this.applyProxyOverride(snapshot, signature, proxyRule);
   }
 
-  private applyProxyOverride(
+  private async applyProxyOverride(
     snapshot: BrowserExperimentSettings,
     signature: string,
-    proxyRule: string
+    proxyRule: string,
+    transportRule: string = proxyRule
   ): Promise<ArkWebAppProxyApplyResult> {
     try {
       const proxyConfig = new webview.ProxyConfig();
-      proxyConfig.insertProxyRule(proxyRule, webview.ProxySchemeFilter.MATCH_ALL_SCHEMES);
+      proxyConfig.insertProxyRule(transportRule, webview.ProxySchemeFilter.MATCH_ALL_SCHEMES);
       this.insertBypassRules(proxyConfig, snapshot.appProxy.bypassHosts);
-      return new Promise<ArkWebAppProxyApplyResult>((resolve: (result: ArkWebAppProxyApplyResult) => void) => {
+      return await new Promise<ArkWebAppProxyApplyResult>((resolve: (result: ArkWebAppProxyApplyResult) => void) => {
         webview.ProxyController.applyProxyOverride(proxyConfig, () => {
           this.lastSignature = signature;
           this.lastProxyRule = proxyRule;
@@ -156,12 +193,20 @@ export class ArkWebAppProxyService {
     }
   }
 
-  private removeProxyOverride(signature: string): Promise<ArkWebAppProxyApplyResult> {
+  private replaceRelay(next?: Socks5RelayHandle, username: string = '', password: string = ''): void {
+    if (this.relay !== next) this.relay?.close();
+    this.relay = next;
+    this.relayUsername = next ? username : '';
+    this.relayPassword = next ? password : '';
+  }
+
+  private async removeProxyOverride(signature: string): Promise<ArkWebAppProxyApplyResult> {
     try {
-      return new Promise<ArkWebAppProxyApplyResult>((resolve: (result: ArkWebAppProxyApplyResult) => void) => {
+      return await new Promise<ArkWebAppProxyApplyResult>((resolve: (result: ArkWebAppProxyApplyResult) => void) => {
         webview.ProxyController.removeProxyOverride(() => {
           this.lastSignature = signature;
           this.lastProxyRule = '';
+          this.replaceRelay(undefined);
           hilog.info(DOMAIN, TAG, 'ArkWeb proxy removed nextSignature=%{public}s', signature);
           resolve(this.buildRemovedResult());
         });

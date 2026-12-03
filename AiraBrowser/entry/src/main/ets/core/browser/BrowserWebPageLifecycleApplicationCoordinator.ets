@@ -562,6 +562,7 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
 
   handleWebSurfaceVisibilityChanged(tabId: string, visible: boolean): void {
     this.dependencies.httpsFirstPromptCoordinator.handleWebSurfaceVisibilityChanged(tabId, visible);
+    this.dependencies.mediaDiscoveryCoordinator.setVisibleValidationTab(visible ? tabId : '', this.dependencies.mediaDiscoveryHost);
   }
 
   restoreLoadingProgressState(progress: number, isLoading: boolean): void {

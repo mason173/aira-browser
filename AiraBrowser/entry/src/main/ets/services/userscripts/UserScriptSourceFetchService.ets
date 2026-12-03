@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { connection, http } from '@kit.NetworkKit';
 import { NativeHttpProxyResolutionService } from '../network/NativeHttpProxyResolutionService';
 import { UserScriptInstallSourceResolver } from './UserScriptInstallSourceResolver';
@@ -171,7 +172,7 @@ export class UserScriptSourceFetchService {
   }
 
   private async fetchExactSource(url: string): Promise<UserScriptSourceFetchResult> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('script_source');
     try {
       const options: http.HttpRequestOptions = {
         method: http.RequestMethod.GET,
@@ -221,10 +222,7 @@ export class UserScriptSourceFetchService {
     if (service === undefined) {
       return;
     }
-    const usingProxy = service.resolveFromCurrentPreferences().usingProxy;
-    if (usingProxy !== undefined) {
-      options.usingProxy = usingProxy;
-    }
+    service.applyToRequest(options, service.resolveFromCurrentPreferences());
   }
 
   private hasDefaultNetwork(): boolean {

@@ -114,7 +114,7 @@ export class RenewalReminderCoordinator {
     if (!this.isDistributionEligible() || !this.canPresent()) {
       return;
     }
-    await this.membershipFeature.refreshState({ force: true, loadSyncConfig: true })
+    await this.membershipFeature.refreshSessionEntitlements()
       .catch((_error: Error): void => {
       });
     if (generation !== this.evaluationGeneration || !this.canPresent()) {

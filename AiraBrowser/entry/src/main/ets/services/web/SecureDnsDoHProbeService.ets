@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 
 export interface SecureDnsDoHProbeCandidate {
@@ -70,7 +71,7 @@ export class SecureDnsDoHProbeService {
   }
 
   private async probe(candidate: SecureDnsDoHProbeCandidate): Promise<SecureDnsDoHProbeResult> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('dns_probe');
     const startedAt = Date.now();
     try {
       const response = await request.request(this.buildProbeUrl(candidate.endpoint), {

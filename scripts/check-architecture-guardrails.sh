@@ -39,8 +39,8 @@ LARGE_SCREEN_TAB_SNAPSHOT_ADAPTER_REL="AiraBrowser/entry/src/main/ets/core/brows
 LARGE_SCREEN_TAB_SNAPSHOT_ADAPTER="${REPO_ROOT}/${LARGE_SCREEN_TAB_SNAPSHOT_ADAPTER_REL}"
 LARGE_SCREEN_NAV_TOOLBAR_REL="AiraBrowser/entry/src/main/ets/app/components/browser/BrowserLargeScreenNavigationToolbarSurface.ets"
 LARGE_SCREEN_NAV_TOOLBAR="${REPO_ROOT}/${LARGE_SCREEN_NAV_TOOLBAR_REL}"
-LARGE_SCREEN_PRIMARY_SURFACE_REL="AiraBrowser/entry/src/main/ets/app/components/browser/BrowserLargeScreenPrimarySurface.ets"
-LARGE_SCREEN_PRIMARY_SURFACE="${REPO_ROOT}/${LARGE_SCREEN_PRIMARY_SURFACE_REL}"
+PRIMARY_SURFACE_LAYOUT_REL="AiraBrowser/entry/src/main/ets/app/components/browser/BrowserPrimarySurfaceLayout.ets"
+PRIMARY_SURFACE_LAYOUT="${REPO_ROOT}/${PRIMARY_SURFACE_LAYOUT_REL}"
 SHELL_PRIMARY_SURFACE_HOST_REL="AiraBrowser/entry/src/main/ets/app/components/browser/BrowserShellPrimarySurfaceHost.ets"
 SHELL_PRIMARY_SURFACE_HOST="${REPO_ROOT}/${SHELL_PRIMARY_SURFACE_HOST_REL}"
 NATIVE_VIDEO_FULLSCREEN_WINDOW_SERVICE_REL="AiraBrowser/entry/src/main/ets/services/video/NativeVideoFullscreenWindowService.ets"
@@ -2882,7 +2882,7 @@ check_file_contains_rule "${MEDIA_DISCOVERY_COORDINATOR}" "${MEDIA_DISCOVERY_COO
   'projectProfileAcquisitionReport' \
   "Media Discovery must project Profile reports through the shared site-neutral Media Signal seam."
 check_file_contains_rule "${MEDIA_DISCOVERY_COORDINATOR}" "${MEDIA_DISCOVERY_COORDINATOR_REL}" \
-  'bumpValidationGeneration\(input\.capture\.tabId\)' \
+  'discardQueuedValidations\(input\.capture\.tabId\)' \
   "Media Discovery must invalidate prior-route candidate validation when a semantic route advances."
 check_file_contains_rule "${MEDIA_EVIDENCE_GRAPH}" "${MEDIA_EVIDENCE_GRAPH_REL}" \
   'state\.store\.clearTab\(state\.scope\.tabId\)' \
@@ -5223,14 +5223,14 @@ check_file_contains_rule "${LARGE_SCREEN_NAV_TOOLBAR}" "${LARGE_SCREEN_NAV_TOOLB
 check_file_contains_rule "${SHELL_PRIMARY_SURFACE_HOST}" "${SHELL_PRIMARY_SURFACE_HOST_REL}" \
   'webFullscreenActive: this\.largeScreenWebFullscreenActive' \
   "must forward the Web fullscreen flag into the Large-Screen surface so its chrome can collapse."
-check_file_contains_rule "${LARGE_SCREEN_PRIMARY_SURFACE}" "${LARGE_SCREEN_PRIMARY_SURFACE_REL}" \
+check_file_contains_rule "${PRIMARY_SURFACE_LAYOUT}" "${PRIMARY_SURFACE_LAYOUT_REL}" \
   'webFullscreenActive: boolean = false' \
   "Large-Screen surface must accept the Web fullscreen flag that hides its own chrome."
-check_file_contains_rule "${LARGE_SCREEN_PRIMARY_SURFACE}" "${LARGE_SCREEN_PRIMARY_SURFACE_REL}" \
-  'if \(!this\.nativeVideoTakeoverActive && !this\.webFullscreenActive\) \{' \
+check_file_contains_rule "${PRIMARY_SURFACE_LAYOUT}" "${PRIMARY_SURFACE_LAYOUT_REL}" \
+  'if \(this\.largeScreenActive && !this\.nativeVideoTakeoverActive && !this\.webFullscreenActive\) \{' \
   "Large-Screen top chrome must collapse for Web/video fullscreen, matching the phone shell's immersion path."
-check_file_contains_rule "${LARGE_SCREEN_PRIMARY_SURFACE}" "${LARGE_SCREEN_PRIMARY_SURFACE_REL}" \
-  'if \(this\.nativeVideoTakeoverActive \|\| this\.webFullscreenActive\) \{' \
+check_file_contains_rule "${PRIMARY_SURFACE_LAYOUT}" "${PRIMARY_SURFACE_LAYOUT_REL}" \
+  'if \(!this\.largeScreenActive \|\| this\.nativeVideoTakeoverActive \|\| this\.webFullscreenActive\) \{' \
   "Large-Screen side panel and bottom status must stay hidden during Web/video fullscreen."
 check_file_contains_rule "${NATIVE_VIDEO_FULLSCREEN_WINDOW_SERVICE}" "${NATIVE_VIDEO_FULLSCREEN_WINDOW_SERVICE_REL}" \
   'await this\.applyPreferredOrientation\(mainWindow, orientation\);' \

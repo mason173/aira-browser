@@ -1,4 +1,5 @@
 #include "download_core.h"
+#include "socks5_relay.h"
 
 #include <curl/curl.h>
 #include <node_api.h>
@@ -103,6 +104,44 @@ bool ReadInt32(napi_env env, napi_value value, std::int32_t* output) {
   }
   *output = parsed;
   return true;
+}
+
+napi_value CloseSocks5Relay(napi_env env, napi_callback_info info) {
+  napi_value self = nullptr;
+  void* data = nullptr;
+  size_t argc = 0;
+  if (napi_get_cb_info(env, info, &argc, nullptr, &self, nullptr) == napi_ok &&
+      napi_unwrap(env, self, &data) == napi_ok && data) {
+    static_cast<aira::network::Socks5Relay*>(data)->Close();
+  }
+  return Undefined(env);
+}
+
+napi_value StartSocks5Relay(napi_env env, napi_callback_info info) {
+  size_t argc = 4;
+  napi_value argv[4];
+  std::string host, username, password;
+  int32_t port = 0;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 4 ||
+      !ReadString(env, argv[0], kMaxProxyHostBytes, false, &host) || !ReadInt32(env, argv[1], &port) ||
+      !ReadString(env, argv[2], 255, false, &username) || !ReadString(env, argv[3], 255, false, &password)) {
+    return Undefined(env);
+  }
+  auto relay = aira::network::Socks5Relay::Start(host, port, username, password);
+  napi_value result, local_port, close_method;
+  if (!relay || napi_create_object(env, &result) != napi_ok ||
+      napi_create_int32(env, relay->Port(), &local_port) != napi_ok ||
+      napi_set_named_property(env, result, "port", local_port) != napi_ok ||
+      napi_create_function(env, "close", NAPI_AUTO_LENGTH, CloseSocks5Relay, nullptr, &close_method) != napi_ok ||
+      napi_set_named_property(env, result, "close", close_method) != napi_ok ||
+      napi_wrap(env, result, relay.get(), [](napi_env, void* data, void*) {
+        delete static_cast<aira::network::Socks5Relay*>(data);
+      }, nullptr, nullptr) != napi_ok) {
+    napi_throw_error(env, nullptr, "Could not start the SOCKS5 relay.");
+    return Undefined(env);
+  }
+  relay.release();
+  return result;
 }
 
 napi_value CreateTask(napi_env env, napi_callback_info info) {
@@ -305,6 +344,7 @@ napi_value GuardedCallback(napi_env env, napi_callback_info info) noexcept {
 
 napi_value RegisterModule(napi_env env, napi_value exports) {
   const napi_property_descriptor properties[] = {
+    {"startSocks5Relay", nullptr, GuardedCallback<StartSocks5Relay>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"createTask", nullptr, GuardedCallback<CreateTask>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"startTask", nullptr, GuardedCallback<StartTask>, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"pauseTask", nullptr, GuardedCallback<PauseTask>, nullptr, nullptr, nullptr, napi_default, nullptr},

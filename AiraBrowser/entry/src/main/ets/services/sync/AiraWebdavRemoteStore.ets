@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import http from '@ohos.net.http';
 import buffer from '@ohos.buffer';
 import {
@@ -249,7 +250,7 @@ export class AiraWebdavRemoteStore implements AiraSyncRemoteStore {
     destinationPath: string,
     overwrite: boolean
   ): Promise<AiraWebdavResponse> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('webdav_sync');
     try {
       const headers: AiraWebdavMoveHeaders = {
         Accept: 'application/json,text/plain,*/*',
@@ -317,7 +318,7 @@ export class AiraWebdavRemoteStore implements AiraSyncRemoteStore {
   }
 
   private async requestLock(path: string): Promise<AiraWebdavResponse> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('webdav_sync');
     try {
       const response = await request.request(this.buildUrl(path), {
         method: 'LOCK' as http.RequestMethod,
@@ -344,7 +345,7 @@ export class AiraWebdavRemoteStore implements AiraSyncRemoteStore {
   }
 
   private async requestUnlock(path: string, token: string): Promise<AiraWebdavResponse> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('webdav_sync');
     try {
       const response = await request.request(this.buildUrl(path), {
         method: 'UNLOCK' as http.RequestMethod,
@@ -811,7 +812,7 @@ export class AiraWebdavRemoteStore implements AiraSyncRemoteStore {
     body?: string,
     conditionalHeaders?: AiraWebdavConditionalHeaders
   ): Promise<AiraWebdavResponse> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('webdav_sync');
     try {
       const response = await request.request(this.buildUrl(path), {
         method: this.toRequestMethod(method),

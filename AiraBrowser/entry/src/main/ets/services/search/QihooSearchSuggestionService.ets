@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 
 interface QihooSearchSuggestItem {
@@ -20,7 +21,7 @@ export class QihooSearchSuggestionService {
       return [];
     }
 
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('search_suggest');
     try {
       const response = await request.request(this.buildSuggestUrl(trimmedQuery), {
         method: http.RequestMethod.GET,

@@ -1,7 +1,8 @@
 export const BROWSER_SHELL_PRESENTATION_REVISION_STORAGE_KEY: string =
   'browser_shell_presentation_revision';
 
-export type BrowserShellPresentationRefreshListener = () => void;
+export type BrowserShellPresentationRefreshReason = 'window_change' | 'interface_mode_change';
+export type BrowserShellPresentationRefreshListener = (reason: BrowserShellPresentationRefreshReason) => void;
 
 export class BrowserShellPresentationRefreshSignal {
   private static listenerSerial: number = 0;
@@ -18,7 +19,7 @@ export class BrowserShellPresentationRefreshSignal {
     BrowserShellPresentationRefreshSignal.listeners[key] = undefined;
   }
 
-  static publish(): number {
+  static publish(reason: BrowserShellPresentationRefreshReason = 'window_change'): number {
     const previous = Number(AppStorage.get(BROWSER_SHELL_PRESENTATION_REVISION_STORAGE_KEY) ?? 0);
     const next = Number.isFinite(previous) ? previous + 1 : 1;
     if (AppStorage.has(BROWSER_SHELL_PRESENTATION_REVISION_STORAGE_KEY)) {
@@ -28,7 +29,7 @@ export class BrowserShellPresentationRefreshSignal {
     }
     Object.keys(BrowserShellPresentationRefreshSignal.listeners).forEach((key: string): void => {
       try {
-        BrowserShellPresentationRefreshSignal.listeners[key]?.();
+        BrowserShellPresentationRefreshSignal.listeners[key]?.(reason);
       } catch (_error) {
       }
     });

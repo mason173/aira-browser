@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../../services/network/AiraSystemHttpRequest';
 import http from '@ohos.net.http';
 import buffer from '@ohos.buffer';
 import { AiraSyncWebdavConfig } from '../../common/models/AiraSyncModels';
@@ -187,7 +188,7 @@ export class WebdavConditionalJsonSnapshotStore<T extends Object> {
   }
 
   private async requestLock(path: string): Promise<WebdavConditionalJsonResponse> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('webdav_sync');
     try {
       const response = await request.request(this.buildUrl(path), {
         method: 'LOCK' as http.RequestMethod,
@@ -214,7 +215,7 @@ export class WebdavConditionalJsonSnapshotStore<T extends Object> {
   }
 
   private async requestUnlock(path: string, token: string): Promise<WebdavConditionalJsonResponse> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('webdav_sync');
     try {
       const response = await request.request(this.buildUrl(path), {
         method: 'UNLOCK' as http.RequestMethod,
@@ -269,7 +270,7 @@ export class WebdavConditionalJsonSnapshotStore<T extends Object> {
     destinationPath: string,
     overwrite: boolean
   ): Promise<WebdavConditionalJsonResponse> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('webdav_sync');
     try {
       const response = await request.request(this.buildUrl(sourcePath), {
         method: 'MOVE' as http.RequestMethod,
@@ -543,7 +544,7 @@ export class WebdavConditionalJsonSnapshotStore<T extends Object> {
     body?: string,
     additionalHeaders: Record<string, string> = {}
   ): Promise<WebdavConditionalJsonResponse> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('webdav_sync');
     try {
       const response = await request.request(this.buildUrl(path), {
         method: this.toRequestMethod(method),

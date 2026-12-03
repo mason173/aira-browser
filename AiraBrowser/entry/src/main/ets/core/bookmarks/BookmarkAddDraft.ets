@@ -68,6 +68,21 @@ export function isBookmarkAddDraftValid(draft: BookmarkAddDraft): boolean {
   return draft.titleError === '' && draft.urlError === '';
 }
 
+export function editBookmarkAddText(draft: BookmarkAddDraft, field: 'title' | 'url', value?: string): boolean {
+  if (value === undefined || value === (field === 'title' ? draft.title : draft.url)) {
+    return false;
+  }
+  if (field === 'title') {
+    draft.title = value;
+    draft.titleError = '';
+  } else {
+    draft.url = value;
+    draft.urlError = '';
+  }
+  draft.saveError = '';
+  return true;
+}
+
 export function cloneBookmarkAddDraft(draft: BookmarkAddDraft): BookmarkAddDraft {
   return {
     title: draft.title,

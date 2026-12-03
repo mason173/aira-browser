@@ -86,7 +86,7 @@ export class UserScriptNativeBridge {
   }
 
   abort(payloadJson: string): void {
-    this.coordinator.handleAbort(String(payloadJson ?? ''), this.resolveCurrentUrl());
+    this.coordinator.handleAbort(String(payloadJson ?? ''), this.controller, this.resolveCurrentUrl());
   }
 }
 
@@ -356,7 +356,7 @@ export class UserScriptNativeBridgeCoordinator {
       .catch((_error: Error) => openAfterPendingCommit());
   }
 
-  handleAbort(payloadJson: string, currentUrl: string): void {
+  handleAbort(payloadJson: string, controller: webview.WebviewController, currentUrl: string): void {
     const payload = this.parsePayload(payloadJson);
     const route = this.resolveRoute(payload);
     if (route === undefined || route.executor !== 'xml_http_request') {
@@ -366,7 +366,7 @@ export class UserScriptNativeBridgeCoordinator {
     if (!validation.ok) {
       return;
     }
-    this.xmlHttpRequestService.abort(String(payload.id ?? '').trim());
+    this.xmlHttpRequestService.abort(String(payload.id ?? ''), controller);
   }
 
   private handleXmlHttpRequest(

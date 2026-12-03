@@ -696,8 +696,11 @@ export class ArkPreferencesStorageAdapter implements PreferencesStorageAdapter {
       scheme: this.normalizeAppProxyScheme(value?.scheme, defaultValue.scheme),
       host: this.normalizeShortText(value?.host, defaultValue.host, 180),
       port: this.normalizePort(value?.port, defaultValue.port),
-      username: this.normalizeShortText(value?.username, defaultValue.username, 180),
-      password: this.normalizeShortText(value?.password, defaultValue.password, 256),
+      username: this.normalizeShortText(value?.username, defaultValue.username,
+        value?.scheme === 'socks5' ? 255 : 180),
+      password: value?.scheme === 'socks5' && typeof value.password === 'string'
+        ? value.password.slice(0, 256)
+        : this.normalizeShortText(value?.password, defaultValue.password, 256),
       bypassHosts: this.normalizeShortText(value?.bypassHosts, defaultValue.bypassHosts, 500),
       updatedAt: this.normalizeNonNegativeTimestamp(value?.updatedAt, defaultValue.updatedAt)
     };

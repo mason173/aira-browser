@@ -12,7 +12,13 @@ export interface AiraDownloadSnapshot {
   fileExtension: string;
 }
 
+export interface Socks5RelayHandle {
+  readonly port: number;
+  close(): void;
+}
+
 export interface AiraDownloadNativeModule {
+  startSocks5Relay(host: string, port: number, username: string, password: string): Socks5RelayHandle;
   createTask(
     url: string,
     targetPath: string,

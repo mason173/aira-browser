@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { resolveAppResourceText } from '../../core/resources/AppResourceText';
 import { http } from '@kit.NetworkKit';
 import {
@@ -219,8 +220,7 @@ export class TranslationProviderRequestService {
   /**
    * Cancels the running batch by abandoning its in-flight requests without destroying them.
    *
-   * Destroying a handle that NetStack is still driving is a use-after-free in `OS_NET_HttpWork`; the handle is torn
-   * down by `executeProviderRequest` once its request settles instead. See `TranslationActiveRequestRegistry`.
+   * The request owner releases its native handle after settlement.
    */
   cancelActiveRequests(): void {
     this.activeRequests.abandon();
@@ -274,13 +274,13 @@ export class TranslationProviderRequestService {
     // Translation is reader-initiated, so it runs as interactive work: bounded by the shared gate's `user`
     // ceiling and never torn down just because the app left the foreground.
     return await sharedAiraHttpRequestGate.run('user', 'interactive', async (): Promise<WebpageTranslationApplyItem[]> => {
-      const request = http.createHttp();
+      const request = new AiraSystemHttpRequest('translation');
       const handle = new TranslationRequestHandle((): void => {
         try {
           request.destroy();
         } catch (_error) {
         }
-      });
+      }, (): void => request.markAbandoned());
       this.activeRequests.track(handle);
       try {
         const response = await request.request(providerRequest.url, {

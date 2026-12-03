@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { connection, http } from '@kit.NetworkKit';
 import {
   BrowserExperimentSettings,
@@ -156,7 +157,7 @@ export class SearchEngineAvailabilityProbeService {
     startedAt: number
   ): Promise<SearchEngineAvailabilitySnapshot> {
     const timeoutMs = this.resolveTimeout(input.maxWaitMs);
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('search_probe');
     try {
       const options: http.HttpRequestOptions = {
         method: http.RequestMethod.HEAD,
@@ -168,9 +169,7 @@ export class SearchEngineAvailabilityProbeService {
           'User-Agent': 'AiraBrowser/1.0'
         }
       };
-      if (proxyResolution.usingProxy !== undefined) {
-        options.usingProxy = proxyResolution.usingProxy;
-      }
+      this.proxyResolutionService.applyToRequest(options, proxyResolution);
       const response = await request.request(probeUrl, options);
       const responseCode = response.responseCode;
       const reachable = this.isReachable(responseCode, input.engine.availabilityExpectedStatus);
@@ -271,7 +270,7 @@ export class SearchEngineAvailabilityProbeService {
       durationMs: durationMs,
       reason: reason,
       proxyEnabled: proxyResolution.enabled,
-      proxyApplied: proxyResolution.usingProxy !== undefined
+      proxyApplied: proxyResolution.enabled
     };
   }
 

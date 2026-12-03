@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { image } from '@kit.ImageKit';
 import { http } from '@kit.NetworkKit';
 import { AiraHttpRequestCancellation, sharedAiraHttpRequestGate } from '../network/AiraHttpRequestGate';
@@ -38,7 +39,7 @@ export class NovelComicImageService {
       cancellation: AiraHttpRequestCancellation
     ): Promise<ArrayBuffer> => {
       cancellation.throwIfCancelled();
-      const request = http.createHttp();
+      const request = new AiraSystemHttpRequest('reader');
       try {
         const response = await request.request(imageUrl, {
           method: http.RequestMethod.GET,

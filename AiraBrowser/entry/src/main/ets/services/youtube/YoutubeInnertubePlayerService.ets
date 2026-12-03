@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
@@ -176,7 +177,7 @@ export class YoutubeInnertubePlayerService {
     videoId: string,
     suppressDiagnostics: boolean
   ): Promise<YoutubePlaybackPlan | undefined> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('video_player');
     const endpoint = `https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(apiKey)}`;
     try {
       const body = this.buildRequestBody(client, videoId);
@@ -357,9 +358,7 @@ export class YoutubeInnertubePlayerService {
     suppressDiagnostics: boolean
   ): void {
     const resolution = this.httpProxyService.resolveFromCurrentPreferences();
-    if (resolution.usingProxy !== undefined) {
-      options.usingProxy = resolution.usingProxy;
-    }
+    this.httpProxyService.applyToRequest(options, resolution);
     this.logNativeHttpProxy(clientName, resolution, suppressDiagnostics);
   }
 
@@ -375,7 +374,7 @@ export class YoutubeInnertubePlayerService {
         'player api proxy client=%{public}s enabled=%{public}s applied=%{public}s scheme=%{public}s proxyHost=%{public}s proxyPort=%{public}d auth=%{public}s',
         clientName,
         resolution.enabled ? '1' : '0',
-        resolution.usingProxy !== undefined ? '1' : '0',
+        resolution.enabled ? '1' : '0',
         resolution.scheme,
         this.maskHost(resolution.host),
         resolution.port,

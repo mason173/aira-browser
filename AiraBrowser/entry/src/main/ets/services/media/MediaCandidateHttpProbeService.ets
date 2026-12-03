@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { WebCookieHeaderService } from '../web/WebCookieHeaderService';
 
@@ -41,7 +42,7 @@ export class MediaCandidateHttpProbeService {
   }
 
   async probeBytes(input: MediaHttpProbeInput): Promise<MediaHttpProbeResult> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('media_probe');
     const url = input.url.trim();
     try {
       const headers = this.buildHeaders(input);
@@ -70,7 +71,7 @@ export class MediaCandidateHttpProbeService {
   }
 
   async fetchText(input: MediaHttpProbeInput, maxBytes: number): Promise<MediaHttpProbeResult> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('media_probe');
     const url = input.url.trim();
     try {
       const response = await request.request(url, {

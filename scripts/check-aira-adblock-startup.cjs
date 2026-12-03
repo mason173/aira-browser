@@ -10,6 +10,7 @@ const root = path.resolve(__dirname, '../AiraBrowser/entry/src/main/ets');
 const DAY = 24 * 60 * 60 * 1000;
 const nativeRoot = '/fixture/files/adblock-native-provider-v1';
 const ownerPaths = [
+  'services/network/AiraSystemHttpRequest',
   'common/models/BrowserModels', 'features/adblock/AdBlockBuiltInRuleSource',
   'features/adblock/AdBlockThirdPartyRuleSourceCatalog', 'data/adblock/AdBlockRepository',
   'core/adblock/AdBlockRuntimeGenerationCoordinator', 'core/adblock/AdBlockNativeAuthorityMetrics',

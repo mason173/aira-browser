@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { uniformTypeDescriptor } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
@@ -156,7 +157,7 @@ export class WebImageContextActionService {
     if (imageUrl.trim().toLowerCase().indexOf('data:image/') === 0) {
       return this.decodeDataImageUrl(imageUrl);
     }
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('image_action');
     try {
       const response = await request.request(imageUrl, {
         method: http.RequestMethod.GET,

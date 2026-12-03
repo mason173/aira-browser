@@ -7,6 +7,7 @@
   "license": "",
   "dependencies": {
     "libaira_adblock.so": "file:./src/main/cpp/types/libaira_adblock",
+    "libaira_http_trace.so": "file:./src/main/cpp/types/libaira_http_trace",
     "libaira_download.so": "file:./src/main/cpp/types/libaira_download",
     "design": "file:../design",
     "kitapp-membership": "file:../membership"

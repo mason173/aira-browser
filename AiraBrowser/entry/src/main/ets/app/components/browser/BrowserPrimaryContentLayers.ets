@@ -1,16 +1,9 @@
-/**
- * Phone Shell's primary content composition.
- *
- * This module owns the phone presentation tree only. Session/tab/runtime
- * policy and Hosted Web controller slots stay outside it; callers provide
- * already-shaped state and builder content.
- */
+/** Both browser layouts present a live tab through the same Web layer. */
 @Component
-export struct BrowserPhonePrimarySurface {
+export struct BrowserPrimaryContentLayers {
   @Prop homeLiveContentMounted: boolean = false;
   @Prop homeBackdropLayerMounted: boolean = false;
   @Prop webLayerMounted: boolean = false;
-  @Prop webLayerOpacity: number = 1;
 
   @BuilderParam homeSurface: () => void = this.emptyBuilder;
   @BuilderParam homeBackdropSurface: () => void = this.emptyBuilder;
@@ -32,7 +25,6 @@ export struct BrowserPhonePrimarySurface {
         }
         .width('100%')
         .height('100%')
-        .opacity(this.resolveWebLayerOpacity())
       }
     }
     .width('100%')
@@ -41,12 +33,5 @@ export struct BrowserPhonePrimarySurface {
 
   @Builder
   private emptyBuilder() {
-  }
-
-  private resolveWebLayerOpacity(): number {
-    if (!Number.isFinite(this.webLayerOpacity)) {
-      return 1;
-    }
-    return Math.max(0, Math.min(1, this.webLayerOpacity));
   }
 }

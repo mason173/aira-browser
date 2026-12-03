@@ -131,6 +131,7 @@ export type HistoryTimelinePage = {
   total: number;
   /** Native-history surfaces can page without knowing the browser-wide total. */
   hasMore?: boolean;
+  syncNotice?: 'pending' | 'interrupted';
   devices: HistoryTimelineDevice[];
   lastSyncAt: number;
   lastError: string;

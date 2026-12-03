@@ -44,7 +44,7 @@ export class HttpAuthCredentialPolicyService {
     requestRealm: string,
     settings: BrowserExperimentSettings
   ): HttpAuthCredentialDecision {
-    if (!settings.appProxyEnabled || settings.appProxy.port <= 0) {
+    if (!settings.appProxyEnabled || settings.appProxy.scheme === 'socks5' || settings.appProxy.port <= 0) {
       return this.buildManualDecision();
     }
 
@@ -95,6 +95,7 @@ export class HttpAuthCredentialPolicyService {
   ): BrowserExperimentSettings | undefined {
     const sanitizedUsername = this.sanitizeCredentialText(username);
     if (!current.appProxyEnabled ||
+      current.appProxy.scheme === 'socks5' ||
       current.appProxy.port <= 0 ||
       sanitizedUsername.length <= 0 ||
       password.length <= 0 ||

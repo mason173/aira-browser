@@ -262,7 +262,7 @@ export struct AppProxyProfileEditHost {
           label: $r('app.string.settings_app_proxy_field_username'),
           text: this.draft.username,
           placeholder: $r('app.string.settings_app_proxy_field_optional'),
-          maxLength: 180,
+          maxLength: this.draft.scheme === 'socks5' ? 255 : 180,
           isEnabled: !this.saving && !this.deleting,
           controlBackgroundColor: this.storedSurfaceBackgroundColor,
           primaryTextColor: this.storedPrimaryTextColor,

@@ -40,7 +40,6 @@ export function EdgeHistoryPage() {
   const [theme, setTheme] = useState<'light' | 'dark'>(readEdgeTheme);
   const [menu, setMenu] = useState<EdgeMenuState | null>(null);
   const [hubMenu, setHubMenu] = useState(false);
-  const [showDuplicates, setShowDuplicates] = useState(false);
   const docked = new URLSearchParams(window.location.search).get('dock') === '1';
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const closed = useEdgeRecentlyClosed(section === 'closed');
@@ -67,12 +66,9 @@ export function EdgeHistoryPage() {
     return () => media.removeEventListener('change', apply);
   }, []);
 
-  const filteredVisits = useMemo(() => {
-    return showDuplicates ? data.visits : uniqueByUrl(data.visits);
-  }, [data.visits, showDuplicates]);
   const groups = useMemo(
-    () => groupVisits(filteredVisits, i18n.language),
-    [filteredVisits, i18n.language],
+    () => groupVisits(data.visits, i18n.language),
+    [data.visits, i18n.language],
   );
 
   const loadNearBottom = useCallback((list: HTMLDivElement | null) => {
@@ -81,10 +77,10 @@ export function EdgeHistoryPage() {
   }, [section, data.loading, data.hasMore, data.loadMore]);
 
   useEffect(() => {
-    // URL deduplication can leave a page too short to scroll. Fill the viewport
+    // Grouping repeats can leave a page too short to scroll. Fill the viewport
     // from subsequent pages as well as responding to explicit scrolling.
     loadNearBottom(listRef.current);
-  }, [loadNearBottom, filteredVisits.length]);
+  }, [loadNearBottom, groups]);
 
   const openUrl = (url: string, mode: 'tab' | 'window' | 'private' = 'tab') => {
     if (!url) return;
@@ -153,10 +149,6 @@ export function EdgeHistoryPage() {
                 <ExportIcon />
                 <span>{copy.exportData}</span>
               </button>
-              <div className="edge-history-hub-separator" />
-              <button type="button" onClick={() => { setShowDuplicates((current) => !current); setHubMenu(false); }}>
-                <span>{copy.showDuplicates}</span>
-              </button>
             </div>
           ) : null}
         </div>
@@ -186,10 +178,18 @@ export function EdgeHistoryPage() {
         ))}
       </div>
       <div className="edge-history-list" ref={listRef} onScroll={(event) => loadNearBottom(event.currentTarget)}>
+        {section === 'all' && data.syncNotice && (
+          <div className="edge-history-sync-notice" role="status">
+            <span>{data.syncNotice === 'interrupted' ? copy.syncInterrupted : copy.syncPending}</span>
+            {data.syncNotice === 'interrupted' && (
+              <button type="button" disabled={data.loading} onClick={data.retrySync}>{copy.retrySync}</button>
+            )}
+          </div>
+        )}
         {section === 'all' ? (
           data.status === 'login-required' ? <p className="edge-history-status">{copy.login}</p>
-            : data.loading && groups.length === 0 ? <p className="edge-history-status">{copy.loading}</p>
-              : groups.length === 0 ? <p className="edge-history-status">{copy.empty}</p>
+            : !data.syncNotice && data.loading && groups.length === 0 ? <p className="edge-history-status">{copy.loading}</p>
+              : !data.syncNotice && groups.length === 0 ? <p className="edge-history-status">{copy.empty}</p>
                 : groups.map((group) => (
                   <section key={group.label}>
                     <h2 className="edge-history-day">{group.label}</h2>
@@ -201,7 +201,7 @@ export function EdgeHistoryPage() {
                         onContextMenu={(event) => openMenu(event, visit.url, visit.visitId)}
                       >
                         <Favicon url={visit.url} />
-                        <span className="title">{visit.title || historyHostname(visit.url) || visit.url}</span>
+                        <span className="title">{visit.title || visit.url}</span>
                         <span className="edge-history-time">{formatChromeHistoryTime(visit.visitedAt, i18n.language)}</span>
                         <button
                           type="button"
@@ -405,13 +405,15 @@ function csvCell(value: string): string {
   return `"${value.replace(/"/g, '""')}"`;
 }
 
-function uniqueByUrl(visits: HistorySyncVisit[]): HistorySyncVisit[] {
-  const seen = new Set<string>();
-  return visits.filter((visit) => {
-    if (seen.has(visit.url)) return false;
-    seen.add(visit.url);
-    return true;
-  });
+function edgePageKey(visit: HistorySyncVisit): string {
+  let host = visit.url;
+  try {
+    const url = new URL(visit.url);
+    host = url.hostname || url.protocol;
+  } catch {
+    // Older history can contain unparseable URLs. Keep their original address as the key.
+  }
+  return JSON.stringify([host, visit.title || visit.url]);
 }
 
 function filterClosed(entries: EdgeClosedEntry[], query: string): EdgeClosedEntry[] {
@@ -421,14 +423,22 @@ function filterClosed(entries: EdgeClosedEntry[], query: string): EdgeClosedEntr
 }
 
 function groupVisits(visits: HistorySyncVisit[], language: string) {
-  const groups = new Map<string, HistorySyncVisit[]>();
+  // The timeline is newest first. Edge groups matching titles and hosts within each local day.
+  const groups = new Map<number, Map<string, HistorySyncVisit>>();
   visits.forEach((visit) => {
-    const label = formatChromeHistoryDay(visit.visitedAt, language);
-    const group = groups.get(label) || [];
-    group.push(visit);
-    groups.set(label, group);
+    const day = new Date(visit.visitedAt).setHours(0, 0, 0, 0);
+    let group = groups.get(day);
+    if (!group) {
+      group = new Map();
+      groups.set(day, group);
+    }
+    const key = edgePageKey(visit);
+    if (!group.has(key)) group.set(key, visit);
   });
-  return Array.from(groups, ([label, grouped]) => ({ label, visits: grouped }));
+  return Array.from(groups, ([day, grouped]) => ({
+    label: formatChromeHistoryDay(day, language),
+    visits: Array.from(grouped.values()),
+  }));
 }
 
 function Favicon({ url }: { url: string }) {

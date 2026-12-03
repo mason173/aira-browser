@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { resolveAppResourceText } from '../../core/resources/AppResourceText';
 import { image } from '@kit.ImageKit';
@@ -288,7 +289,7 @@ export class BingWallpaperService {
   }
 
   private async fetchCandidate(market: string, fallbackDayKey: string): Promise<BingWallpaperCandidate> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('wallpaper');
     try {
       const response = await request.request(this.buildMetadataUrl(market), {
         method: http.RequestMethod.GET,
@@ -366,7 +367,7 @@ export class BingWallpaperService {
   }
 
   private async downloadImage(imageUrl: string): Promise<ArrayBuffer> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('wallpaper');
     try {
       const response = await request.request(imageUrl, {
         method: http.RequestMethod.GET,

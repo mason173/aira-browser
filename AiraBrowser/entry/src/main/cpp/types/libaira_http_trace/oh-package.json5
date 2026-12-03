@@ -1,0 +1,6 @@
+{
+  "name": "libaira_http_trace.so",
+  "version": "1.0.0",
+  "description": "System HTTP crash diagnostics.",
+  "types": "./index.d.ts"
+}

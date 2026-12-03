@@ -1,22 +1,16 @@
-import { authentication } from '@kit.AccountKit';
-import { BusinessError } from '@kit.BasicServicesKit';
-import { hilog } from '@kit.PerformanceAnalysisKit';
-import { util } from '@kit.ArkTS';
-import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
-import { HuaweiCloudSyncInitService } from './HuaweiCloudSyncInitService';
+import { HuaweiAccountOperationError } from './HuaweiAccountOperationError';
 import { AIRA_DISTRIBUTION_CAPABILITY_OWNER } from '../../common/config/AiraDistributionCapabilityOwner';
 import { resolveAiraLocalTestIdentity } from '../../common/config/AiraLocalTestAuth';
-import { HuaweiAccountOperationError } from './HuaweiAccountOperationError';
+import { resolveAiraHuaweiAccountIdentity } from '../../common/models/AiraSyncModels';
+import { appSyncConfigStore } from '../../data/preferences/ArkAiraSyncConfigStorageAdapter';
 import {
-  HuaweiAgcAuthHandle,
-  HuaweiAgcAuthUserHandle,
-  HuaweiAgcSdkHandle,
-  sharedHuaweiAgcSdkLoader
-} from '../../platform/huawei/HuaweiAgcSdkLoader';
-
-const HUAWEI_ACCOUNT_AUTH_DOMAIN = 0x0000;
-const HUAWEI_ACCOUNT_AUTH_TAG = 'HuaweiAccountAuth';
-const sharedHuaweiCloudSyncInitService: HuaweiCloudSyncInitService = new HuaweiCloudSyncInitService();
+  AiraHuaweiSession,
+  AiraHuaweiSessionStore,
+  exchangeAiraHuaweiCode,
+  renewAiraHuaweiSession,
+  requestHuaweiProfile,
+  revokeAiraHuaweiSession
+} from '../account/AiraHuaweiSession';
 
 export interface HuaweiAccountSyncIdentity {
   uid: string;
@@ -29,405 +23,158 @@ export interface HuaweiAccountAccessTokenProvider {
   getCurrentAccessTokenForUid(uid: string, forceRefresh: boolean): Promise<string>;
 }
 
-export interface HuaweiAccountSyncAuthAdapter {
-  signIn(): Promise<HuaweiAccountSyncIdentity>;
-  resetSignInState(): Promise<void>;
-  getCurrentIdentity(): Promise<HuaweiAccountSyncIdentity | undefined>;
-  refreshCurrentIdentityProfile(): Promise<HuaweiAccountSyncIdentity | undefined>;
-  signOut(): Promise<void>;
+const sessions = new AiraHuaweiSessionStore();
+let sessionTail: Promise<void> = Promise.resolve();
+
+// All feature owners share this queue. A delayed silent renewal must never
+// publish its credential after a sign-out or an explicit account switch.
+function withSessionLock<T>(work: () => Promise<T>): Promise<T> {
+  const task = sessionTail.then(work);
+  sessionTail = task.then((): void => {}, (): void => {});
+  return task;
 }
 
-class AgcHuaweiAccountSyncAuthAdapter implements HuaweiAccountSyncAuthAdapter {
-  async signIn(): Promise<HuaweiAccountSyncIdentity> {
-    const current = await this.getCurrentIdentity();
-    if (current !== undefined) {
-      return this.enrichWithHuaweiProfile(current);
-    }
-    const auth: HuaweiAgcAuthHandle = await this.resolveAuth();
-    const result = await auth.signIn({
-      autoCreateUser: true,
-      credentialInfo: {
-        kind: 'hwid'
-      }
-    }).catch((error: Object) => {
-      throw HuaweiAccountOperationError.from('agc-sign-in', error);
-    });
-    const user = result.getUser();
-    const uid = this.resolveUid(user.getUid());
-    const baseIdentity: HuaweiAccountSyncIdentity = {
-      uid: uid,
-      displayName: this.resolveDisplayName(user.getDisplayName(), uid),
-      photoUrl: this.resolvePhotoUrl(user.getPhotoUrl())
-    };
-    return this.enrichWithHuaweiProfile(baseIdentity);
+async function retire(session?: AiraHuaweiSession): Promise<void> {
+  if (session !== undefined) {
+    await revokeAiraHuaweiSession(session).catch((_error: Error): void => {});
   }
-
-  async resetSignInState(): Promise<void> {
-    const auth = await this.resolveAuth();
-    return auth.signOut()
-      .catch((error: Object) => {
-        const detail = error as HuaweiAccountSyncErrorDetail;
-        if (isMissingOrUnauthorizedCachedSession(detail)) {
-          return;
-        }
-        throw error as Error;
-      });
-  }
-
-  async getCurrentIdentity(): Promise<HuaweiAccountSyncIdentity | undefined> {
-    const auth = await this.resolveAuth();
-    const user = await auth.getCurrentUser().catch((error: Object) => {
-      if (isMissingOrUnauthorizedCachedSession(error as HuaweiAccountSyncErrorDetail)) {
-        return null;
-      }
-      throw HuaweiAccountOperationError.from('cached-user-read', error);
-    });
-    if (user === null) {
-      return undefined;
-    }
-    return this.buildIdentityFromUser(user);
-  }
-
-  async refreshCurrentIdentityProfile(): Promise<HuaweiAccountSyncIdentity | undefined> {
-    const current = await this.getCurrentIdentity();
-    if (current === undefined) {
-      return undefined;
-    }
-    return this.enrichWithHuaweiProfile(current, false);
-  }
-
-  async signOut(): Promise<void> {
-    const auth = await this.resolveAuth();
-    return auth.signOut();
-  }
-
-  /**
-   * Resolves the Official AGConnect SDK on demand. When the package does not carry it this rejects
-   * with HuaweiAgcSdkUnavailableError, which the callers surface as "feature unavailable".
-   */
-  private async resolveAuth(): Promise<HuaweiAgcAuthHandle> {
-    const sdk: HuaweiAgcSdkHandle = await sharedHuaweiAgcSdkLoader.load();
-    return sdk.auth;
-  }
-
-  private resolveDisplayName(displayName: string | undefined, uid: string | undefined): string {
-    const normalizedDisplayName = displayName?.trim() ?? '';
-    if (normalizedDisplayName.length > 0) {
-      return normalizedDisplayName;
-    }
-    const normalizedUid = uid?.trim() ?? '';
-    const suffix = normalizedUid.length > 6 ? normalizedUid.slice(normalizedUid.length - 6) : normalizedUid;
-    return suffix.length > 0 ? `华为账号 ${suffix}` : '华为账号';
-  }
-
-  private resolveUid(uid: string | undefined): string {
-    return uid?.trim() ?? '';
-  }
-
-  private resolvePhotoUrl(photoUrl: string | undefined): string {
-    return photoUrl?.trim() ?? '';
-  }
-
-  private buildIdentityFromUser(user: HuaweiAgcAuthUserHandle): HuaweiAccountSyncIdentity {
-    const uid = this.resolveUid(user.getUid());
-    return {
-      uid: uid,
-      displayName: this.resolveDisplayName(user.getDisplayName(), uid),
-      photoUrl: this.resolvePhotoUrl(user.getPhotoUrl())
-    };
-  }
-
-  private async enrichWithHuaweiProfile(
-    identity: HuaweiAccountSyncIdentity,
-    forceAuthorization: boolean = true
-  ): Promise<HuaweiAccountSyncIdentity> {
-    try {
-      const profile = await this.requestHuaweiProfile(forceAuthorization);
-      const displayName = profile.nickName.length > 0 ? profile.nickName : identity.displayName;
-      const photoUrl = profile.avatarUri.length > 0 ? profile.avatarUri : identity.photoUrl;
-      return {
-        uid: identity.uid,
-        displayName: this.resolveDisplayName(displayName, identity.uid),
-        photoUrl: this.resolvePhotoUrl(photoUrl)
-      };
-    } catch (error) {
-      const businessError = error as BusinessError;
-      hilog.warn(
-        HUAWEI_ACCOUNT_AUTH_DOMAIN,
-        HUAWEI_ACCOUNT_AUTH_TAG,
-        'profile authorization skipped code=%{public}s message=%{public}s',
-        `${businessError.code ?? ''}`,
-        businessError.message ?? ''
-      );
-      return identity;
-    }
-  }
-
-  private async requestHuaweiProfile(forceAuthorization: boolean): Promise<HuaweiAccountProfile> {
-    const request = new authentication.HuaweiIDProvider()
-      .createAuthorizationWithHuaweiIDRequest();
-    request.scopes = ['profile'];
-    request.forceAuthorization = forceAuthorization;
-    request.state = util.generateRandomUUID();
-
-    const controller = new authentication.AuthenticationController(AppRuntimeContext.getUIAbilityContext());
-    const response = await controller.executeRequest(request) as authentication.AuthorizationWithHuaweiIDResponse;
-    if (response.state !== undefined && response.state !== request.state) {
-      throw new Error('Huawei profile authorization state mismatch.');
-    }
-
-    const credential = response.data;
-    if (credential === undefined) {
-      return {
-        nickName: '',
-        avatarUri: ''
-      };
-    }
-    return {
-      nickName: credential.nickName?.trim() ?? '',
-      avatarUri: credential.avatarUri?.trim() ?? ''
-    };
-  }
-}
-
-interface HuaweiAccountProfile {
-  nickName: string;
-  avatarUri: string;
 }
 
 export class HuaweiAccountSyncAuthService implements HuaweiAccountAccessTokenProvider {
-  private adapter: HuaweiAccountSyncAuthAdapter;
-  private initService: HuaweiCloudSyncInitService;
-
-  constructor(adapter?: HuaweiAccountSyncAuthAdapter, initService?: HuaweiCloudSyncInitService) {
-    this.adapter = adapter ?? new AgcHuaweiAccountSyncAuthAdapter();
-    this.initService = initService ?? sharedHuaweiCloudSyncInitService;
-  }
-
-  async getCurrentAccessToken(forceRefresh: boolean = false): Promise<string> {
-    const localTestIdentity = resolveAiraLocalTestIdentity();
-    if (localTestIdentity !== undefined) {
-      return localTestIdentity.authToken;
+  async getCurrentIdentity(): Promise<HuaweiAccountSyncIdentity | undefined> {
+    const local = resolveAiraLocalTestIdentity();
+    if (local !== undefined) {
+      return { uid: local.uid, displayName: local.displayName, photoUrl: local.photoUrl };
     }
-    this.requireHuaweiAccountCapability();
-    await this.ensureAuthInitializedIfPossible();
-    const token = await this.getSignedInUserAccessToken(forceRefresh);
-    return token.tokenString;
-  }
-
-  async getCurrentAccessTokenForUid(uid: string, forceRefresh: boolean = false): Promise<string> {
-    const localTestIdentity = resolveAiraLocalTestIdentity();
-    if (localTestIdentity !== undefined) {
-      if (uid.trim() !== localTestIdentity.uid) {
-        throw new Error('Local test account identity mismatch.');
-      }
-      return localTestIdentity.authToken;
-    }
-    this.requireHuaweiAccountCapability();
-    const expectedUid = uid.trim();
-    if (expectedUid.length <= 0) {
-      return '';
-    }
-    await this.ensureAuthInitializedIfPossible();
-    const current = await this.adapter.getCurrentIdentity();
-    if (current === undefined) {
-      hilog.warn(
-        HUAWEI_ACCOUNT_AUTH_DOMAIN,
-        HUAWEI_ACCOUNT_AUTH_TAG,
-        'token current identity missing uidSuffix=%{public}s',
-        this.maskUid(expectedUid)
-      );
-      const identity = await this.adapter.signIn();
-      if (identity.uid.trim() !== expectedUid) {
-        hilog.warn(
-          HUAWEI_ACCOUNT_AUTH_DOMAIN,
-          HUAWEI_ACCOUNT_AUTH_TAG,
-          'token sign-in uid mismatch expected=%{public}s actual=%{public}s',
-          this.maskUid(expectedUid),
-          this.maskUid(identity.uid)
-        );
-        throw new Error('Huawei account identity mismatch.');
-      }
-    } else if (current.uid.trim() !== expectedUid) {
-      hilog.warn(
-        HUAWEI_ACCOUNT_AUTH_DOMAIN,
-        HUAWEI_ACCOUNT_AUTH_TAG,
-        'token current uid mismatch expected=%{public}s actual=%{public}s',
-        this.maskUid(expectedUid),
-        this.maskUid(current.uid)
-      );
-      throw new Error('Huawei account identity mismatch.');
-    } else {
-    }
-    const token = await this.getSignedInUserAccessToken(forceRefresh);
-    return token.tokenString;
-  }
-
-  async signInForBookmarkSync(forceNewSession: boolean = false): Promise<HuaweiAccountSyncIdentity> {
-    const localTestIdentity = resolveAiraLocalTestIdentity();
-    if (localTestIdentity !== undefined) {
-      return {
-        uid: localTestIdentity.uid,
-        displayName: localTestIdentity.displayName,
-        photoUrl: localTestIdentity.photoUrl
-      };
-    }
-    this.requireHuaweiAccountCapability();
-    // Preserve the distinction between a failed session reset and a failed new
-    // sign-in. SDK signOut itself first reads the cached user, so a reset error
-    // does not prove that a new Account Kit login request was ever made.
-    if (forceNewSession) {
-      await this.resetSignInState();
-      return this.adapter.signIn();
-    }
-    try {
-      return await this.adapter.signIn();
-    } catch (error) {
-      hilog.warn(
-        HUAWEI_ACCOUNT_AUTH_DOMAIN,
-        HUAWEI_ACCOUNT_AUTH_TAG,
-        'sign-in failed, clearing cached session and retrying once error=%{public}s',
-        HuaweiAccountOperationError.from('agc-sign-in', error as Object).technicalMessage()
-      );
-      try {
-        await this.resetSignInState();
-      } catch (resetError) {
-        hilog.warn(
-          HUAWEI_ACCOUNT_AUTH_DOMAIN,
-          HUAWEI_ACCOUNT_AUTH_TAG,
-          'cached session reset failed error=%{public}s',
-          HuaweiAccountOperationError.from('session-reset', resetError as Object).technicalMessage()
-        );
-        const resetFailed = error as Error;
-        throw resetFailed;
-      }
-      return this.adapter.signIn();
-    }
-  }
-
-  resetSignInState(): Promise<void> {
     if (!AIRA_DISTRIBUTION_CAPABILITY_OWNER.isAvailable('huawei_account')) {
-      return Promise.resolve();
+      return undefined;
     }
-    return this.adapter.resetSignInState().catch((error: Object) => {
-      throw HuaweiAccountOperationError.from('session-reset', error);
+    const settings = await appSyncConfigStore.initialize();
+    const identity = resolveAiraHuaweiAccountIdentity(settings.huaweiCloud, settings.huaweiSpace);
+    return identity.uid ? identity : undefined;
+  }
+
+  async withHuaweiSignIn<T>(saveIdentity: (identity: HuaweiAccountSyncIdentity) => Promise<T>): Promise<T> {
+    const local = resolveAiraLocalTestIdentity();
+    if (local !== undefined) {
+      return saveIdentity({ uid: local.uid, displayName: local.displayName, photoUrl: local.photoUrl });
+    }
+    this.requireCapability();
+    return withSessionLock<T>(async (): Promise<T> => {
+      const oldIdentity = await this.getCurrentIdentity();
+      // An unreadable previous token must not block an explicit login.
+      const previous = await sessions.read().catch((): undefined => undefined);
+      const profile = await requestHuaweiProfile(true);
+      const fresh = await exchangeAiraHuaweiCode(profile.authorizationCode, oldIdentity?.uid ?? '');
+      try {
+        if (profile.unionId !== fresh.unionId) {
+          throw HuaweiAccountOperationError.from('session-exchange', new Error('华为账号资料与当前账号不一致。'));
+        }
+        const identity: HuaweiAccountSyncIdentity = {
+          uid: fresh.uid,
+          displayName: profile.displayName || oldIdentity?.displayName || `华为账号 ${fresh.uid.slice(-6)}`,
+          photoUrl: profile.photoUrl || oldIdentity?.photoUrl || ''
+        };
+        await sessions.write(fresh);
+        try {
+          const saved = await saveIdentity(identity);
+          retire(previous);
+          return saved;
+        } catch (error) {
+          if (previous === undefined) {
+            await sessions.clear();
+          } else {
+            await sessions.write(previous);
+          }
+          throw error as Error;
+        }
+      } catch (error) {
+        retire(fresh);
+        throw error as Error;
+      }
     });
   }
 
-  async getCurrentIdentity(): Promise<HuaweiAccountSyncIdentity | undefined> {
-    const localTestIdentity = resolveAiraLocalTestIdentity();
-    if (localTestIdentity !== undefined) {
-      return {
-        uid: localTestIdentity.uid,
-        displayName: localTestIdentity.displayName,
-        photoUrl: localTestIdentity.photoUrl
-      };
+  async getCurrentAccessToken(forceRefresh: boolean = false): Promise<string> {
+    const identity = await this.getCurrentIdentity();
+    return identity === undefined ? '' : this.getCurrentAccessTokenForUid(identity.uid, forceRefresh);
+  }
+
+  async getCurrentAccessTokenForUid(uid: string, forceRefresh: boolean = false): Promise<string> {
+    const expected = uid.trim();
+    if (!expected) {
+      return '';
     }
-    if (!AIRA_DISTRIBUTION_CAPABILITY_OWNER.isAvailable('huawei_account')) {
-      return undefined;
+    const local = resolveAiraLocalTestIdentity();
+    if (local !== undefined) {
+      if (expected !== local.uid) {
+        throw new Error('Local test account identity mismatch.');
+      }
+      return local.authToken;
     }
-    await this.ensureAuthInitializedIfPossible();
-    return this.adapter.getCurrentIdentity();
+    this.requireCapability();
+    return withSessionLock<string>(async (): Promise<string> => {
+      const identity = await this.getCurrentIdentity();
+      if (!identity || identity.uid !== expected) {
+        throw new Error('华为账号身份已变化，请重新登录。');
+      }
+      const previous = await sessions.read();
+      // Aira validates the opaque session on every server request. Refresh
+      // callers renew near expiry, without prompting for every sync operation.
+      const renewBefore = Date.now() + (forceRefresh ? 60000 : 0);
+      if (previous?.uid === expected && previous.expiresAt > renewBefore) {
+        return previous.token;
+      }
+      // Also upgrades a pre-session installation with its saved Aira UID. The
+      // backend verifies expectedUid against Huawei before issuing a session.
+      const fresh = await renewAiraHuaweiSession(expected);
+      try {
+        await sessions.write(fresh);
+      } catch (error) {
+        retire(fresh);
+        throw error as Error;
+      }
+      retire(previous);
+      return fresh.token;
+    });
   }
 
   async refreshCurrentIdentityProfile(): Promise<HuaweiAccountSyncIdentity | undefined> {
-    const localTestIdentity = resolveAiraLocalTestIdentity();
-    if (localTestIdentity !== undefined) {
-      return {
-        uid: localTestIdentity.uid,
-        displayName: localTestIdentity.displayName,
-        photoUrl: localTestIdentity.photoUrl
-      };
+    const identity = await this.getCurrentIdentity();
+    if (identity === undefined || resolveAiraLocalTestIdentity() !== undefined) {
+      return identity;
     }
-    if (!AIRA_DISTRIBUTION_CAPABILITY_OWNER.isAvailable('huawei_account')) {
-      return undefined;
+    await this.getCurrentAccessTokenForUid(identity.uid);
+    const session = await sessions.read();
+    if (session?.uid !== identity.uid) {
+      throw new Error('华为账号身份已变化，请重新登录。');
     }
-    await this.ensureAuthInitializedIfPossible();
-    return this.adapter.refreshCurrentIdentityProfile();
+    const profile = await requestHuaweiProfile(false);
+    if (profile.unionId !== session.unionId) {
+      throw new Error('华为账号资料与当前账号不一致。');
+    }
+    return { uid: identity.uid, displayName: profile.displayName || identity.displayName,
+      photoUrl: profile.photoUrl || identity.photoUrl };
   }
 
-  signOut(): Promise<void> {
-    if (!AIRA_DISTRIBUTION_CAPABILITY_OWNER.isAvailable('huawei_account')) {
-      return Promise.resolve();
+  async signOut(clearIdentity: () => Promise<void>): Promise<void> {
+    if (!AIRA_DISTRIBUTION_CAPABILITY_OWNER.isAvailable('huawei_account') || resolveAiraLocalTestIdentity() !== undefined) {
+      return clearIdentity();
     }
-    return this.adapter.signOut();
+    await withSessionLock<void>(async (): Promise<void> => {
+      const previous = await sessions.read().catch((): undefined => undefined);
+      await clearIdentity();
+      try {
+        await sessions.clear();
+      } finally {
+        await retire(previous);
+      }
+    });
   }
 
-  /**
-   * Returns a one-time Huawei authorization code for the signed-in user, or ''
-   * when unavailable. The backend exchanges this code for the UnionID. The
-   * client must not send the UnionID or OpenID itself: an OpenID differs per
-   * app, and a client-reported UnionID is not proof of who is signed in.
-   * Requires a UI ability context; callers degrade on ''.
-   */
-  async getCurrentAuthorizationCode(): Promise<string> {
-    if (!AIRA_DISTRIBUTION_CAPABILITY_OWNER.isAvailable('huawei_account')) {
-      return '';
-    }
-    if (!AppRuntimeContext.hasUIAbilityContext()) {
-      return '';
-    }
-    const request = new authentication.HuaweiIDProvider()
-      .createAuthorizationWithHuaweiIDRequest();
-    request.scopes = ['openid'];
-    request.permissions = ['serviceauthcode'];
-    request.forceAuthorization = false;
-    request.state = util.generateRandomUUID();
-    const controller = new authentication.AuthenticationController(AppRuntimeContext.getUIAbilityContext());
-    const response = await controller.executeRequest(request) as authentication.AuthorizationWithHuaweiIDResponse;
-    if (response.state !== undefined && response.state !== request.state) {
-      return '';
-    }
-    return (response.data?.authorizationCode ?? '').trim();
-  }
-
-  private requireHuaweiAccountCapability(): void {
+  private requireCapability(): void {
     if (!AIRA_DISTRIBUTION_CAPABILITY_OWNER.isAvailable('huawei_account')) {
       throw new Error(AIRA_DISTRIBUTION_CAPABILITY_OWNER.resolveUnavailableReason('huawei_account'));
     }
   }
-
-  private async ensureAuthInitializedIfPossible(): Promise<void> {
-    if (!AppRuntimeContext.hasUIAbilityContext()) {
-      return;
-    }
-    await this.initService.initializeAuth(AppRuntimeContext.getUIAbilityContext());
-  }
-
-  private async getSignedInUserAccessToken(forceRefresh: boolean): Promise<HuaweiAccountSyncAccessToken> {
-    const sdk: HuaweiAgcSdkHandle = await sharedHuaweiAgcSdkLoader.load();
-    const user = await sdk.auth.getCurrentUser();
-    if (user === null) {
-      throw new Error('No AGC user signed in.');
-    }
-    const token = await user.getToken(forceRefresh);
-    return {
-      tokenString: token.getString().trim(),
-      expiration: token.getExpirePeriod()
-    };
-  }
-
-  private maskUid(uid: string): string {
-    const normalizedUid = uid.trim();
-    if (normalizedUid.length <= 6) {
-      return normalizedUid;
-    }
-    return normalizedUid.slice(normalizedUid.length - 6);
-  }
-}
-
-interface HuaweiAccountSyncErrorDetail {
-  code?: number | string;
-  message?: string;
-}
-
-function isMissingOrUnauthorizedCachedSession(error: HuaweiAccountSyncErrorDetail): boolean {
-  const code = Number(error.code);
-  const message = String(error.message || '').trim().toLowerCase();
-  return code === 1210002 || code === 401 || message === 'no user signed in.';
-}
-
-interface HuaweiAccountSyncAccessToken {
-  tokenString: string;
-  expiration: number;
 }

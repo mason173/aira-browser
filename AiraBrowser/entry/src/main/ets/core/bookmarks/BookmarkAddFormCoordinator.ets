@@ -1,5 +1,5 @@
 import { BookmarkCreateNodeOperation } from '../../services/bookmarks/BookmarkMutationService';
-import { BookmarkAddDraft, cloneBookmarkAddDraft, createBookmarkAddDraft, isBookmarkAddDraftValid, validateBookmarkAddDraft } from './BookmarkAddDraft';
+import { BookmarkAddDraft, cloneBookmarkAddDraft, createBookmarkAddDraft, editBookmarkAddText, isBookmarkAddDraftValid, validateBookmarkAddDraft } from './BookmarkAddDraft';
 import { BrowserBookmarkFolderSelectionAction } from '../browser/BrowserBookmarkActionCoordinator';
 import { BookmarkFolderOptionView } from '../browser/BookmarkFolderSelectionViewModel';
 
@@ -66,13 +66,13 @@ export class BookmarkAddFormCoordinator {
       this.emit();
       return;
     }
-    if (action.type === 'edit_title') {
-      this.draft.title = action.value ?? this.draft.title;
-      this.draft.titleError = '';
-    } else if (action.type === 'edit_url') {
-      this.draft.url = action.value ?? this.draft.url;
-      this.draft.urlError = '';
-    } else if (action.type === 'select_folder') {
+    if (action.type === 'edit_title' || action.type === 'edit_url') {
+      if (editBookmarkAddText(this.draft, action.type === 'edit_title' ? 'title' : 'url', action.value)) {
+        this.emit();
+      }
+      return;
+    }
+    if (action.type === 'select_folder') {
       if (this.shell.resolveFolders().some((folder: BookmarkFolderOptionView) => folder.id === action.folderId)) {
         this.draft.folderId = action.folderId ?? '';
       }

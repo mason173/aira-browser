@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { resolveAppResourceText } from '../../core/resources/AppResourceText';
 import {
@@ -63,7 +64,7 @@ class NetworkAiraPhonePagePushHttpAdapter implements AiraPhonePagePushHttpAdapte
     timeoutMs: number,
     authorizationHeader?: string
   ): Promise<Object | string | null | undefined> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('page_push');
     try {
       const headers: Record<string, string> = {
         'Accept': 'application/json',

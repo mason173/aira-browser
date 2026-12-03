@@ -12,7 +12,8 @@ const ts = require('./lib/deveco-typescript.cjs');
 const root = path.resolve(__dirname, '../AiraBrowser/entry/src/main/ets');
 
 function fixture({ rule = 'allow', approximate = true, precise = true, locationEnabled = true,
-  saveFails = false, systemFails = false } = {}) {
+  saveFails = false, systemFails = false, microphoneGranted = true, microphoneDialogGrant,
+  settingsGrant = true } = {}) {
   const modules = new Map();
   const effects = [];
   const lookups = [];
@@ -21,11 +22,22 @@ function fixture({ rule = 'allow', approximate = true, precise = true, locationE
   let systemRequests = 0;
   const manager = {
     checkAccessTokenSync(_token, permission) {
+      if (permission === 'ohos.permission.MICROPHONE') return microphoneGranted ? 0 : -1;
       return (permission === 'ohos.permission.APPROXIMATELY_LOCATION' ? approximate : precise) ? 0 : -1;
+    },
+    async requestPermissionOnSetting(_context, permissions) {
+      assert.deepEqual(Array.from(permissions), ['ohos.permission.MICROPHONE']);
+      if (settingsGrant instanceof Error) throw settingsGrant;
+      microphoneGranted = settingsGrant;
+      return [settingsGrant ? 0 : -1];
     },
     async requestPermissionsFromUser(_context, permissions) {
       systemRequests++;
       if (systemFails) throw new Error('synthetic OS error');
+      if (permissions.includes('ohos.permission.MICROPHONE') && microphoneDialogGrant !== undefined) {
+        microphoneGranted = microphoneDialogGrant;
+        return { permissions, authResults: [microphoneGranted ? 0 : -1], dialogShownResults: [true] };
+      }
       return { permissions, authResults: permissions.map(p => manager.checkAccessTokenSync(1, p)),
         dialogShownResults: permissions.map(() => false) };
     }
@@ -77,7 +89,7 @@ function fixture({ rule = 'allow', approximate = true, precise = true, locationE
       applyPersistedPermissionSettings() {} },
     siteInteractionLogicService: { getDisplayOrigin: origin => origin },
     backgroundSessionSyncCoordinator: { protect() {}, release() {} },
-    systemSettingsLaunchService: {},
+    systemSettingsLaunchService: { async openAppPermissionSettings() { return { message: 'settings' }; } },
     sink: {
       resolveAbilityContext: () => ({ applicationInfo: { accessTokenId: 1 } }),
       resolveCurrentSiteOrigin: () => 'https://map.baidu.com',
@@ -95,6 +107,39 @@ function fixture({ rule = 'allow', approximate = true, precise = true, locationE
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('a WebApp microphone request follows the user decision through HarmonyOS permission settings', async () => {
+  const cases = [
+    { decision: 'already-granted', options: { microphoneGranted: true }, granted: true },
+    { decision: 'grant-in-dialog', options: { microphoneDialogGrant: true }, granted: true },
+    { decision: 'deny-in-dialog', options: { microphoneDialogGrant: false }, granted: false },
+    { decision: 'grant-in-settings', settings: true, options: { settingsGrant: true }, granted: true },
+    { decision: 'deny-in-settings', settings: true, options: { settingsGrant: false }, granted: false },
+    { decision: 'settings-error', settings: true, options: { settingsGrant: new Error('unavailable') }, granted: false },
+    { decision: 'cancel', settings: true, options: {}, granted: false }
+  ];
+  for (const { decision, options, settings, granted } of cases) {
+    const f = fixture({ microphoneGranted: false, ...options });
+    const answers = [];
+    f.coordinator.handleProtectedResourcePermissionRequest('webapp-tab', {
+      getOrigin: () => 'https://www.duolingo.com/',
+      getAccessibleResource: () => ['TYPE_AUDIO_CAPTURE'],
+      grant: resources => answers.push(Array.from(resources)), deny: () => answers.push('denied')
+    });
+    assert.equal(f.coordinator.hasPendingPrompt(), true);
+    await f.coordinator.allowPendingPermissionDuringUse();
+    await settle();
+    assert.equal(f.effects.some(effect => effect.type === 'open_system_permission_setting_prompt'), !!settings, decision);
+    if (settings) {
+      assert.deepEqual(answers, [], 'keep the original ArkWeb request pending while the user chooses');
+      if (decision === 'cancel') f.coordinator.dismissPendingSystemPermissionSettings();
+      else f.coordinator.requestPendingSystemPermissionSettings();
+      await settle();
+    }
+    assert.deepEqual(answers, [granted ? ['TYPE_AUDIO_CAPTURE'] : 'denied'], decision);
+    assert.equal(f.effects.filter(effect => effect.type === 'permission_flow_state').at(-1).active, false);
+  }
+});
 
 test('allowed Baidu Map location completes with the exact ArkWeb request origin', async () => {
   const f = fixture();

@@ -2,7 +2,7 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppRuntimeContext } from '../runtime/AppRuntimeContext';
 import { BrowserDatabase, sharedBrowserDatabase as sharedBrowserDatabaseInstance } from '../../data/database/BrowserDatabase';
-import { ArkAiraSyncConfigStorageAdapter } from '../../data/preferences/ArkAiraSyncConfigStorageAdapter';
+import { appSyncConfigStore } from '../../data/preferences/ArkAiraSyncConfigStorageAdapter';
 import { ArkPreferencesStorageAdapter } from '../../data/preferences/ArkPreferencesStorageAdapter';
 import { BrowserMigrationRepository } from '../../data/preferences/BrowserMigrationRepository';
 import { PreferencesRepository } from '../../data/preferences/PreferencesRepository';
@@ -456,8 +456,7 @@ export const sharedRecentlyClosedTabRepository: RdbRecentlyClosedTabRepository =
   new RdbRecentlyClosedTabRepository(sharedBrowserDatabase, undefined, sharedRecentlyClosedTabSnapshotStore);
 export const sharedOfflinePageRepository: RdbOfflinePageRepository =
   new RdbOfflinePageRepository(sharedBrowserDatabase);
-export const sharedAiraSyncConfigStore: AiraSyncConfigStore =
-  new AiraSyncConfigStore(new ArkAiraSyncConfigStorageAdapter());
+export const sharedAiraSyncConfigStore: AiraSyncConfigStore = appSyncConfigStore;
 sharedCrossDeviceTabPresenceCoordinator.configureSyncConfigStore(sharedAiraSyncConfigStore);
 const sharedHistorySyncService: HistorySyncService = new HistorySyncService(
   sharedBrowserDatabase,

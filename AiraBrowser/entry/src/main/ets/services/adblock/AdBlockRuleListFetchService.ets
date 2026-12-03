@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import {
   AdBlockFetchedSubscription,
@@ -28,7 +29,7 @@ export class AdBlockRuleListFetchService {
       throw new Error('仅支持 HTTPS 规则订阅地址');
     }
 
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('adblock_rules');
     try {
       const response = await request.request(normalizedUrl, {
         method: http.RequestMethod.GET,

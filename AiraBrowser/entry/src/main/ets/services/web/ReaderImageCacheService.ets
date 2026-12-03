@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { fileIo } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
 import { webview } from '@kit.ArkWeb';
@@ -304,7 +305,7 @@ export class ReaderImageCacheService {
   }
 
   private async fetchImage(imageUrl: string, pageUrl: string): Promise<ArrayBuffer> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('reader');
     try {
       const response = await request.request(imageUrl, {
         method: http.RequestMethod.GET,

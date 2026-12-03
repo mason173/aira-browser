@@ -82,6 +82,7 @@ export class BrowserWebCapabilityAlertDialogPresenter {
       title: dialog.title,
       message: dialog.message,
       autoCancel: false,
+      cancel: (): void => this.coordinator.dismissPendingSystemPermissionSettingsPrompt(),
       primaryButton: {
         value: resolveAppResourceText($r('app.string.settings_custom_home_cancel')),
         action: () => {

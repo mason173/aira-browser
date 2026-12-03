@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import {
@@ -140,7 +141,7 @@ export class UserScriptDependencyFetchService {
   }
 
   private async fetchResource(url: string): Promise<UserScriptResourceFetchResult> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('script_source');
     try {
       const response = await request.request(url, {
         method: http.RequestMethod.GET,

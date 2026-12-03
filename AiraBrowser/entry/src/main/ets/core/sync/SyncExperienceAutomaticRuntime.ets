@@ -607,13 +607,8 @@ export class SyncExperienceAutomaticRuntime {
     this.ensureAccountUnionLink();
   }
 
-  /**
-   * Signs an already-signed-in device up for the cross-App account link without
-   * waiting for a fresh sign-in. Existing users upgraded to this version keep
-   * their stored AGC uid; reporting its Huawei UnionID is what lets a sibling
-   * App (Pinecone List) recognize the same person. Best-effort and idempotent:
-   * a failure only delays the link to the next launch.
-   */
+  // A returning installation may still have only its old account UID. The
+  // session service binds it silently, once, using a verified Huawei code.
   private ensureAccountUnionLink(): void {
     const settings = this.syncConfigStore.getSettings();
     const identity = resolveAiraHuaweiAccountIdentity(settings.huaweiCloud, settings.huaweiSpace);

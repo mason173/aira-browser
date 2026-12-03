@@ -87,7 +87,7 @@ export class AccountIdentityChangeCoordinator {
     await this.flushActivityIfNeeded(options);
     await this.activityRepository.ensureAccountScope(uid);
     if (options.refreshMembership) {
-      await this.membershipFeature.refreshState({ force: true });
+      await this.membershipFeature.refreshSessionEntitlements();
     }
     await this.reconcileIdentityDomains(uid);
     this.syncPersonalizationIfNeeded(uid, options);

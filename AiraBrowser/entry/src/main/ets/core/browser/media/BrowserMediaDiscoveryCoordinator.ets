@@ -53,6 +53,7 @@ import {
   MediaCandidate
 } from '../../../features/mediaDiscovery/MediaCandidateModels';
 import { ManualDownloadRequestInput } from '../../../services/download/DownloadRuntimeService';
+import { AiraHttpRequestCancelledError, sharedAiraHttpRequestGate } from '../../../services/network/AiraHttpRequestGate';
 import { MediaCandidateValidationService } from '../../../services/media/MediaCandidateValidationService';
 import { MediaArkWebMediaInfoEvidenceAdapter } from '../../../services/media/MediaArkWebMediaInfoEvidenceAdapter';
 import {
@@ -186,8 +187,8 @@ export class BrowserMediaDiscoveryCoordinator {
   private mediaEvidenceGraph: MediaEvidenceGraph = new MediaEvidenceGraph();
   private mediaEvidenceIngressByTab: Map<string, MediaEvidenceGenerationIngress> = new Map();
   private validationService: MediaCandidateValidationService = new MediaCandidateValidationService();
-  private validationGenerationByTab: Map<string, number> = new Map();
-  private validationJobsByKey: Map<string, boolean> = new Map();
+  private validationJobsByTab: Map<string, Set<string>> = new Map();
+  private visibleValidationTabId?: string;
   private surfaceRefreshTimerByTab: Map<string, number> = new Map();
   private publishedSurfaceTabId: string = '';
   private publishedSurfaceSignature: string = '';
@@ -217,7 +218,7 @@ export class BrowserMediaDiscoveryCoordinator {
   }
 
   clearTabForNavigation(tabId: string): void {
-    this.bumpValidationGeneration(tabId);
+    this.discardQueuedValidations(tabId);
     this.probeScheduler.cancelTab(tabId);
     this.clearSurfacePublicationForTab(tabId);
     this.closeMediaEvidenceGeneration(tabId, 'superseded_navigation');
@@ -227,7 +228,7 @@ export class BrowserMediaDiscoveryCoordinator {
   }
 
   clearTab(tabId: string): void {
-    this.bumpValidationGeneration(tabId);
+    this.discardQueuedValidations(tabId);
     this.probeScheduler.clearTab(tabId);
     this.clearSurfacePublicationForTab(tabId);
     this.closeMediaEvidenceGeneration(tabId, 'tab_closed');
@@ -291,7 +292,7 @@ export class BrowserMediaDiscoveryCoordinator {
     if (nextScope.routeEpochId === input.capture.scope.routeEpochId) {
       return undefined;
     }
-    this.bumpValidationGeneration(input.capture.tabId);
+    this.discardQueuedValidations(input.capture.tabId);
     this.clearSurfacePublicationForTab(input.capture.tabId);
     this.clearResourceDomScanStateForTab(input.capture.tabId);
     this.clearProfileAcquisitionScheduler(input.capture.tabId);
@@ -673,6 +674,23 @@ export class BrowserMediaDiscoveryCoordinator {
       resolution.state.resourceTabCounts.all, projectionSummary);
     if (resolution.clearDomScanState) {
       this.clearResourceDomScanState();
+    }
+  }
+
+  setVisibleValidationTab(tabId: string, host: BrowserMediaDiscoveryHost): void {
+    if (this.visibleValidationTabId === tabId) {
+      return;
+    }
+    this.visibleValidationTabId = tabId;
+    this.validationJobsByTab.forEach((_jobs: Set<string>, ownerTab: string): void => {
+      if (ownerTab !== tabId) {
+        this.discardQueuedValidations(ownerTab);
+      }
+    });
+    const runtime = host.buildRuntimeContext();
+    if (this.mediaEvidenceIngressByTab.has(tabId) && runtime.fullAppServiceMode &&
+      (runtime.webVideoTakeoverEnabled || runtime.mediaResourcesPanelOpen)) {
+      this.scheduleValidationForTab(tabId, host);
     }
   }
 
@@ -1716,96 +1734,75 @@ export class BrowserMediaDiscoveryCoordinator {
   }
 
   private scheduleValidationForTab(tabId: string, host?: BrowserMediaDiscoveryHost): void {
-    const now = Date.now();
-    const evidenceCapture = this.captureMediaEvidence(tabId);
-    const targets = evidenceCapture.ingress.compatibilityReader().listValidationTargets(now);
-    if (targets.length <= 0) {
+    if ((this.visibleValidationTabId !== undefined && this.visibleValidationTabId !== tabId) ||
+      (host !== undefined && !host.isActiveTab(tabId)) || !sharedAiraHttpRequestGate.isBackgroundWorkAllowed()) {
       return;
     }
-    const generation = this.resolveValidationGeneration(tabId);
-    for (let i = 0; i < targets.length; i++) {
-      const candidate = targets[i];
+    const now = Date.now();
+    const capture = this.captureMediaEvidence(tabId);
+    const targets = capture.ingress.compatibilityReader().listValidationTargets(now);
+    for (const candidate of targets) {
       if (!this.validationService.shouldValidate(candidate, now)) {
         continue;
       }
       const fingerprint = this.validationService.buildFingerprint(candidate);
-      const jobKey = tabId + ':' + candidate.id + ':' + fingerprint;
-      if (this.validationJobsByKey.get(jobKey) === true) {
-        continue;
+      const key = candidate.id + ':' + fingerprint;
+      let jobs = this.validationJobsByTab.get(tabId);
+      if (jobs === undefined) {
+        jobs = new Set<string>();
+        this.validationJobsByTab.set(tabId, jobs);
       }
-      if (!evidenceCapture.ingress.markValidationInProgress(
-        evidenceCapture.scope,
-        candidate.id,
-        fingerprint,
-        now
-      )) {
-        continue;
+      if (!jobs.has(key)) {
+        jobs.add(key);
+        void this.validateCandidate(capture, candidate, fingerprint, jobs, key, host);
       }
-      this.validationJobsByKey.set(jobKey, true);
-      void this.validationService.validate(candidate)
-        .then((result: MediaCandidateValidationResult) => {
-          this.finishValidationJob(jobKey, tabId, generation, evidenceCapture, result, host);
-        })
-        .catch((error: Error) => {
-          this.finishValidationError(
-            jobKey,
-            tabId,
-            generation,
-            evidenceCapture,
-            candidate,
-            fingerprint,
-            error,
-            host
-          );
-        });
     }
   }
 
-  private finishValidationJob(
-    jobKey: string,
-    tabId: string,
-    generation: number,
-    evidenceCapture: BrowserMediaEvidenceCapture,
-    result: MediaCandidateValidationResult,
-    host?: BrowserMediaDiscoveryHost
-  ): void {
-    this.validationJobsByKey.delete(jobKey);
-    if (generation !== this.resolveValidationGeneration(tabId)) {
-      return;
-    }
-    if (this.mediaEvidenceIngressByTab.get(tabId) !== evidenceCapture.ingress ||
-      !evidenceCapture.ingress.applyValidationResult(evidenceCapture.scope, result)) {
-      return;
-    }
-    this.refreshSurfaceAfterValidation(tabId, host);
-  }
-
-  private finishValidationError(
-    jobKey: string,
-    tabId: string,
-    generation: number,
-    evidenceCapture: BrowserMediaEvidenceCapture,
+  private async validateCandidate(
+    capture: BrowserMediaEvidenceCapture,
     candidate: MediaCandidate,
     fingerprint: string,
-    error: Error,
+    jobs: Set<string>,
+    key: string,
     host?: BrowserMediaDiscoveryHost
-  ): void {
-    this.validationJobsByKey.delete(jobKey);
-    if (generation !== this.resolveValidationGeneration(tabId)) {
-      return;
+  ): Promise<void> {
+    const tabId = capture.tabId;
+    try {
+      await sharedAiraHttpRequestGate.run<void>('media_validation', 'background', async (): Promise<void> => {
+        // Recheck at grant time: navigation or a tab switch may race the queued promise.
+        if (this.validationJobsByTab.get(tabId) !== jobs || (host !== undefined && !host.isActiveTab(tabId)) ||
+          !capture.ingress.markValidationInProgress(capture.scope, candidate.id, fingerprint, Date.now())) {
+          return;
+        }
+        let result: MediaCandidateValidationResult;
+        try {
+          result = await this.validationService.validate(candidate);
+        } catch (error) {
+          result = this.validationService.buildUnexpectedFailure(candidate, fingerprint,
+            this.stringifyValidationError(error as Error));
+        }
+        if (capture.ingress.applyValidationResult(capture.scope, result) && host !== undefined) {
+          this.requestMediaDiscoverySurfaceRefresh(tabId, host);
+        }
+      }, jobs);
+    } catch (error) {
+      if (!(error instanceof AiraHttpRequestCancelledError)) {
+        hilog.warn(MEDIA_DISCOVERY_LOG_DOMAIN, MEDIA_DISCOVERY_LOG_TAG, 'Media validation scheduling failed');
+      }
+    } finally {
+      jobs.delete(key);
+      if (jobs.size === 0 && this.validationJobsByTab.get(tabId) === jobs) {
+        this.validationJobsByTab.delete(tabId);
+      }
     }
-    const message = this.stringifyValidationError(error);
-    const result = this.validationService.buildUnexpectedFailure(candidate, fingerprint, message);
-    if (this.mediaEvidenceIngressByTab.get(tabId) !== evidenceCapture.ingress ||
-      !evidenceCapture.ingress.applyValidationResult(evidenceCapture.scope, result)) {
-      return;
-    }
-    this.refreshSurfaceAfterValidation(tabId, host);
   }
 
-  private refreshSurfaceAfterValidation(tabId: string, host?: BrowserMediaDiscoveryHost): void {
-    if (host !== undefined) {
-      this.requestMediaDiscoverySurfaceRefresh(tabId, host);
+  private discardQueuedValidations(tabId: string): void {
+    const jobs = this.validationJobsByTab.get(tabId);
+    if (jobs !== undefined) {
+      this.validationJobsByTab.delete(tabId);
+      sharedAiraHttpRequestGate.cancelPendingFor(jobs);
     }
   }
 
@@ -1861,17 +1858,6 @@ export class BrowserMediaDiscoveryCoordinator {
       });
       this.mediaEvidenceIngressByTab.delete(tabId);
     }
-  }
-
-  private bumpValidationGeneration(tabId: string): void {
-    if (tabId.length <= 0) {
-      return;
-    }
-    this.validationGenerationByTab.set(tabId, this.resolveValidationGeneration(tabId) + 1);
-  }
-
-  private resolveValidationGeneration(tabId: string): number {
-    return this.validationGenerationByTab.get(tabId) ?? 0;
   }
 
   private stringifyValidationError(error: Error): string {

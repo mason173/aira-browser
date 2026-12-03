@@ -319,6 +319,7 @@ function createOhosHttp() {
 const loadedModules = new Map();
 const stubModules = {
   '@ohos.net.http': createOhosHttp(),
+  '@kit.NetworkKit': { http: createOhosHttp() },
   '@ohos.buffer': (() => {
     const wrapper = { from: (value, encoding) => Buffer.from(value, encoding) };
     return Object.assign({ default: wrapper }, wrapper);

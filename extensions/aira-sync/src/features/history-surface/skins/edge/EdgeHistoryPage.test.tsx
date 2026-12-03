@@ -77,3 +77,56 @@ test('scrolling loads every page past both 200 and 500 records', async () => {
   }
   expect(sendMessage.mock.calls.some(([message]) => message.limit === 600)).toBe(true);
 });
+
+test('shows the latest matching title and host per day with no duplicate-page switch', async () => {
+  const entries = [
+    [3, 18, 'news.example/a', 'Article'],
+    [3, 17, 'news.example/b', 'Other article'],
+    [3, 16, 'news.example/a', 'Article'],
+    [3, 15, 'news.example/a?ref=feed', 'Article'],
+    [3, 14, 'blog.example/a', 'Article'],
+    [3, 13, 'news.example/untitled-a', ''],
+    [3, 12, 'news.example/untitled-b', ''],
+    [2, 23, 'news.example/a', 'Article'],
+  ] as const;
+  const visits = entries.map(([day, hour, path, title], i) => ({
+    visitId: `phone:${i}`, nativeVisitId: String(i), clientId: 'phone', deviceName: 'Phone',
+    url: `https://${path}`, title, visitedAt: new Date(2026, 10, day, hour).getTime(),
+    transition: 'link', source: 'native', referrer: '',
+  }));
+  sendMessage.mockResolvedValue({
+    success: true, status: 'ready', page: { visits, total: visits.length, devices: [], lastSyncAt: NOW, lastError: '' },
+  });
+  await act(async () => {
+    renderer!.root.findByType('input').props.onChange({ target: { value: 'example' } });
+  });
+  await waitForRows(6);
+  const sections = renderer!.root.findAllByType('section');
+  expect(sections.map(section => section.findAllByProps({ className: 'edge-history-row' }).length)).toEqual([5, 1]);
+  const rows = renderer!.root.findAllByProps({ className: 'edge-history-row' });
+  expect(rows.map(row => row.findByProps({ className: 'edge-history-time' }).children[0]))
+    .toEqual(['18:00', '17:00', '14:00', '13:00', '12:00', '23:00']);
+  act(() => renderer!.root.findByProps({ 'aria-label': 'More options' }).props.onClick({ stopPropagation() {} }));
+  const menu = renderer!.root.findByProps({ className: 'edge-history-hub-menu' });
+  expect(menu.findAllByType('span').map(span => span.children[0])).not.toContain('Show duplicate pages');
+});
+
+test('keeps partial results visible and lets the reader retry from the history page', async () => {
+  const page = (await sendMessage.mock.results[0].value).page!;
+  sendMessage.mockResolvedValueOnce({
+    success: true, status: 'ready', page: { ...page, syncNotice: 'interrupted' },
+  });
+  await act(async () => {
+    renderer!.root.findByType('input').props.onChange({ target: { value: 'Synthetic' } });
+  });
+  const notice = renderer!.root.findByProps({ role: 'status' });
+  expect(notice.findByType('span').children).toEqual(['Sync was interrupted. Some history may be missing.']);
+  expect(renderer!.root.findAllByProps({ className: 'edge-history-row' })).toHaveLength(200);
+  const retry = notice.findByType('button');
+  expect(retry.children).toEqual(['Retry sync']);
+  await act(async () => { await retry.props.onClick(); });
+  expect(sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+    action: 'sync', includeNative: true, query: 'Synthetic', limit: 200,
+  }));
+  expect(renderer!.root.findAllByProps({ role: 'status' })).toHaveLength(0);
+});

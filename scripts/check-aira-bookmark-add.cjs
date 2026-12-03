@@ -176,6 +176,19 @@ function formHarness(existingUrl = '') {
   return { coordinator, writes, folders, draft: () => draft, saved: () => saved,
     fail: value => { fail = value; }, action: action => coordinator.handleAction(action) };
 }
+test('repeated input notifications leave a manual bookmark draft and its validation feedback alone', () => {
+  const h = formHarness();
+  h.coordinator.beginManual('folder');
+  h.action({ type: 'edit_url', value: 'not a url' });
+  h.action({ type: 'confirm_add' });
+  const invalid = h.draft();
+  assert.ok(invalid.urlError);
+  h.action({ type: 'edit_title', value: '' });
+  h.action({ type: 'edit_url', value: 'not a url' });
+  assert.equal(h.draft(), invalid);
+  h.action({ type: 'edit_url', value: 'example.com' });
+  assert.equal(h.draft().urlError, '');
+});
 test('manual entry starts empty in the current folder and saves a bare domain with a default name', async () => {
   const h = formHarness();
   h.coordinator.beginManual('other');

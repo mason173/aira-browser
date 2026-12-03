@@ -16,7 +16,10 @@ import { BookmarkMoveFolderSelectionResult, BookmarkMoveFolderSelectionSheet } f
 
 @Component
 export struct BookmarkAddForm {
-  @Prop draft: BookmarkAddDraft = createBookmarkAddDraft();
+  @Prop @Watch('syncTextInputs') draft: BookmarkAddDraft = createBookmarkAddDraft();
+  @State private titleText: string = '';
+  @State private urlText: string = '';
+  @State private inputsSaving: boolean = false;
   @Prop options: BookmarkFolderOptionView[] = [];
   @Prop isPreparing: boolean = false;
   @Prop manualEntry: boolean = false;
@@ -35,6 +38,17 @@ export struct BookmarkAddForm {
   @StorageProp(BROWSER_THEME_STORAGE_TEXT_SECONDARY_KEY) private secondaryColor: string = '#5F6875';
   private scroller: Scroller = new Scroller();
   onAction: (action: BrowserBookmarkFolderSelectionAction) => void = (_action: BrowserBookmarkFolderSelectionAction) => {};
+
+  aboutToAppear(): void {
+    this.syncTextInputs();
+  }
+
+  private syncTextInputs(): void {
+    // Keep the native inputs subscribed to their own values when the whole draft is replaced.
+    this.titleText = this.draft.title;
+    this.urlText = this.draft.url;
+    this.inputsSaving = this.draft.saving;
+  }
 
   build() {
     Column() {
@@ -151,7 +165,7 @@ export struct BookmarkAddForm {
   private buildTitleField() {
     Column({ space: 6 }) {
       this.buildLabel($r('app.string.ui_name'))
-      TextInput({ text: this.draft.title, placeholder: this.manualEntry ?
+      TextInput({ text: $$this.titleText, placeholder: this.manualEntry ?
         $r('app.string.bookmark_name_host_hint') : $r('app.string.ui_name') })
         .width('100%')
         .height(46)
@@ -161,7 +175,7 @@ export struct BookmarkAddForm {
         .backgroundColor(this.controlColor)
         .borderRadius(12)
         .defaultFocus(false)
-        .enabled(!this.draft.saving)
+        .enabled(!this.inputsSaving)
         .onChange((value: string) => { this.onAction({ type: 'edit_title', value: value }); })
       this.buildError(this.draft.titleError)
     }
@@ -173,7 +187,7 @@ export struct BookmarkAddForm {
   private buildUrlField() {
     Column({ space: 6 }) {
       this.buildLabel($r('app.string.ui_url'))
-      TextInput({ text: this.draft.url, placeholder: this.manualEntry ? 'example.com' : $r('app.string.ui_url') })
+      TextInput({ text: $$this.urlText, placeholder: this.manualEntry ? 'example.com' : $r('app.string.ui_url') })
         .width('100%')
         .height(46)
         .type(InputType.URL)
@@ -183,7 +197,7 @@ export struct BookmarkAddForm {
         .backgroundColor(this.controlColor)
         .borderRadius(12)
         .defaultFocus(this.manualEntry)
-        .enabled(!this.draft.saving)
+        .enabled(!this.inputsSaving)
         .onChange((value: string) => { this.onAction({ type: 'edit_url', value: value }); })
       this.buildError(this.draft.urlError)
     }

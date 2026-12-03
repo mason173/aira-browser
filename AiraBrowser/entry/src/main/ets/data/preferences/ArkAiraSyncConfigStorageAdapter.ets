@@ -14,6 +14,7 @@ import {
 } from '../../common/models/AiraSyncModels';
 import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
 import {
+  AiraSyncConfigStore,
   createDefaultAiraSyncSettings,
   AiraSyncConfigStorageAdapter
 } from '../../services/sync/AiraSyncConfigStore';
@@ -547,3 +548,5 @@ export class ArkAiraSyncConfigStorageAdapter implements AiraSyncConfigStorageAda
     return `${Date.now()}_${Math.floor(Math.random() * 1000000000)}`;
   }
 }
+
+export const appSyncConfigStore: AiraSyncConfigStore = new AiraSyncConfigStore(new ArkAiraSyncConfigStorageAdapter());

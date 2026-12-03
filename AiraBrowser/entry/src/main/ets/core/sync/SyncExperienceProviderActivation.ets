@@ -1,14 +1,11 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
 import { AiraSyncSettings } from '../../common/models/AiraSyncModels';
 import { SyncService } from '../../services/sync/SyncService';
 import {
   AIRA_HUAWEI_SPACE_BOOKMARK_DATABASE_NAME
 } from '../../services/sync/AiraSyncConfigStore';
-import { HuaweiAccountSyncAuthService } from '../../services/sync/HuaweiAccountSyncAuthService';
-import { AiraAccountUnionLinkFunctionService } from '../../services/account/AiraAccountUnionLinkFunctionService';
+import { HuaweiAccountSyncAuthService, HuaweiAccountSyncIdentity } from '../../services/sync/HuaweiAccountSyncAuthService';
 import { HuaweiCloudSyncErrorMessageService } from '../../services/sync/HuaweiCloudSyncErrorMessageService';
-import { HuaweiCloudSyncInitService } from '../../services/sync/HuaweiCloudSyncInitService';
 import {
   HuaweiAccountOperationError,
   HuaweiAccountOperationStage
@@ -28,10 +25,8 @@ const SYNC_PROVIDER_ACTIVATION_TAG: string = 'SyncProviderActivation';
 export class SyncExperienceProviderActivation {
   private syncService: SyncService;
   private huaweiAuthService: HuaweiAccountSyncAuthService = new HuaweiAccountSyncAuthService();
-  private huaweiCloudSyncInitService: HuaweiCloudSyncInitService = new HuaweiCloudSyncInitService();
   private huaweiCloudErrorMessageService: HuaweiCloudSyncErrorMessageService =
     new HuaweiCloudSyncErrorMessageService();
-  private accountUnionLinkService: AiraAccountUnionLinkFunctionService = new AiraAccountUnionLinkFunctionService();
   private huaweiIdentityChangeHandler?: SyncExperienceHuaweiIdentityChangeHandler;
 
   constructor(syncService: SyncService, huaweiIdentityChangeHandler?: SyncExperienceHuaweiIdentityChangeHandler) {
@@ -63,19 +58,14 @@ export class SyncExperienceProviderActivation {
     let stage: HuaweiAccountOperationStage = 'settings-initialize';
     try {
       await this.syncService.initializeAiraSyncSettings();
-      stage = 'auth-initialize';
-      await this.ensureHuaweiAuthInitialized();
-      stage = 'agc-sign-in';
-      const identity = await this.huaweiAuthService.signInForBookmarkSync(true);
-      stage = 'settings-save';
-      const settings = await this.syncService.saveHuaweiCloudConfig(
-        identity.uid,
-        identity.displayName,
-        identity.photoUrl
-      );
+      stage = 'huawei-login';
+      const settings = await this.huaweiAuthService.withHuaweiSignIn<AiraSyncSettings>(
+        (identity: HuaweiAccountSyncIdentity): Promise<AiraSyncSettings> => {
+          stage = 'settings-save';
+          return this.syncService.saveHuaweiCloudConfig(identity.uid, identity.displayName, identity.photoUrl);
+        });
       stage = 'identity-change';
-      await this.handleHuaweiIdentityChanged(identity.uid);
-      this.linkUnionIdBestEffort(identity.uid);
+      await this.handleHuaweiIdentityChanged(settings.huaweiCloud.uid);
       return this.baseResult(
         'saved',
         'aira_cloud',
@@ -99,24 +89,17 @@ export class SyncExperienceProviderActivation {
     let stage: HuaweiAccountOperationStage = 'settings-initialize';
     try {
       await this.syncService.initializeAiraSyncSettings();
-      stage = 'auth-initialize';
-      await this.ensureHuaweiAuthInitialized();
-      stage = 'agc-sign-in';
-      const identity = await this.huaweiAuthService.signInForBookmarkSync(true);
-      stage = 'huawei-space-capability';
-      await this.syncService.checkHuaweiSpaceCapability(
-        identity.uid,
-        AIRA_HUAWEI_SPACE_BOOKMARK_DATABASE_NAME
-      );
-      stage = 'settings-save';
-      const settings = await this.syncService.saveHuaweiSpaceConfig(
-        identity.uid,
-        identity.displayName,
-        identity.photoUrl,
-        AIRA_HUAWEI_SPACE_BOOKMARK_DATABASE_NAME
-      );
+      stage = 'huawei-login';
+      const settings = await this.huaweiAuthService.withHuaweiSignIn<AiraSyncSettings>(
+        async (identity: HuaweiAccountSyncIdentity): Promise<AiraSyncSettings> => {
+          stage = 'huawei-space-capability';
+          await this.syncService.checkHuaweiSpaceCapability(identity.uid, AIRA_HUAWEI_SPACE_BOOKMARK_DATABASE_NAME);
+          stage = 'settings-save';
+          return this.syncService.saveHuaweiSpaceConfig(identity.uid, identity.displayName, identity.photoUrl,
+            AIRA_HUAWEI_SPACE_BOOKMARK_DATABASE_NAME);
+        });
       stage = 'identity-change';
-      await this.handleHuaweiIdentityChanged(identity.uid);
+      await this.handleHuaweiIdentityChanged(settings.huaweiSpace.uid);
       return this.baseResult(
         'saved',
         'huawei_space',
@@ -139,7 +122,6 @@ export class SyncExperienceProviderActivation {
   async refreshHuaweiAccountIdentity(): Promise<SyncActivationResult> {
     try {
       await this.syncService.initializeAiraSyncSettings();
-      await this.ensureHuaweiAuthInitialized();
       const identity = await this.huaweiAuthService.refreshCurrentIdentityProfile();
       if (identity === undefined) {
         return this.failed('aira_cloud', '未登录华为账号', '请先使用华为账号登录。', 'not-signed-in');
@@ -170,7 +152,9 @@ export class SyncExperienceProviderActivation {
 
   async clearHuaweiAccountIdentity(): Promise<void> {
     await this.syncService.initializeAiraSyncSettings();
-    await this.syncService.clearHuaweiIdentity();
+    await this.huaweiAuthService.signOut(async (): Promise<void> => {
+      await this.syncService.clearHuaweiIdentity();
+    });
     await this.handleHuaweiIdentityChanged('');
   }
 
@@ -203,25 +187,6 @@ export class SyncExperienceProviderActivation {
       return;
     }
     await this.huaweiIdentityChangeHandler(uid);
-  }
-
-  /**
-   * Records the account's Huawei UnionID on the backend so a sibling App can be
-   * recognized as the same person. Best-effort and non-blocking: a failure only
-   * delays the cross-App link to the next sign-in and never affects login.
-   */
-  private linkUnionIdBestEffort(uid: string): void {
-    this.accountUnionLinkService.linkUnionId(uid)
-      .then((_linked: boolean): void => {
-      })
-      .catch((_error: Object): void => {
-      });
-  }
-
-  private async ensureHuaweiAuthInitialized(): Promise<void> {
-    await this.huaweiCloudSyncInitService.initializeAuth(
-      AppRuntimeContext.getUIAbilityContext()
-    );
   }
 
   private stringifyError(error: Error): string {

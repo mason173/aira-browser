@@ -64,8 +64,7 @@ AIRA_DISTRIBUTION=official SKIP_INSTALL=1 ./scripts/build-aira-browser.sh
 ```
 
 Provide AGConnect through `AIRA_AGCONNECT_CONFIG` or the ignored
-`AiraBrowser/agconnect-services.local.json`. The build script injects the private configuration only for the build and
-restores the source tree on exit.
+`AiraBrowser/agconnect-services.local.json`. The build script uses this input to resolve Huawei application metadata. The private configuration file stays outside the HAP.
 
 `AIRA_DISTRIBUTION` is independent from `AIRA_BUILD_VARIANT=default|release`. The same commit should be used for both
 distributions; only the capability owner, package identity, private configuration, and signing inputs differ.

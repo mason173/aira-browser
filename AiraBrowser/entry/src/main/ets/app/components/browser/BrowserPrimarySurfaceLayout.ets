@@ -97,14 +97,12 @@ const LARGE_SCREEN_TOP_SHELL_Z_INDEX: number = 20;
 const LARGE_SCREEN_QUICK_SEARCH_BAR_HEIGHT_VP: number = 40;
 
 /**
- * Structural Large-Screen Shell skeleton.
- *
- * This deliberately contains no visual tokens or product controls. It fixes
- * the macro regions that a later tablet/2-in-1 design will fill while keeping
- * the Web surface supplied by the stable host and the browser Session.
+ * Phone and large-screen chrome share the same Column -> Row -> main stage.
+ * A fold changes the surrounding controls while the live Web node stays mounted.
  */
 @Component
-export struct BrowserLargeScreenPrimarySurface {
+export struct BrowserPrimarySurfaceLayout {
+  @Prop @Watch('syncWindowChrome') largeScreenActive: boolean = false;
   @Prop presentation: BrowserLargeScreenPresentationSnapshot | undefined = undefined;
   @Prop homeSurfaceVisible: boolean = false;
   @Prop sidePanelVisible: boolean = false;
@@ -145,7 +143,7 @@ export struct BrowserLargeScreenPrimarySurface {
   onBookmarkBarAction: (action: BrowserDesktopBookmarkBarAction) => void =
     (_action: BrowserDesktopBookmarkBarAction): void => {};
 
-  @BuilderParam webSurface: () => void = this.emptyBuilder;
+  @BuilderParam browserContent: () => void = this.emptyBuilder;
   @BuilderParam homeSurface: () => void = this.emptyBuilder;
   @BuilderParam sidePanel: () => void = this.emptyBuilder;
   @BuilderParam bottomStatus: () => void = this.emptyBuilder;
@@ -159,17 +157,31 @@ export struct BrowserLargeScreenPrimarySurface {
   private storedVerticalTabsCollapsed: boolean = true;
   @State private viewportWidthVp: number = 0;
   @State private viewportHeightVp: number = 0;
-  private titleBarWindowChromeLeaseId: string = '';
+  @State private titleBarWindowChromeLeaseId: string = '';
 
   aboutToAppear(): void {
-    this.titleBarWindowChromeLeaseId = sharedBrowserLargeScreenWindowChromeService.activate(
-      BrowserWindowRuntime.getActiveWindowId()
-    );
+    this.syncWindowChrome();
   }
 
   aboutToDisappear(): void {
-    sharedBrowserLargeScreenWindowChromeService.restoreLease(this.titleBarWindowChromeLeaseId);
-    this.titleBarWindowChromeLeaseId = '';
+    this.releaseWindowChrome();
+  }
+
+  private syncWindowChrome(): void {
+    if (this.largeScreenActive) {
+      this.titleBarWindowChromeLeaseId = sharedBrowserLargeScreenWindowChromeService.activate(
+        BrowserWindowRuntime.getActiveWindowId()
+      );
+    } else {
+      this.releaseWindowChrome();
+    }
+  }
+
+  private releaseWindowChrome(): void {
+    if (this.titleBarWindowChromeLeaseId.length > 0) {
+      sharedBrowserLargeScreenWindowChromeService.restoreLease(this.titleBarWindowChromeLeaseId);
+      this.titleBarWindowChromeLeaseId = '';
+    }
   }
 
   build() {
@@ -184,7 +196,7 @@ export struct BrowserLargeScreenPrimarySurface {
         // the Web stage would never reach the window edges. The window decor
         // lease lives on this surface, not on the top shell, so unmounting the
         // shell keeps the system title bar hidden.
-        if (!this.nativeVideoTakeoverActive && !this.webFullscreenActive) {
+        if (this.largeScreenActive && !this.nativeVideoTakeoverActive && !this.webFullscreenActive) {
           BrowserLargeScreenTopShellSurface({
         windowChromeLeaseId: this.titleBarWindowChromeLeaseId,
         presentation: this.presentation,
@@ -263,11 +275,13 @@ export struct BrowserLargeScreenPrimarySurface {
                 this.buildOmniboxStageDismissLayer()
               }
 
-              BrowserLargeScreenWebZoomNotification({
-                snapshot: this.webZoomSnapshot
-              })
+              if (this.largeScreenActive) {
+                BrowserLargeScreenWebZoomNotification({
+                  snapshot: this.webZoomSnapshot
+                })
+              }
 
-              if (this.elementInspectionOutlineMenuOpen) {
+              if (this.largeScreenActive && this.elementInspectionOutlineMenuOpen) {
                 Column()
                   .width('100%')
                   .height('100%')
@@ -295,7 +309,7 @@ export struct BrowserLargeScreenPrimarySurface {
 
             // Sibling of the main stage, not a wrapper around the Web node.
             // Opening the dock must not reparent ArkWeb.
-            if (this.elementInspectionDockVisible && !this.nativeVideoTakeoverActive &&
+            if (this.largeScreenActive && this.elementInspectionDockVisible && !this.nativeVideoTakeoverActive &&
               !this.webFullscreenActive) {
               this.elementInspectionDock()
             }
@@ -348,7 +362,7 @@ export struct BrowserLargeScreenPrimarySurface {
   }
 
   private shouldShowVerticalTabs(): boolean {
-    return this.storedVerticalTabsEnabled &&
+    return this.largeScreenActive && this.storedVerticalTabsEnabled &&
       this.presentation !== undefined &&
       !this.nativeVideoTakeoverActive &&
       !this.webFullscreenActive;
@@ -410,14 +424,14 @@ export struct BrowserLargeScreenPrimarySurface {
   }
 
   private shouldRenderSidePanel(): boolean {
-    if (this.nativeVideoTakeoverActive || this.webFullscreenActive) {
+    if (!this.largeScreenActive || this.nativeVideoTakeoverActive || this.webFullscreenActive) {
       return false;
     }
     return this.presentation === undefined ? this.sidePanelVisible : this.presentation.sidePanel.visible;
   }
 
   private shouldRenderBottomStatus(): boolean {
-    if (this.nativeVideoTakeoverActive || this.webFullscreenActive) {
+    if (!this.largeScreenActive || this.nativeVideoTakeoverActive || this.webFullscreenActive) {
       return false;
     }
     return this.presentation === undefined ? this.bottomStatusVisible : this.presentation.bottomStatusVisible;
@@ -551,7 +565,7 @@ export struct BrowserLargeScreenPrimarySurface {
         }
       })
     } else {
-      this.webSurface()
+      this.browserContent()
     }
   }
 
@@ -566,7 +580,7 @@ export struct BrowserLargeScreenPrimarySurface {
   }
 
   private shouldDismissOmniboxOnStagePointer(): boolean {
-    if (!this.omniboxPresentation.editing || this.homeSurfaceVisible) {
+    if (!this.largeScreenActive || !this.omniboxPresentation.editing || this.homeSurfaceVisible) {
       return false;
     }
     const scene = this.presentation?.activeTabChrome.scene;

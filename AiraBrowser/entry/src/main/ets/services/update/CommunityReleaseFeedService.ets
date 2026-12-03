@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import http from '@ohos.net.http';
 import { AIRA_COMMUNITY_REPOSITORY_URL } from '../../common/constants/AiraCommunityProjectLinks';
 
@@ -75,7 +76,7 @@ export class CommunityReleaseFeedService {
   }
 
   private async requestFeed(): Promise<string | undefined> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('update');
     try {
       const response = await request.request(AIRA_COMMUNITY_RELEASES_ATOM_URL, {
         method: 'GET' as http.RequestMethod,

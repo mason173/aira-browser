@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
@@ -80,7 +81,7 @@ class NetworkAiraCloudConditionalSnapshotHttpAdapter implements AiraCloudConditi
     authorization: string,
     timeoutMs: number
   ): Promise<Object | string | null | undefined> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('cloud_snapshot');
     try {
       const response = await request.request(url, {
         method: http.RequestMethod.POST,

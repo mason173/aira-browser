@@ -6479,7 +6479,7 @@ struct BrowserShellPage {
   @State homePrivacyMode: BrowserSessionPrivacyMode = 'regular';
   @State homeDataScope: BrowserDataScope = 'profile_persistent';
   @StorageLink(BROWSER_SHELL_PRESENTATION_REVISION_STORAGE_KEY)
-  @Watch('reconcileShellTabPresentation')
+  @Watch('handleShellPresentationRevisionChange')
   private browserShellPresentationRevision: number = 0;
   @State private largeScreenWebZoomRevision: number = 0;
   @State @Watch('reconcileShellTabPresentation') activeTabId: string = '';
@@ -6954,6 +6954,7 @@ struct BrowserShellPage {
 
   aboutToDisappear(): void {
     this.featureGatePurchaseCoordinator.cancelPurchaseConsent();
+    this.browserWebCapabilityPromptApplicationCoordinator.dismissPendingSystemPermissionSettingsPrompt();
     this.browserVolumeKeyAudioService.stop();
     AppStorage.setOrCreate(CENTERED_HOME_SEARCH_GEOMETRY_OPEN_KEY, false);
     this.setHuaweiPaymentLaunchVisible(false);
@@ -7446,7 +7447,6 @@ struct BrowserShellPage {
       })
 
       BrowserShellPrimarySurfaceHost({
-        presentationSurface: this.browserShellPresentationOperations?.surface(),
         presentationSnapshot: this.resolveBrowserShellPresentationSnapshot(
           this.browserShellPresentationRevision
         ),
@@ -7513,6 +7513,12 @@ struct BrowserShellPage {
     .width('100%')
     .height('100%')
     .zIndex(this.shouldShowLivePageDuringCardMorph() ? TABS_OVERVIEW_OVERLAY_Z_INDEX + 30 : 0)
+  }
+
+  private handleShellPresentationRevisionChange(): void {
+    this.reconcileShellTabPresentation();
+    // The root may already have its final size when the fold status arrives.
+    this.refreshWebViewportPresentation();
   }
 
   private reconcileShellTabPresentation(): void {

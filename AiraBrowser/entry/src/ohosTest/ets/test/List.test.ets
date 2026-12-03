@@ -9,7 +9,6 @@ import browserArkWebMediaTakeoverRecoveryCharacterizationTest from
   '../../../test/BrowserArkWebMediaTakeoverRecoveryCharacterization.test';
 import downloadV2StateMachineTest from '../../../test/DownloadV2StateMachine.test';
 import historyAccountBindingPolicyTest from '../../../test/HistoryAccountBindingPolicy.test';
-import huaweiAgcSdkLoaderTest from '../../../test/HuaweiAgcSdkLoader.test';
 
 export default function tests(): void {
   userScriptValueFileAdapterConformanceTest();
@@ -21,5 +20,4 @@ export default function tests(): void {
   browserArkWebMediaTakeoverRecoveryCharacterizationTest();
   downloadV2StateMachineTest();
   historyAccountBindingPolicyTest();
-  huaweiAgcSdkLoaderTest();
 }

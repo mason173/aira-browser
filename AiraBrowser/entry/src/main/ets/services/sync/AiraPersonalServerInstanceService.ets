@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import {
   AIRA_CLOUD_BOOKMARK_SYNC_PROTOCOL_ID,
@@ -247,7 +248,7 @@ export class AiraPersonalServerInstanceService {
     url: string,
     body?: Object
   ): Promise<T> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('personal_server');
     try {
       const response = await request.request(url, {
         method: method,

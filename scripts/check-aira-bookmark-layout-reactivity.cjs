@@ -139,3 +139,119 @@ test('compiled desktop bookmark popup does not bind again when the draft changes
   popup.onWillDismiss(dismissal);
   assert.equal(dismissed, 1);
 });
+
+function compiledBookmarkView(name, globals) {
+  const file = path.join(path.dirname(compiledPage), '../components/bookmarks', name + '.ts');
+  const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(code, { exports, require: () => globals, ...globals }, { filename: file });
+  return exports[name];
+}
+
+const ignore = () => {};
+function component(methods = {}) {
+  return new Proxy(methods, { get: (target, key) => target[key] ?? ignore });
+}
+
+test('folder snapshots and edits to the other field do not write into a native bookmark input', () => {
+  const writes = [];
+  const dirty = new Set();
+  let rendering;
+  class Property {
+    constructor(value, view, name) {
+      this.value = value;
+      this.view = view;
+      this.name = name;
+      this.readers = new Set();
+    }
+    get() {
+      if (rendering) this.readers.add(rendering);
+      return this.value;
+    }
+    set(value) {
+      if (Object.is(this.value, value)) return;
+      this.value = value;
+      for (const reader of this.readers) dirty.add(reader);
+      this.view.watches.get(this.name)?.call(this.view);
+    }
+    reset(value) { this.set(value); }
+  }
+  const inputs = [];
+  let input;
+  const TextInput = component({
+    create({ text }) {
+      input = { binding: text };
+      if (rendering) inputs.push(input);
+      writes.push(text?.value ?? text);
+    },
+    onChange(handler) { input.onChange = handler; }
+  });
+  class ViewPU {
+    watches = new Map();
+    declareWatch(name, handler) { this.watches.set(name, handler); }
+    createStorageProp(key, value, name) { return new Property(value, this, name); }
+    observeComponentCreation2(callback, type) {
+      if (type !== TextInput) return;
+      rendering = callback;
+      callback(1, true);
+      rendering = undefined;
+    }
+  }
+  const Form = compiledBookmarkView('BookmarkAddForm', {
+    ViewPU, Scroller: class {}, Column: component(), TextInput, InputType: { URL: 1 },
+    ObservedPropertySimplePU: Property, SynchedPropertyObjectOneWayPU: Property,
+    SynchedPropertySimpleOneWayPU: Property
+  });
+  let draft = { title: '当前网页', url: 'https://example.com', folderId: '', saving: false };
+  const form = new Form(null, { draft });
+  form.buildLabel = form.buildError = ignore;
+  form.aboutToAppear?.();
+  form.buildTitleField();
+  form.buildUrlField();
+  assert.deepEqual(writes.splice(0), [draft.title, draft.url]);
+
+  function refresh(changes) {
+    draft = { ...draft, ...changes };
+    form.draft = draft;
+    for (const update of dirty) update(1, false);
+    dirty.clear();
+    return writes.splice(0);
+  }
+  assert.deepEqual(refresh({ folderId: 'loaded' }), [], 'folder loading must leave both native buffers alone');
+  let edit;
+  form.onAction = action => { edit = action; };
+  inputs[0].onChange(draft.title, { offset: draft.title.length, value: 'gai' });
+  assert.equal(edit.type, 'edit_title');
+  assert.equal(edit.value, draft.title, 'the draft only receives committed text');
+  assert.deepEqual(refresh({ title: edit.value }), []);
+  inputs[0].binding.changeEvent('改名');
+  inputs[0].onChange('改名');
+  assert.equal(edit.value, '改名');
+  assert.deepEqual(refresh({ title: edit.value }), ['改名']);
+  inputs[1].binding.changeEvent('https://example.com/a');
+  inputs[1].onChange('https://example.com/a');
+  assert.equal(edit.type, 'edit_url');
+  assert.deepEqual(refresh({ url: edit.value }), ['https://example.com/a']);
+  assert.deepEqual(refresh({}), [], 'an echoed snapshot must leave the caret and composing text alone');
+  assert.deepEqual(refresh({ title: '下一页', url: 'https://other.example' }), ['下一页', 'https://other.example']);
+});
+
+test('desktop manager sheet binding is independent of the editable bookmark draft', () => {
+  let draftReads = 0;
+  let bound = false;
+  const Sheet = compiledBookmarkView('BookmarkManagerAddSheet', {
+    ViewPU: class {}, SheetType: { BOTTOM: 0 }, SheetKeyboardAvoidMode: { TRANSLATE_AND_RESIZE: 0 },
+    Column: component({ bindSheet: () => { bound = true; } }), applyDesktopDialogSheetChrome: options => options
+  });
+  const view = Object.create(Sheet.prototype);
+  Object.defineProperties(view, {
+    initialFolderId: { value: 'folder' }, layoutMode: { value: 'large_screen' },
+    draft: { get: () => { draftReads++; return { choosingFolder: false }; } }
+  });
+  view.observeComponentCreation2 = callback => callback(1, true);
+  view.initialRender();
+  assert.equal(bound, true);
+  assert.equal(draftReads, 0, 'editing either input must not invalidate the native sheet binding');
+});

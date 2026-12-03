@@ -56,11 +56,14 @@ export class HuaweiCloudSyncErrorMessageService {
 
   formatForAccountOperation(error: Object, stage: HuaweiAccountOperationStage): string {
     const failure = HuaweiAccountOperationError.from(stage, error);
+    if (failure.stage === 'huawei-login' && String(failure.code) === '1001502012') {
+      return '已取消华为账号登录。';
+    }
     let message = '登录未完成，请稍后重试。若仍失败，请反馈错误详情。';
-    if (failure.stage === 'session-reset') {
-      message = '重置本机登录状态失败，请反馈错误详情。';
-    } else if (failure.stage === 'cached-user-read') {
-      message = '读取本机登录状态失败，请反馈错误详情。';
+    if (failure.stage === 'session-exchange') {
+      message = failure.message || '暂时无法连接 Aira 账号服务，请稍后重试。';
+    } else if (failure.stage === 'session-storage') {
+      message = '处理本机登录凭证失败，请稍后重试。';
     } else if (failure.stage === 'settings-save') {
       message = '保存本机登录信息失败，请反馈错误详情。';
     } else if (failure.code === 1001502001 || failure.code === '1001502001') {

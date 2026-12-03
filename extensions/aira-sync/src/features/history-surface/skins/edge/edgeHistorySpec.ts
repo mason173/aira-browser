@@ -20,12 +20,14 @@ export type EdgeHistoryCopy = {
   unpin: string;
   openHistoryPage: string;
   exportData: string;
-  showDuplicates: string;
   moreFromSite: string;
   empty: string;
   emptyClosed: string;
   emptyDevices: string;
   loading: string;
+  syncPending: string;
+  syncInterrupted: string;
+  retrySync: string;
   login: string;
   andMore: (count: number) => string;
   reopenHint: string;
@@ -50,12 +52,14 @@ const ZH: EdgeHistoryCopy = {
   unpin: '取消固定',
   openHistoryPage: '打开历史记录页面',
   exportData: '导出浏览数据',
-  showDuplicates: '显示重复页',
   moreFromSite: '来自相同站点的更多内容',
   empty: '没有历史记录',
   emptyClosed: '没有最近关闭的标签页',
   emptyDevices: '没有来自其他设备的标签页',
   loading: '正在加载',
+  syncPending: '正在同步其他设备的历史记录…',
+  syncInterrupted: '同步中断，部分历史记录可能尚未显示。',
+  retrySync: '重试同步',
   login: '请先连接后再查看同步的历史记录',
   andMore: (count) => `和另外 ${count} 个标签页`,
   reopenHint: 'Ctrl+Shift+T',
@@ -80,12 +84,14 @@ const EN: EdgeHistoryCopy = {
   unpin: 'Unpin',
   openHistoryPage: 'Open history page',
   exportData: 'Export browsing data',
-  showDuplicates: 'Show duplicate pages',
   moreFromSite: 'More from this site',
   empty: 'No history',
   emptyClosed: 'No recently closed tabs',
   emptyDevices: 'No tabs from other devices',
   loading: 'Loading',
+  syncPending: 'Syncing history from other devices…',
+  syncInterrupted: 'Sync was interrupted. Some history may be missing.',
+  retrySync: 'Retry sync',
   login: 'Connect to see synced history',
   andMore: (count) => `and ${count} more tabs`,
   reopenHint: 'Ctrl+Shift+T',

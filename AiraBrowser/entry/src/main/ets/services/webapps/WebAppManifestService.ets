@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { WebAppManifestParser, WebAppManifestParseResult } from '../../features/webapps/WebAppManifestParser';
 
@@ -20,7 +21,7 @@ export class WebAppManifestService {
     if (url.length === 0) {
       return { ok: false, reason: 'empty_manifest_url', rawJson: '', status: 0 };
     }
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('web_manifest');
     try {
       const response = await request.request(url, {
         method: http.RequestMethod.GET,

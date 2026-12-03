@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { AiraHttpRequestCancellation, sharedAiraHttpRequestGate } from '../network/AiraHttpRequestGate';
 import urlUtils from '@ohos.url';
@@ -33,7 +34,7 @@ export class NovelBookCoverRequestService {
       cancellation: AiraHttpRequestCancellation
     ): Promise<ArrayBuffer> => {
       cancellation.throwIfCancelled();
-      const request = http.createHttp();
+      const request = new AiraSystemHttpRequest('reader');
       try {
         const response = await request.request(normalizedUrl, {
           method: http.RequestMethod.GET,

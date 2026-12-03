@@ -482,13 +482,16 @@ export class HistorySyncDatabase {
   async listTimeline(
     accountUid: string,
     options: { query?: string; deviceId?: string; offset?: number; limit?: number } = {},
+    syncClientId?: string,
   ): Promise<HistoryTimelinePage> {
     const database = await this.getDatabase();
     const transaction = database.transaction([VISITS_STORE, STATE_STORE], 'readonly');
     const done = transactionDone(transaction);
     const [visits, states] = await Promise.all([
       readAccountRows<StoredVisit>(transaction.objectStore(VISITS_STORE), accountUid),
-      requestResult<StoredState[]>(transaction.objectStore(STATE_STORE).getAll()),
+      requestResult<StoredState[]>(transaction.objectStore(STATE_STORE).getAll(
+        syncClientId ? stateKey(accountUid, syncClientId) : undefined,
+      )),
     ]);
     await done;
 
@@ -517,7 +520,13 @@ export class HistorySyncDatabase {
     const state = states
       .filter((item) => item.accountUid === accountUid)
       .sort((left, right) => right.updatedAt - left.updatedAt)[0];
+    let syncNotice: HistoryTimelinePage['syncNotice'];
+    if (syncClientId) {
+      if (state?.lastError) syncNotice = 'interrupted';
+      else if (!state?.initialized) syncNotice = 'pending';
+    }
     return {
+      syncNotice,
       visits: filtered.slice(offset, offset + limit).map(stripStoredVisit),
       total: filtered.length,
       devices: Array.from(deviceLabels, (label) => ({ id: label, name: label }))

@@ -1,3 +1,4 @@
+import { suppressAiraHttpTraceForProcess } from '../../services/network/AiraSystemHttpRequest';
 import {
   BrowserRuntimeSessionPort,
   BrowserSessionCoordinator
@@ -957,7 +958,7 @@ export class BrowserWindowSessionApplication {
       normalizedWindowId,
       seed.articleReadingPreferencesRepository
     );
-    this.tabManager = new TabManager('aira://home', normalizedWindowId);
+    this.tabManager = new TabManager('aira://home', normalizedWindowId, suppressAiraHttpTraceForProcess);
     this.articleReadingCoordinator = createArticleReadingCoordinator(seed.articleReadingPreferencesRepository);
     runtimeBindings.set(this.runtimeSessionBinding, this.runtimeSessionPort);
     runtimeLifecycleBindings.set(this.runtimeSessionBinding, this.browserRuntimeLifecycleCoordinator);

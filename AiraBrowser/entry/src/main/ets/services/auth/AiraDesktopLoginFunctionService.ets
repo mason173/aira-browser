@@ -1,3 +1,4 @@
+import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import {
   AIRA_DISTRIBUTION_CAPABILITY_OWNER,
@@ -33,7 +34,7 @@ export interface AiraDesktopLoginHttpAdapter {
 
 class NetworkAiraDesktopLoginHttpAdapter implements AiraDesktopLoginHttpAdapter {
   async post(url: string, body: Object, timeoutMs: number): Promise<Object | string | null | undefined> {
-    const request = http.createHttp();
+    const request = new AiraSystemHttpRequest('account');
     try {
       const response = await request.request(url, {
         method: http.RequestMethod.POST,

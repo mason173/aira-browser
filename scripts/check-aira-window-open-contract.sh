@@ -699,7 +699,7 @@ require_literal "${SHELL_PAGE}" \
   'must bind the existing Browsing Identity runtime owner to active Shell profile refreshes.'
 require_order "${ENTRY_ABILITY}" \
   'sharedBrowserUserAgentHostPolicyService.reconcileApplicationUserAgentForPresentation(' \
-  'BrowserShellPresentationRefreshSignal.publish();' \
+  'BrowserShellPresentationRefreshSignal.publish(refreshReason);' \
   'must publish the Shell refresh only after the active Shell UA family is observable to Web runtime policy.'
 require_literal "${UA_HOST_POLICY_SERVICE}" \
   'sharedBrowserUserAgentHostPolicyCatalog.resolveMandatoryCompatibility(' \
@@ -966,3 +966,4 @@ fi
 
 echo 'Window-open/BFCache static contract passed.'
 node "${SCRIPT_DIR}/check-aira-top-immersion-motion.cjs"
+node "${SCRIPT_DIR}/check-aira-fold-web-continuity.cjs"
