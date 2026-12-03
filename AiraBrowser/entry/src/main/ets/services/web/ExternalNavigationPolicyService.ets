@@ -104,7 +104,8 @@ export class ExternalNavigationPolicyService {
 
     const appName = this.getAppName(normalizedUrl);
     const key = this.buildSuppressionKey(currentOrigin, normalizedUrl);
-    const effectivePolicy = this.resolveEffectiveAppOpenPolicy(settings, currentOrigin, profileId);
+    const origin = this.siteIdentityService.resolve(currentOrigin);
+    const effectivePolicy = this.resolveEffectiveAppOpenPolicy(settings, origin.primaryOrigin, profileId);
     if (effectivePolicy === 'block') {
       return {
         shouldIntercept: true,
@@ -391,14 +392,28 @@ export class ExternalNavigationPolicyService {
     });
   }
 
-  private resolveEffectiveAppOpenPolicy(
+  shouldKeepAppLinkInWeb(
     settings: ExternalNavigationSettings,
     currentOrigin: string,
+    profileId: BrowserProfileId,
+    targetUrl: string
+  ): boolean {
+    const origin = this.siteIdentityService.resolve(currentOrigin);
+    if (this.resolveEffectiveAppOpenPolicy(settings, origin.primaryOrigin, profileId) !== 'block') {
+      return false;
+    }
+    const target = this.siteIdentityService.resolveSiteSettingTarget(targetUrl);
+    // ArkWeb can hand a cross-host HTTPS link to an installed app before loading its web page.
+    return target?.scheme === 'https' && target.host !== origin.target?.host;
+  }
+
+  private resolveEffectiveAppOpenPolicy(
+    settings: ExternalNavigationSettings,
+    primaryOrigin: string,
     profileId: BrowserProfileId
   ): 'block' | 'ask' | 'allow' {
-    const identity = this.siteIdentityService.resolve(currentOrigin);
     const rule = settings.siteRules.find((item) => {
-      return item.primaryOrigin === identity.primaryOrigin && item.profileId === profileId;
+      return item.primaryOrigin === primaryOrigin && item.profileId === profileId;
     });
     return rule?.policy ?? settings.appOpenPolicy;
   }

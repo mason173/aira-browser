@@ -54,6 +54,8 @@ jobs:
         run: node scripts/check-aira-selection-search.cjs
       - name: Check international domain navigation
         run: node scripts/check-aira-international-domain-navigation.cjs
+      - name: Check blocked web app links
+        run: node --test scripts/check-aira-web-app-link-block.cjs
       - name: Check web context menu
         run: node scripts/check-aira-web-context-menu.cjs
       - name: Check web swipe navigation

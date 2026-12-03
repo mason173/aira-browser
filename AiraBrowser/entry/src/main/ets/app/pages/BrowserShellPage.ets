@@ -4093,6 +4093,7 @@ struct BrowserShellPage {
   private browserAdBlockCoordinator: BrowserAdBlockCoordinator = new BrowserAdBlockCoordinator(sharedAdBlockRepository);
   private browserWebNavigationInterceptionCoordinator: BrowserWebNavigationInterceptionCoordinator =
     new BrowserWebNavigationInterceptionCoordinator({
+      unifiedLinkNavigationCoordinator: this.browserUnifiedLinkNavigationCoordinator,
       adBlockCoordinator: this.browserAdBlockCoordinator,
       telegramWebCompatibilityService: this.telegramWebCompatibilityService,
       webLoadRuntimeCoordinator: this.browserWebLoadRuntimeCoordinator,

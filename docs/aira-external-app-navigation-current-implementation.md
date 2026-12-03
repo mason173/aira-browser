@@ -4,6 +4,8 @@
 调研对象：Aira 当前工作区代码  
 关联文档：`docs/huawei-browser-external-app-navigation-research.md`
 
+ArkWeb 可以把跨主机的 HTTPS 链接直接交给已安装的应用。自 2026-12-03 的修复起，来源网站的外部应用策略为“阻止”时，Aira 会拦截这类主框架网页导航，并在原标签页加载网页版本。下文保留 7 月调研时的实现记录。[华为 ArkWeb 跳转说明](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/navigating-between-web-and-apps/)
+
 ## 结论先行
 
 Aira 现在把“网页请求打开 App”做成一条 **browser-first external navigation policy pipeline**：

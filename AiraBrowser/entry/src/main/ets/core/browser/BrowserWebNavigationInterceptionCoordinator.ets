@@ -9,6 +9,7 @@ import {
 import { TelegramWebCompatibilityService } from '../../services/web/TelegramWebCompatibilityService';
 import { BrowserWebLoadRuntimeCoordinator } from '../../services/web/BrowserWebLoadRuntimeCoordinator';
 import { BrowserTabScopedEventContextCoordinator } from './BrowserTabScopedEventContextCoordinator';
+import { BrowserUnifiedLinkNavigationCoordinator } from './BrowserUnifiedLinkNavigationCoordinator';
 import {
   sharedBrowserHttpsFirstNavigationService
 } from '../../services/web/BrowserHttpsFirstNavigationService';
@@ -26,6 +27,7 @@ import { documentViewerHtmlFileTransport } from '../../services/viewer/DocumentV
 const SAME_WEB_NAVIGATION_REWRITE_DEFERRAL_MS: number = 0;
 
 export interface BrowserWebNavigationInterceptionCoordinatorDependencies {
+  unifiedLinkNavigationCoordinator: BrowserUnifiedLinkNavigationCoordinator;
   adBlockCoordinator: BrowserAdBlockCoordinator;
   telegramWebCompatibilityService: TelegramWebCompatibilityService;
   webLoadRuntimeCoordinator: BrowserWebLoadRuntimeCoordinator;
@@ -47,6 +49,7 @@ export interface BrowserWebNavigationInterceptionHost {
 }
 
 export class BrowserWebNavigationInterceptionCoordinator {
+  private readonly unifiedLinkNavigationCoordinator: BrowserUnifiedLinkNavigationCoordinator;
   private readonly adBlockCoordinator: BrowserAdBlockCoordinator;
   private readonly telegramWebCompatibilityService: TelegramWebCompatibilityService;
   private readonly webLoadRuntimeCoordinator: BrowserWebLoadRuntimeCoordinator;
@@ -55,6 +58,7 @@ export class BrowserWebNavigationInterceptionCoordinator {
   private pendingRewriteTimerByTabId: Record<string, number | undefined> = {};
 
   constructor(dependencies: BrowserWebNavigationInterceptionCoordinatorDependencies) {
+    this.unifiedLinkNavigationCoordinator = dependencies.unifiedLinkNavigationCoordinator;
     this.adBlockCoordinator = dependencies.adBlockCoordinator;
     this.telegramWebCompatibilityService = dependencies.telegramWebCompatibilityService;
     this.webLoadRuntimeCoordinator = dependencies.webLoadRuntimeCoordinator;
@@ -83,7 +87,9 @@ export class BrowserWebNavigationInterceptionCoordinator {
         dataScope: context.dataScope
       }
     );
-    if (input.source === 'override_url_loading' && input.request !== undefined) {
+    const keepAppLinkInWeb = this.isPageHttpsGet(input) &&
+      this.unifiedLinkNavigationCoordinator.shouldKeepAppLinkInWeb(context, input.targetUrl);
+    if ((input.source === 'override_url_loading' || keepAppLinkInWeb) && input.request !== undefined) {
       const cleanedUrl = this.adBlockCoordinator.cleanNavigationUrl(this.buildAdBlockRequestContext(input, host));
       if (cleanedUrl.changed) {
         host.refreshSiteProtectionAfterNavigationClean();
@@ -129,11 +135,32 @@ export class BrowserWebNavigationInterceptionCoordinator {
         };
       }
     }
+    if (keepAppLinkInWeb) {
+      return {
+        action: 'rewrite_same_web_navigation',
+        targetUrl: input.targetUrl,
+        reason: 'external_app_link_blocked'
+      };
+    }
     return {
       action: 'allow_web',
       targetUrl: this.telegramWebCompatibilityService.resolveVisibleUrl(input.targetUrl),
       reason: 'allow_web'
     };
+  }
+
+  private isPageHttpsGet(input: BrowserWebNavigationMainFrameInput): boolean {
+    const request = input.request;
+    if (request === undefined || !/^https:\/\//i.test(input.targetUrl)) {
+      return false;
+    }
+    try {
+      // A controller loadUrl triggers load_intercept without a gesture or redirect. Let it complete.
+      return request.getRequestMethod().toUpperCase() === 'GET' &&
+        (input.source === 'override_url_loading' || request.isRequestGesture() || request.isRedirect());
+    } catch (_error) {
+      return false;
+    }
   }
 
   /**

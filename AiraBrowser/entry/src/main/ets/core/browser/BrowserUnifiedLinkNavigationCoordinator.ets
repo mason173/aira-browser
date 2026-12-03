@@ -8,7 +8,10 @@ import { ExternalNavigationPolicyService } from '../../services/web/ExternalNavi
 import { BrowserRecentActionManager } from '../web/BrowserRecentActionManager';
 import { WebRuntimeBridge } from '../web/WebRuntimeBridge';
 import { BrowserExternalNavigationRuntimeStateCoordinator } from './BrowserExternalNavigationRuntimeStateCoordinator';
-import { BrowserTabScopedEventContextCoordinator } from './BrowserTabScopedEventContextCoordinator';
+import {
+  BrowserTabScopedEventContext,
+  BrowserTabScopedEventContextCoordinator
+} from './BrowserTabScopedEventContextCoordinator';
 import { BrowserUnifiedLinkApplicationCoordinator } from './BrowserUnifiedLinkApplicationCoordinator';
 
 export interface BrowserUnifiedLinkNavigationRequest {
@@ -96,6 +99,24 @@ export class BrowserUnifiedLinkNavigationCoordinator {
       suppressionRecords: suppressionRecords,
       profileId: context.profileId
     });
+  }
+
+  shouldKeepAppLinkInWeb(context: BrowserTabScopedEventContext, targetUrl: string): boolean {
+    return this.externalNavigationPolicyService.shouldKeepAppLinkInWeb(
+      this.preferencesRepository.getPreferences().externalNavigation,
+      this.resolveInitiatingOrigin(context),
+      context.profileId,
+      targetUrl
+    );
+  }
+
+  private resolveInitiatingOrigin(context: BrowserTabScopedEventContext): string {
+    // A new child tab already displays its destination URL before its first document has loaded.
+    if (context.tab?.openedByNewWindow && context.tab.lastLoadedAt === 0 && context.openerTabId.length > 0) {
+      const opener = this.tabScopedEventContextCoordinator.resolveContext(context.openerTabId);
+      return opener.tab === undefined ? '' : opener.siteOrigin;
+    }
+    return context.siteOrigin;
   }
 
   handleManualLoad(

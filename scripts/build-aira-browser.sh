@@ -494,6 +494,8 @@ node "${SELECTION_SEARCH_GUARD_SCRIPT}" || \
   fail "Web selection search guard failed: ${SELECTION_SEARCH_GUARD_SCRIPT}"
 node "${INTERNATIONAL_DOMAIN_NAVIGATION_GUARD_SCRIPT}" || \
   fail "International domain navigation guard failed: ${INTERNATIONAL_DOMAIN_NAVIGATION_GUARD_SCRIPT}"
+node --test "${REPO_ROOT}/scripts/check-aira-web-app-link-block.cjs" || \
+  fail "Blocked web app link regression failed"
 node "${WEB_CONTEXT_MENU_GUARD_SCRIPT}" || \
   fail "Web context menu guard failed: ${WEB_CONTEXT_MENU_GUARD_SCRIPT}"
 
