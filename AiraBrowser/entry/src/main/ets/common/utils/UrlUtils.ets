@@ -52,8 +52,18 @@ function resolveUrlCandidate(input: string): AddressInputResolution {
     !(DOMAIN_HOST_RE.test(asciiInput) && (isIpv4UrlHost(hostname) || hasNavigableDomainSuffix(hostname)))) {
     return buildAddressInputResolution(trimmed);
   }
-  const scheme = localHost ? 'http://' : 'https://';
-  return buildAddressInputResolution(trimmed, `${scheme}${asciiInput}`, localHost ? '' : `http://${asciiInput}`);
+  const httpUrl = `http://${asciiInput}`;
+  return localHost ? buildAddressInputResolution(trimmed, httpUrl) :
+    buildAddressInputResolution(trimmed, upgradeHttpUrlToHttps(httpUrl), httpUrl);
+}
+
+// Upgrade the authority only. Keep custom ports and the original path, query and fragment verbatim.
+export function upgradeHttpUrlToHttps(httpUrl: string): string {
+  const remainder = httpUrl.substring('http://'.length);
+  const suffixStart = remainder.search(/[/?#]/);
+  const authority = suffixStart < 0 ? remainder : remainder.substring(0, suffixStart);
+  const suffix = suffixStart < 0 ? '' : remainder.substring(suffixStart);
+  return `https://${authority.replace(/:0*80$/, '')}${suffix}`;
 }
 
 function buildAddressInputResolution(
@@ -91,6 +101,11 @@ function resolveFirstUrlFromText(input: string): AddressInputResolution | undefi
   const trimmed = input.trim();
   if (trimmed.length === 0) return undefined;
   const unwrapped = trimPastedUrlCandidate(trimmed);
+  // The prose extractor treats square brackets as punctuation. Keep the full local IPv6 authority.
+  if (/^(?:https?:\/\/)?\[[0-9a-f:.]+\](?::\d+)?(?:[/?#]\S*)?$/i.test(unwrapped) &&
+    isLocalIpv6Host(readHostnameFromUserInput(unwrapped))) {
+    return resolveUrlCandidate(unwrapped);
+  }
   const explicitPrefix = /[a-z][a-z0-9+.-]*:\/\//i.exec(unwrapped);
   const firstBoundary = findFirstUrlBoundary(unwrapped);
   // Preserve complete international hosts before the prose extractor sees CJK
@@ -170,7 +185,7 @@ export function isLikelyLocalUrlHost(hostname: string): boolean {
   if (normalized.length === 0) {
     return false;
   }
-  if (normalized === 'localhost' || normalized.endsWith('.local')) {
+  if (normalized === 'localhost' || normalized.endsWith('.localhost') || normalized.endsWith('.local')) {
     return true;
   }
   if (isPrivateIpv4Host(normalized)) {
@@ -235,7 +250,8 @@ function isLocalIpv6Host(hostname: string): boolean {
   if (normalized === '::1') {
     return true;
   }
-  return normalized.startsWith('fe80:') || normalized.startsWith('fc') || normalized.startsWith('fd');
+  // Unique-local fc00::/7 and link-local fe80::/10 have a four-digit first hextet.
+  return /^(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(normalized);
 }
 
 function extractExplicitPastedUrlCandidate(value: string): AddressInputResolution | undefined {

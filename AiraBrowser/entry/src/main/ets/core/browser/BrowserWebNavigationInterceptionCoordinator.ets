@@ -10,7 +10,9 @@ import { TelegramWebCompatibilityService } from '../../services/web/TelegramWebC
 import { BrowserWebLoadRuntimeCoordinator } from '../../services/web/BrowserWebLoadRuntimeCoordinator';
 import { BrowserTabScopedEventContextCoordinator } from './BrowserTabScopedEventContextCoordinator';
 import { BrowserUnifiedLinkNavigationCoordinator } from './BrowserUnifiedLinkNavigationCoordinator';
+import { BrowserDataBoundaryInput } from '../../common/models/BrowserModels';
 import {
+  BrowserHttpsFirstFailureDecision,
   sharedBrowserHttpsFirstNavigationService
 } from '../../services/web/BrowserHttpsFirstNavigationService';
 import { documentViewerHtmlFileTransport } from '../../services/viewer/DocumentViewerHtmlFileTransport';
@@ -46,6 +48,7 @@ export interface BrowserWebNavigationInterceptionHost {
   isControllerAttached: () => boolean;
   shouldStrengthenAdBlockingForSmoothScroll: () => boolean;
   refreshSiteProtectionAfterNavigationClean: () => void;
+  presentHttpsFallbackWarning: (tabId: string, decision: BrowserHttpsFirstFailureDecision) => void;
 }
 
 export class BrowserWebNavigationInterceptionCoordinator {
@@ -78,14 +81,13 @@ export class BrowserWebNavigationInterceptionCoordinator {
       };
     }
     const context = this.tabScopedEventContextCoordinator.resolveContext(input.tabId);
+    const boundary: BrowserDataBoundaryInput = {
+      profileId: context.profileId,
+      privacyMode: context.privacyMode,
+      dataScope: context.dataScope
+    };
     const isHttpFallbackBypass = sharedBrowserHttpsFirstNavigationService.beginMainFrameNavigation(
-      input.tabId,
-      input.targetUrl,
-      {
-        profileId: context.profileId,
-        privacyMode: context.privacyMode,
-        dataScope: context.dataScope
-      }
+      input.tabId, input.targetUrl, boundary
     );
     const keepAppLinkInWeb = this.isPageHttpsGet(input) &&
       this.unifiedLinkNavigationCoordinator.shouldKeepAppLinkInWeb(context, input.targetUrl);
@@ -116,16 +118,26 @@ export class BrowserWebNavigationInterceptionCoordinator {
         reason: 'telegram_main_frame_rewrite'
       };
     }
+    if (!isHttpFallbackBypass && /^http:\/\//i.test(input.targetUrl) && input.request?.isRedirect() &&
+      input.request.getRequestMethod().toUpperCase() === 'GET') {
+      const redirect = sharedBrowserHttpsFirstNavigationService.resolveServerRedirect(input.tabId, input.targetUrl,
+        boundary);
+      if (redirect?.action === 'require_http_confirmation') {
+        if (redirect.delivery === 'apply') {
+          host.presentHttpsFallbackWarning(input.tabId, redirect);
+        }
+        return { action: 'deny', targetUrl: input.targetUrl, reason: 'https_first_http_confirmation' };
+      }
+      if (redirect?.action === 'automatic_http_fallback') {
+        return { action: 'allow_web', targetUrl: input.targetUrl, reason: 'https_first_server_redirect' };
+      }
+    }
     if (!isHttpFallbackBypass && input.source === 'load_intercept') {
       const httpsFirstDecision = sharedBrowserHttpsFirstNavigationService.resolveNavigationDecision(
         input.tabId,
         input.targetUrl,
         input.request,
-        {
-          profileId: context.profileId,
-          privacyMode: context.privacyMode,
-          dataScope: context.dataScope
-        }
+        boundary
       );
       if (httpsFirstDecision !== undefined) {
         return {

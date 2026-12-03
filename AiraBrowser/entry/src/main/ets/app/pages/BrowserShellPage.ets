@@ -762,6 +762,7 @@ import {
   BrowserUnifiedLinkNavigationFacts,
   BrowserUnifiedLinkNavigationHost
 } from '../../core/browser/BrowserUnifiedLinkNavigationCoordinator';
+import { BrowserHttpsFirstFailureDecision } from '../../services/web/BrowserHttpsFirstNavigationService';
 import {
   BrowserWebNavigationInterceptionCoordinator,
   BrowserWebNavigationInterceptionHost
@@ -4100,6 +4101,8 @@ struct BrowserShellPage {
       tabScopedEventContextCoordinator: this.tabScopedEventContextCoordinator
     });
   private browserWebNavigationInterceptionHost: BrowserWebNavigationInterceptionHost = {
+    presentHttpsFallbackWarning: (tabId: string, decision: BrowserHttpsFirstFailureDecision): void =>
+      this.browserWebCapabilityPromptApplicationCoordinator.handleHttpsFirstFallbackDecision(tabId, decision),
     isAdBlockCapabilitySupported: (): boolean =>
       this.browserSiteControlsRuntimeCoordinator.isAdBlockCapabilitySupported(),
     isControllerAttached: (): boolean => this.controllerAttached,

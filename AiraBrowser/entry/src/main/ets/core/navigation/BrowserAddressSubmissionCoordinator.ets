@@ -236,7 +236,8 @@ export class BrowserAddressSubmissionCoordinator {
       errorMessage: '',
       toastMessage: submission.fallbackApplied ? submission.fallbackMessage : ''
     });
-    this.openResolvedUrl(submission.resolvedUrl, helperMessage, input.boundary, submission.httpFallbackUrl);
+    this.openResolvedUrl(submission.resolvedUrl, helperMessage, input.boundary, submission.httpFallbackUrl,
+      submission.intent === 'navigate' && /^http:\/\//i.test(submission.submittedText));
     hilog.info(
       0x0000,
       'HomeSearchDiag',
@@ -586,7 +587,8 @@ export class BrowserAddressSubmissionCoordinator {
     resolvedUrl: string,
     helperMessage: string,
     boundary: BrowserCreateTabOptions,
-    httpFallbackUrl: string = ''
+    httpFallbackUrl: string = '',
+    explicitlyTypedHttp: boolean = false
   ): void {
     if (this.appUrlOpenCoordinator === undefined) {
       return;
@@ -596,7 +598,8 @@ export class BrowserAddressSubmissionCoordinator {
       helperMessage,
       boundary,
       resolvedUrl,
-      httpFallbackUrl
+      httpFallbackUrl,
+      explicitlyTypedHttp
     );
   }
 

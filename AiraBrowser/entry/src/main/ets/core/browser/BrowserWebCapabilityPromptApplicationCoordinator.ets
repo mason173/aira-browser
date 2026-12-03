@@ -515,27 +515,10 @@ export class BrowserWebCapabilityPromptApplicationCoordinator {
       event.handler.handleCancel(true);
       return;
     }
-    const httpsFirstDecision = sharedBrowserHttpsFirstNavigationService.resolveSslFailureDecision(tabId, {
-      requestUrl: event.url,
-      isMainFrame: event.isMainFrame,
-      isFatalError: event.isFatalError,
-      navigationId: navigationDecision?.navigationId ?? 0
-    });
-    if (httpsFirstDecision.action !== 'normal_failure') {
-      event.handler.handleCancel(true);
-      if (httpsFirstDecision.delivery === 'suppress_duplicate') {
-        return;
-      }
-      if (httpsFirstDecision.action === 'automatic_http_fallback') {
-        const preparedFallback = sharedBrowserHttpsFirstNavigationService.prepareFallback(
-          tabId,
-          httpsFirstDecision.attemptId
-        );
-        this.scheduleHttpFallback(preparedFallback);
-        return;
-      }
-      this.handleHttpsFirstFallbackDecision(tabId, httpsFirstDecision);
-      return;
+    if (navigationDecision !== undefined && sharedBrowserHttpsFirstNavigationService.cancelUpgradeForCertificateError(
+      tabId, event.url, navigationDecision.navigationId
+    )) {
+      this.clearPendingHttpsFirstFallback(tabId);
     }
     const decision = this.sslErrorPolicyService.decide({
       tabId: tabId,
@@ -620,7 +603,7 @@ export class BrowserWebCapabilityPromptApplicationCoordinator {
     this.presentPendingHttpsFirstFallback(tabId);
   }
 
-  handleNavigationStarted(tabId: string): void {
+  clearStaleHttpsFallbackWarning(tabId: string): void {
     const pending = this.pendingHttpsFirstFallbackByTabId[tabId];
     if (pending !== undefined &&
       !sharedBrowserHttpsFirstNavigationService.isAttemptCurrent(tabId, pending.decision.attemptId)) {

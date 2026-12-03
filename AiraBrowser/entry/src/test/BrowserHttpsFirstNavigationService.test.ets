@@ -1,6 +1,10 @@
 import { describe, expect, it } from '@ohos/hypium';
 import { BrowserDataBoundaryInput, BrowserProfileId } from '../main/ets/common/models/BrowserModels';
-import { BrowserWebSecuritySettings } from '../main/ets/common/models/BrowserWebSecurityModels';
+import {
+  BrowserWebSecuritySettings,
+  normalizeBrowserWebSecuritySettings
+} from '../main/ets/common/models/BrowserWebSecurityModels';
+import { resolveAddressInput } from '../main/ets/common/utils/UrlUtils';
 import {
   BrowserHttpsFirstHttpSessionGrantCodec,
   BrowserWebSecuritySettingsRepository
@@ -202,8 +206,184 @@ class InMemorySslDecisionCacheController implements BrowserSslDecisionCacheContr
   }
 }
 
+class HttpsFirstGetRequest {
+  getRequestMethod(): string {
+    return 'GET';
+  }
+}
+
 export default function browserHttpsFirstNavigationServiceTest(): void {
   describe('BrowserHttpsFirstNavigationService', () => {
+    it('keeps a LAN router reachable over HTTP with HTTPS-First enabled or disabled', 0, () => {
+      const settings = new InMemoryBrowserWebSecuritySettingsRepository(false);
+      const service = new BrowserHttpsFirstNavigationService(settings);
+      const request = new HttpsFirstGetRequest() as ESObject as WebResourceRequest;
+      const boundary: BrowserDataBoundaryInput = { profileId: 'profile-main' };
+      for (const enabled of [true, false]) {
+        settings.setHttpsFirstEnabled(enabled);
+        for (const input of ['192.168.1.1', '10.0.0.1:8080/admin?view=status#network', '172.31.255.254',
+          '169.254.1.1', '[fd00::1]:8080/admin', '[fe80::1]', '[febf::1]', 'router.local', 'router.localhost']) {
+          const address = resolveAddressInput(input);
+          const httpUrl = 'http://' + input;
+          expect(address.navigationUrl).assertEqual(httpUrl);
+          expect(address.httpFallbackUrl).assertEqual('');
+          const rewrite = service.resolveNavigationDecision('tab-router', address.navigationUrl, request, boundary);
+          expect(rewrite?.targetUrl ?? address.navigationUrl).assertEqual(httpUrl);
+        }
+      }
+    });
+
+    it('preserves explicit HTTPS on LAN and upgrades HTTP on public hosts', 0, () => {
+      const service = new BrowserHttpsFirstNavigationService(new InMemoryBrowserWebSecuritySettingsRepository(true));
+      const request = new HttpsFirstGetRequest() as ESObject as WebResourceRequest;
+      const boundary: BrowserDataBoundaryInput = { profileId: 'profile-main' };
+      const secureRouter = resolveAddressInput('https://192.168.1.1:8443/admin');
+      expect(secureRouter.navigationUrl).assertEqual('https://192.168.1.1:8443/admin');
+      expect(secureRouter.httpFallbackUrl).assertEqual('');
+      expect(service.resolveNavigationDecision('tab-router', secureRouter.navigationUrl, request, boundary))
+        .assertEqual(undefined);
+      for (const host of ['172.15.0.1', '172.32.0.1', '192.169.1.1', '[fc::1]', '[2001:db8::1]',
+        'example.com', '192.168.1.1.example.com']) {
+        const rewrite = service.resolveNavigationDecision('tab-public', 'http://' + host + '/admin', request, boundary);
+        expect(rewrite?.targetUrl).assertEqual('https://' + host + '/admin');
+      }
+    });
+
+    it('starts in ordinary mode and preserves both saved choices', 0, () => {
+      expect(normalizeBrowserWebSecuritySettings(undefined).httpsFirstEnabled).assertFalse();
+      for (const strict of [true, false]) {
+        const saved = new InMemoryBrowserWebSecuritySettingsRepository(strict).getSettings();
+        expect(normalizeBrowserWebSecuritySettings(saved).httpsFirstEnabled).assertEqual(strict);
+      }
+    });
+
+    it('uses the same HTTPS port for typed addresses and page links and retains the original fallback', 0, () => {
+      const request = new HttpsFirstGetRequest() as ESObject as WebResourceRequest;
+      const boundary: BrowserDataBoundaryInput = { profileId: 'profile-main' };
+      const suffix = '/admin:80?q=port:80#status';
+      for (const strict of [false, true]) {
+        const service = new BrowserHttpsFirstNavigationService(new InMemoryBrowserWebSecuritySettingsRepository(strict));
+        for (const port of [':80', ':8080']) {
+          const input = 'legacy.example' + port + suffix;
+          const httpsUrl = 'https://legacy.example' + (port === ':80' ? '' : port) + suffix;
+          const address = resolveAddressInput(input);
+          expect(address.navigationUrl).assertEqual(httpsUrl);
+          expect(address.httpFallbackUrl).assertEqual('http://' + input);
+          for (const timeout of [-7, -118]) {
+            const tab = 'tab-port';
+            if (timeout === -7) {
+              expect(service.prepareProgrammaticNavigation(tab, address.navigationUrl, address.httpFallbackUrl,
+                boundary, () => true)).assertTrue();
+            } else {
+              expect(service.resolveNavigationDecision(tab, address.httpFallbackUrl, request, boundary)?.targetUrl)
+                .assertEqual(httpsUrl);
+              service.attachFallbackExecutor(tab, () => true);
+            }
+            service.bindNavigationAttempt(tab, httpsUrl, 1);
+            const decision = service.resolveResourceFailureDecision(tab, {
+              requestUrl: httpsUrl, isMainFrame: true, navigationId: 1, errorCode: timeout
+            });
+            expect(decision.action).assertEqual(strict ? 'require_http_confirmation' : 'automatic_http_fallback');
+            expect(decision.fallbackUrl).assertEqual(address.httpFallbackUrl);
+          }
+        }
+      }
+      const explicit = resolveAddressInput('https://legacy.example:80' + suffix);
+      expect(explicit.navigationUrl).assertEqual('https://legacy.example:80' + suffix);
+      expect(explicit.httpFallbackUrl).assertEqual('');
+    });
+
+    it('honors explicitly typed HTTP for one ordinary navigation and upgrades page links', 0, () => {
+      const request = new HttpsFirstGetRequest() as ESObject as WebResourceRequest;
+      const boundary: BrowserDataBoundaryInput = { profileId: 'profile-main' };
+      const http = 'http://legacy.example/';
+      const https = 'https://legacy.example/';
+      for (const strict of [false, true]) {
+        const service = new BrowserHttpsFirstNavigationService(new InMemoryBrowserWebSecuritySettingsRepository(strict));
+        service.prepareProgrammaticNavigation('typed', http, '', boundary, () => true, true);
+        service.beginMainFrameNavigation('typed', http, boundary);
+        expect(service.resolveNavigationDecision('other', http, request, boundary)?.targetUrl).assertEqual(https);
+        const first = service.resolveNavigationDecision('typed', http, request, boundary);
+        expect(first?.targetUrl ?? http).assertEqual(strict ? https : http);
+        service.finishNavigation('typed', http);
+        expect(service.resolveNavigationDecision('typed', http, request, boundary)?.targetUrl).assertEqual(https);
+      }
+    });
+
+    it('cancels a queued fallback on certificate failure without remembering HTTP', 0, () => {
+      const boundary: BrowserDataBoundaryInput = { profileId: 'profile-main' };
+      const https = 'https://legacy.example/';
+      const http = 'http://legacy.example/';
+      for (const strict of [false, true]) {
+        const repository = new InMemoryBrowserWebSecuritySettingsRepository(strict);
+        const service = new BrowserHttpsFirstNavigationService(repository);
+        let loads = 0;
+        service.registerBrowserGeneratedUpgrade('cert', https, http, boundary, () => {
+          loads += 1;
+          return true;
+        });
+        service.bindNavigationAttempt('cert', https, 1);
+        expect(service.cancelUpgradeForCertificateError('cert', https, 2)).assertFalse();
+        expect(service.cancelUpgradeForCertificateError('cert', https + 'frame', 1)).assertFalse();
+        const decision = service.resolveResourceFailureDecision('cert', {
+          requestUrl: https, isMainFrame: true, navigationId: 1, errorCode: -107
+        });
+        const prepared = service.prepareFallback('cert', decision.attemptId, strict);
+        expect(prepared !== undefined).assertTrue();
+        expect(service.cancelUpgradeForCertificateError('cert', https, 1)).assertTrue();
+        if (prepared !== undefined) {
+          expect(service.executePreparedFallback(prepared)).assertFalse();
+        }
+        expect(loads).assertEqual(0);
+        expect(repository.rememberedSiteKey).assertEqual('');
+        expect(service.beginMainFrameNavigation('cert', http, boundary)).assertFalse();
+        service.registerBrowserGeneratedUpgrade('cert', https, http, boundary, () => true);
+        service.bindNavigationAttempt('cert', https, 2);
+        for (const code of [-202, -107]) {
+          const failure = service.resolveResourceFailureDecision('cert', {
+            requestUrl: https, isMainFrame: true, navigationId: 2, errorCode: code
+          });
+          expect(failure.action).assertEqual('normal_failure');
+        }
+      }
+    });
+
+    it('handles a redirect back to the original HTTP URL once and asks in strict mode', 0, () => {
+      const http = 'http://legacy.example/';
+      const https = 'https://legacy.example/';
+      const boundary: BrowserDataBoundaryInput = { profileId: 'profile-main' };
+      for (const strict of [false, true]) {
+        const service = new BrowserHttpsFirstNavigationService(new InMemoryBrowserWebSecuritySettingsRepository(strict));
+        service.registerBrowserGeneratedUpgrade('redirect', https, http, boundary, () => true);
+        expect(service.resolveServerRedirect('redirect', http, boundary)).assertEqual(undefined);
+        service.bindNavigationAttempt('redirect', https, 1);
+        expect(service.beginMainFrameNavigation('redirect', http, boundary)).assertFalse();
+        expect(service.resolveServerRedirect('redirect', http + 'other', boundary)).assertEqual(undefined);
+        const decision = service.resolveServerRedirect('redirect', http, boundary);
+        expect(decision?.action).assertEqual(strict ? 'require_http_confirmation' : 'automatic_http_fallback');
+        if (strict) {
+          expect(service.resolveServerRedirect('redirect', http, boundary)?.delivery).assertEqual('suppress_duplicate');
+          expect(service.declineFallback('redirect', decision?.attemptId ?? 0)).assertTrue();
+        }
+        expect(service.beginMainFrameNavigation('redirect', http, boundary)).assertEqual(!strict);
+      }
+    });
+
+    it('asks again in a tab when strict mode replaces an automatic HTTP fallback', 0, () => {
+      const repository = new InMemoryBrowserWebSecuritySettingsRepository(false);
+      const service = new BrowserHttpsFirstNavigationService(repository);
+      const boundary: BrowserDataBoundaryInput = { profileId: 'profile-main' };
+      const http = 'http://legacy.example/page';
+      const https = 'https://legacy.example/page';
+      service.registerBrowserGeneratedUpgrade('switch', https, http, boundary, () => true);
+      service.bindNavigationAttempt('switch', https, 1);
+      service.resolveServerRedirect('switch', http, boundary);
+      expect(service.beginMainFrameNavigation('switch', http, boundary)).assertTrue();
+      repository.setHttpsFirstEnabled(true);
+      expect(service.beginMainFrameNavigation('switch', http, boundary)).assertFalse();
+      expect(repository.rememberedSiteKey).assertEqual('');
+    });
+
     it('normalizes expired persisted HTTP grants into a rewriteable storage payload', 0, () => {
       const codec = new BrowserHttpsFirstHttpSessionGrantCodec();
       const now = 1000;
@@ -239,7 +419,7 @@ export default function browserHttpsFirstNavigationServiceTest(): void {
       expect(malformedStorage.records.length).assertEqual(0);
     });
 
-    it('requires one HTTP confirmation for a strict protocol failure across both ArkWeb callbacks', 0, () => {
+    it('requires one HTTP confirmation for a strict protocol failure across repeated transport errors', 0, () => {
       const service = new BrowserHttpsFirstNavigationService(
         new InMemoryBrowserWebSecuritySettingsRepository(true)
       );
@@ -262,10 +442,10 @@ export default function browserHttpsFirstNavigationServiceTest(): void {
         errorCode: -107,
         navigationId: 101
       });
-      const duplicateSslDecision = service.resolveSslFailureDecision('tab-1', {
+      const duplicateDecision = service.resolveResourceFailureDecision('tab-1', {
         requestUrl: 'https://121.43.251.222:5244',
         isMainFrame: true,
-        isFatalError: true,
+        errorCode: -107,
         navigationId: 101
       });
 
@@ -273,9 +453,9 @@ export default function browserHttpsFirstNavigationServiceTest(): void {
       expect(resourceDecision.action).assertEqual('require_http_confirmation');
       expect(resourceDecision.delivery).assertEqual('apply');
       expect(resourceDecision.fallbackUrl).assertEqual('http://121.43.251.222:5244');
-      expect(duplicateSslDecision.action).assertEqual('require_http_confirmation');
-      expect(duplicateSslDecision.delivery).assertEqual('suppress_duplicate');
-      expect(duplicateSslDecision.attemptId).assertEqual(resourceDecision.attemptId);
+      expect(duplicateDecision.action).assertEqual('require_http_confirmation');
+      expect(duplicateDecision.delivery).assertEqual('suppress_duplicate');
+      expect(duplicateDecision.attemptId).assertEqual(resourceDecision.attemptId);
       service.finishNavigation('tab-1', 'https://121.43.251.222:5244/');
       const prepared = service.prepareFallback('tab-1', resourceDecision.attemptId);
       expect(prepared !== undefined).assertTrue();
@@ -285,7 +465,7 @@ export default function browserHttpsFirstNavigationServiceTest(): void {
       expect(executedFallbackUrl).assertEqual('http://121.43.251.222:5244');
     });
 
-    it('automatically falls back for a compatibility upgrade when HTTPS-First is disabled', 0, () => {
+    it('automatically falls back on a transport failure in ordinary mode', 0, () => {
       const service = new BrowserHttpsFirstNavigationService(
         new InMemoryBrowserWebSecuritySettingsRepository(false)
       );
@@ -354,38 +534,6 @@ export default function browserHttpsFirstNavigationServiceTest(): void {
 
       expect(service.declineFallback('tab-3', firstDecision.attemptId)).assertFalse();
       expect(service.prepareFallback('tab-3', firstDecision.attemptId) === undefined).assertTrue();
-    });
-
-    it('keeps an attempt available when a non-fallback resource error precedes the SSL callback', 0, () => {
-      const service = new BrowserHttpsFirstNavigationService(
-        new InMemoryBrowserWebSecuritySettingsRepository(true)
-      );
-      service.registerBrowserGeneratedUpgrade(
-        'tab-4',
-        'https://ordered.example',
-        'http://ordered.example',
-        { profileId: 'profile-main', privacyMode: 'regular', dataScope: 'profile_persistent' },
-        (_tabId: string, _fallbackUrl: string): boolean => true
-      );
-      service.bindNavigationAttempt('tab-4', 'https://ordered.example/', 401);
-
-      const resourceDecision = service.resolveResourceFailureDecision('tab-4', {
-        requestUrl: 'https://ordered.example/',
-        isMainFrame: true,
-        errorCode: -1,
-        navigationId: 401
-      });
-      service.finishNavigation('tab-4', 'https://ordered.example/');
-      const sslDecision = service.resolveSslFailureDecision('tab-4', {
-        requestUrl: 'https://ordered.example/',
-        isMainFrame: true,
-        isFatalError: false,
-        navigationId: 401
-      });
-
-      expect(resourceDecision.action).assertEqual('normal_failure');
-      expect(sslDecision.action).assertEqual('require_http_confirmation');
-      expect(sslDecision.delivery).assertEqual('apply');
     });
 
     it('rejects a failure carrying an explicitly stale navigation id', 0, () => {
@@ -540,10 +688,10 @@ export default function browserHttpsFirstNavigationServiceTest(): void {
         (_tabId: string, _fallbackUrl: string): boolean => true
       );
       service.bindNavigationAttempt('tab-http-family', 'https://shengxuxu.info/', 671);
-      const decision = service.resolveSslFailureDecision('tab-http-family', {
+      const decision = service.resolveResourceFailureDecision('tab-http-family', {
         requestUrl: 'https://shengxuxu.info/',
         isMainFrame: true,
-        isFatalError: false,
+        errorCode: -107,
         navigationId: 671
       });
       const prepared = service.prepareFallback('tab-http-family', decision.attemptId, true);
@@ -580,10 +728,10 @@ export default function browserHttpsFirstNavigationServiceTest(): void {
         (_tabId: string, _fallbackUrl: string): boolean => true
       );
       service.bindNavigationAttempt('tab-http-family-port', 'https://shengxuxu.info/', 672);
-      const portDecision = service.resolveSslFailureDecision('tab-http-family-port', {
+      const portDecision = service.resolveResourceFailureDecision('tab-http-family-port', {
         requestUrl: 'https://shengxuxu.info/',
         isMainFrame: true,
-        isFatalError: false,
+        errorCode: -107,
         navigationId: 672
       });
       const portPrepared = service.prepareFallback('tab-http-family-port', portDecision.attemptId, true);
@@ -644,10 +792,10 @@ export default function browserHttpsFirstNavigationServiceTest(): void {
         (_tabId: string, _fallbackUrl: string): boolean => true
       );
       firstService.bindNavigationAttempt('tab-http-family-restart', 'https://shengxuxu.info/', 675);
-      const decision = firstService.resolveSslFailureDecision('tab-http-family-restart', {
+      const decision = firstService.resolveResourceFailureDecision('tab-http-family-restart', {
         requestUrl: 'https://shengxuxu.info/',
         isMainFrame: true,
-        isFatalError: false,
+        errorCode: -107,
         navigationId: 675
       });
       const prepared = firstService.prepareFallback('tab-http-family-restart', decision.attemptId, true);
@@ -877,10 +1025,10 @@ export default function browserHttpsFirstNavigationServiceTest(): void {
         (_tabId: string, _fallbackUrl: string): boolean => true
       );
       firstService.bindNavigationAttempt('tab-private-http-restart', 'https://private-restart.example/', 677);
-      const decision = firstService.resolveSslFailureDecision('tab-private-http-restart', {
+      const decision = firstService.resolveResourceFailureDecision('tab-private-http-restart', {
         requestUrl: 'https://private-restart.example/',
         isMainFrame: true,
-        isFatalError: false,
+        errorCode: -107,
         navigationId: 677
       });
       const prepared = firstService.prepareFallback('tab-private-http-restart', decision.attemptId, true);
@@ -930,10 +1078,10 @@ export default function browserHttpsFirstNavigationServiceTest(): void {
         (_tabId: string, _fallbackUrl: string): boolean => true
       );
       service.bindNavigationAttempt('tab-clear-http', 'https://clear-http.example/', 676);
-      const decision = service.resolveSslFailureDecision('tab-clear-http', {
+      const decision = service.resolveResourceFailureDecision('tab-clear-http', {
         requestUrl: 'https://clear-http.example/',
         isMainFrame: true,
-        isFatalError: false,
+        errorCode: -107,
         navigationId: 676
       });
       const prepared = service.prepareFallback('tab-clear-http', decision.attemptId, true);

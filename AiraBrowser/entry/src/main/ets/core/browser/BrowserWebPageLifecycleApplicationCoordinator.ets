@@ -742,7 +742,7 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
       tabId,
       this.dependencies.host
     );
-    this.dependencies.httpsFirstPromptCoordinator.handleNavigationStarted(tabId);
+    this.dependencies.httpsFirstPromptCoordinator.clearStaleHttpsFallbackWarning(tabId);
     this.dependencies.quickSearchSwitchingCoordinator.handlePageBegin(
       tabId,
       visibleEventUrl,
@@ -1070,54 +1070,59 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
   }
 
   handleErrorReceive(tabId: string, event: OnErrorReceiveEvent): void {
-    if (event.request.isMainFrame()) {
-      const speculativePurpose = this.resolveSpeculativeRequestPurpose(event.request);
-      if (speculativePurpose.length > 0) {
-        return;
+    if (!event.request.isMainFrame()) {
+      this.handlePullRefreshPageFailed(tabId);
+      return;
+    }
+    const speculativePurpose = this.resolveSpeculativeRequestPurpose(event.request);
+    if (speculativePurpose.length > 0) {
+      return;
+    }
+    const requestUrl = event.request.getRequestUrl();
+    const failedUrl = this.dependencies.visibleUrlService.resolveVisibleUrl(requestUrl);
+    const navigationDecision = this.dependencies.webEventRouter.resolveMainFrameEventDecision(
+      tabId,
+      failedUrl,
+      'error_receive',
+      {
+        activeSurfaceVisible: this.shouldHandleActiveWebTab(tabId),
+        foregroundUrlCandidates: [failedUrl]
       }
-      const failedUrl = this.dependencies.visibleUrlService.resolveVisibleUrl(event.request.getRequestUrl());
-      const navigationDecision = this.dependencies.webEventRouter.resolveMainFrameEventDecision(
-        tabId,
-        failedUrl,
-        'error_receive',
-        {
-          activeSurfaceVisible: this.shouldHandleActiveWebTab(tabId),
-          foregroundUrlCandidates: [failedUrl]
-        }
-      );
+    );
+    try {
       if (!navigationDecision.accepted) {
-        this.handlePullRefreshPageFailed(tabId);
         return;
       }
-      const httpsFirstDecision = sharedBrowserHttpsFirstNavigationService.resolveResourceFailureDecision(tabId, {
-        requestUrl: event.request.getRequestUrl(),
+      const decision = sharedBrowserHttpsFirstNavigationService.resolveResourceFailureDecision(tabId, {
+        requestUrl: requestUrl,
         isMainFrame: true,
         errorCode: this.safeReadWebResourceErrorCode(event.error),
         navigationId: navigationDecision.navigationId
       });
-      if (httpsFirstDecision.action === 'require_http_confirmation') {
-        if (httpsFirstDecision.delivery === 'apply') {
-          this.dependencies.httpsFirstPromptCoordinator.handleHttpsFirstFallbackDecision(tabId, httpsFirstDecision);
+      const errorMessage = `加载失败：${event.error.getErrorInfo()}`;
+      if (decision.action === 'normal_failure') {
+        this.dependencies.httpsFirstPromptCoordinator.clearStaleHttpsFallbackWarning(tabId);
+      } else if (decision.action === 'require_http_confirmation') {
+        if (decision.delivery === 'apply') {
+          this.dependencies.httpsFirstPromptCoordinator.handleHttpsFirstFallbackDecision(tabId, decision);
         }
-      }
-      if (httpsFirstDecision.action === 'automatic_http_fallback') {
-        if (httpsFirstDecision.delivery === 'suppress_duplicate') {
-          this.handlePullRefreshPageFailed(tabId);
+      } else {
+        if (decision.delivery === 'suppress_duplicate') {
           return;
         }
-        const preparedFallback = sharedBrowserHttpsFirstNavigationService.prepareFallback(
-          tabId,
-          httpsFirstDecision.attemptId
-        );
-        if (preparedFallback !== undefined &&
-          sharedBrowserHttpsFirstNavigationService.executePreparedFallback(preparedFallback)) {
-          this.handlePullRefreshPageFailed(tabId);
+        const prepared = sharedBrowserHttpsFirstNavigationService.prepareFallback(tabId, decision.attemptId);
+        if (prepared !== undefined) {
+          // Finish the ArkWeb callback before issuing HTTP. A certificate event or a new navigation can cancel it.
+          setTimeout((): void => {
+            if (sharedBrowserHttpsFirstNavigationService.isAttemptCurrent(tabId, prepared.attemptId) &&
+              !sharedBrowserHttpsFirstNavigationService.executePreparedFallback(prepared)) {
+              this.handleMainFrameLoadError(tabId, failedUrl, errorMessage);
+            }
+          }, 0);
           return;
         }
       }
-    }
-    try {
-      this.handleErrorReceiveTransaction(tabId, event);
+      this.handleMainFrameLoadError(tabId, failedUrl, errorMessage);
     } finally {
       this.handlePullRefreshPageFailed(tabId);
     }
@@ -1131,15 +1136,10 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
     }
   }
 
-  private handleErrorReceiveTransaction(tabId: string, event: OnErrorReceiveEvent): void {
-    if (!event.request.isMainFrame()) {
-      return;
-    }
-    const failedUrl = this.dependencies.visibleUrlService.resolveVisibleUrl(event.request.getRequestUrl());
+  private handleMainFrameLoadError(tabId: string, failedUrl: string, errorMessage: string): void {
     this.dependencies.webLoadRuntimeCoordinator.cancelUserAgentNavigation(tabId);
     this.dependencies.quickSearchSwitchingCoordinator.handleMainFrameFailure(tabId, failedUrl);
     const shouldHandleActiveWebTab = this.shouldHandleActiveWebTab(tabId);
-    const errorMessage = `加载失败：${event.error.getErrorInfo()}`;
     const failureTargetUrl = this.errorDocumentLoadCoordinator.resolveLoadFailureTargetUrl(tabId);
     this.dependencies.backgroundOpenPromptCoordinator.updateTab(tabId, {
       progress: 100,

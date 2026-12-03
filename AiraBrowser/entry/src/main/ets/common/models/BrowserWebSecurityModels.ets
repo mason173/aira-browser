@@ -1,4 +1,5 @@
 export interface BrowserWebSecuritySettings {
+  // Persisted preference for strict HTTP fallback confirmation. Both modes try HTTPS.
   httpsFirstEnabled: boolean;
   safeBrowsingEnabled: boolean;
   javaScriptEnabled: boolean;
@@ -9,7 +10,7 @@ export interface BrowserWebRuntimeSecurityPolicy extends BrowserWebSecuritySetti
 }
 
 export const DEFAULT_BROWSER_WEB_SECURITY_SETTINGS: BrowserWebSecuritySettings = {
-  httpsFirstEnabled: true,
+  httpsFirstEnabled: false,
   safeBrowsingEnabled: false,
   javaScriptEnabled: true
 };

@@ -14838,11 +14838,11 @@
     },
     {
       "name": "settings_privacy_protection_https_first",
-      "value": "始终优先使用 HTTPS"
+      "value": "严格 HTTPS 模式"
     },
     {
       "name": "settings_privacy_protection_https_first_footer",
-      "value": "优先使用安全连接；网站不支持时再使用 HTTP。"
+      "value": "公网网站默认优先使用 HTTPS。开启后，首次回退到 HTTP 前会询问。局域网地址按原协议打开。"
     },
     {
       "name": "settings_privacy_protection_safe_browsing",

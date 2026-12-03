@@ -14838,11 +14838,11 @@
     },
     {
       "name": "settings_privacy_protection_https_first",
-      "value": "Always prefer HTTPS"
+      "value": "Strict HTTPS mode"
     },
     {
       "name": "settings_privacy_protection_https_first_footer",
-      "value": "Prefer secure connections and fall back to HTTP when a site doesn't support them."
+      "value": "Public sites use HTTPS first. Turn this on to ask before falling back to HTTP for a site. Local network addresses keep their original protocol."
     },
     {
       "name": "settings_privacy_protection_safe_browsing",

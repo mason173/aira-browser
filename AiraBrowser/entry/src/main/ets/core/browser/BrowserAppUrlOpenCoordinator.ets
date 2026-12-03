@@ -84,6 +84,7 @@ export interface BrowserAppUrlOpenRequest {
   openerTabId?: string;
   requestId?: string;
   browserGeneratedHttpFallbackUrl?: string;
+  explicitlyTypedHttp?: boolean;
   redactDiagnostics?: boolean;
   prepareCreatedTab?: (tabId: string) => void;
 }
@@ -109,6 +110,7 @@ interface BrowserAppUrlOpenPlan {
   requestId: string;
   message: string;
   browserGeneratedHttpFallbackUrl: string;
+  explicitlyTypedHttp?: boolean;
   prepareCreatedTab?: (tabId: string) => void;
 }
 
@@ -206,7 +208,8 @@ export class BrowserAppUrlOpenCoordinator {
     helperMessage: string,
     createOptions: BrowserCreateTabOptions,
     title: string = resolveBrowserNewWindowTestTitle(url, url),
-    browserGeneratedHttpFallbackUrl: string = ''
+    browserGeneratedHttpFallbackUrl: string = '',
+    explicitlyTypedHttp: boolean = false
   ): void {
     this.open({
       url: url,
@@ -219,7 +222,8 @@ export class BrowserAppUrlOpenCoordinator {
       dataScope: createOptions.dataScope,
       createOptions: createOptions,
       openerTabId: createOptions.openerTabId,
-      browserGeneratedHttpFallbackUrl: browserGeneratedHttpFallbackUrl
+      browserGeneratedHttpFallbackUrl: browserGeneratedHttpFallbackUrl,
+      explicitlyTypedHttp: explicitlyTypedHttp
     });
   }
 
@@ -294,7 +298,7 @@ export class BrowserAppUrlOpenCoordinator {
       this.dependencies.addressDisplayCoordinator.resolveCommittedDisplay(state.activeTabId, plan.url)
     );
     this.dependencies.recentActionManager.recordOperate(Date.now());
-    this.registerBrowserGeneratedHttpsAttempt(state.activeTabId, plan);
+    this.prepareHttpsNavigation(state.activeTabId, plan);
     if (this.dependencies.offlineFastFailureCoordinator.applyIfNeeded(state.activeTabId, plan.url)) {
       this.host.applyMessage('error', this.host.getOpenErrorMessage());
       return;
@@ -337,11 +341,13 @@ export class BrowserAppUrlOpenCoordinator {
       initialTitle: resolvedTitle,
       options: options,
       runtimeOptions: this.buildForegroundRuntimeOptions(),
-      prepareCreatedTab: plan.prepareCreatedTab
+      prepareCreatedTab: (tabId: string): void => {
+        this.prepareHttpsNavigation(tabId, plan);
+        plan.prepareCreatedTab?.(tabId);
+      }
     };
     if (this.canCreateForegroundTabWithoutAsyncBoundary(options)) {
       const createdTabId = this.dependencies.foregroundTabCreationCoordinator.createNewTabNow(request);
-      this.registerBrowserGeneratedHttpsAttempt(createdTabId, plan);
       this.primeExternalForegroundNavigation(createdTabId, plan);
     } else {
       this.executeForegroundTabCreationRequest(plan, request);
@@ -368,7 +374,7 @@ export class BrowserAppUrlOpenCoordinator {
       this.resolveCreateOptions(plan)
     );
     const createdTab = transition.tabs[transition.tabs.length - 1];
-    this.registerBrowserGeneratedHttpsAttempt(createdTab.id, plan);
+    this.prepareHttpsNavigation(createdTab.id, plan);
     this.host.applyTabCreationState({ tabs: transition.tabs });
     this.dependencies.tabSwitchCoordinator.synchronizeWebTabsAndPreviewAssets();
     this.host.applyTabCreationState({
@@ -393,7 +399,10 @@ export class BrowserAppUrlOpenCoordinator {
       initialTitle: resolvedTitle,
       options: this.resolveCreateOptions(plan),
       runtimeOptions: this.buildForegroundRuntimeOptions(),
-      prepareCreatedTab: plan.prepareCreatedTab
+      prepareCreatedTab: (tabId: string): void => {
+        this.prepareHttpsNavigation(tabId, plan);
+        plan.prepareCreatedTab?.(tabId);
+      }
     };
     this.executeForegroundTabCreationRequest(plan, request);
   }
@@ -412,7 +421,6 @@ export class BrowserAppUrlOpenCoordinator {
     void this.settleWebContextMenuBeforePreview(plan.source)
       .then((): Promise<string> => this.dependencies.foregroundTabCreationCoordinator.createNewTab(request))
       .then((createdTabId: string): void => {
-        this.registerBrowserGeneratedHttpsAttempt(createdTabId, plan);
         this.primeExternalForegroundNavigation(createdTabId, plan);
         hilog.info(
           BROWSER_HOME_SUBMIT_DIAGNOSTIC_DOMAIN,
@@ -669,11 +677,12 @@ export class BrowserAppUrlOpenCoordinator {
       requestId: requestId,
       message: this.resolveMessage(intent, request.helperMessage),
       browserGeneratedHttpFallbackUrl: request.browserGeneratedHttpFallbackUrl?.trim() ?? '',
+      explicitlyTypedHttp: request.explicitlyTypedHttp,
       prepareCreatedTab: request.prepareCreatedTab
     };
   }
 
-  private registerBrowserGeneratedHttpsAttempt(tabId: string, plan: BrowserAppUrlOpenPlan): void {
+  private prepareHttpsNavigation(tabId: string, plan: BrowserAppUrlOpenPlan): void {
     if (tabId.length === 0) {
       return;
     }
@@ -687,7 +696,8 @@ export class BrowserAppUrlOpenCoordinator {
         dataScope: plan.dataScope
       },
       (fallbackTabId: string, fallbackUrl: string): boolean =>
-        this.dependencies.webLoadRuntimeCoordinator.loadUrlForTab(fallbackTabId, fallbackUrl, true, false, true, 'AppUrlOpenHttpsFallback')
+        this.dependencies.webLoadRuntimeCoordinator.loadUrlForTab(fallbackTabId, fallbackUrl, true, false, true, 'AppUrlOpenHttpsFallback'),
+      plan.explicitlyTypedHttp === true
     );
   }
 

@@ -772,6 +772,13 @@ certificate handling, user-confirmed persistent exceptions, popup ownership, Con
 unchanged. User-operated device verification recorded one `registered` attempt followed by one
 `server_downgrade_fallback`, with no repeated-upgrade signal; the temporary sampled diagnostic was then removed.
 
+As of 2026-12-03, ordinary mode also upgrades public HTTP page links and honors an explicitly typed HTTP URL for
+that navigation. Local IP addresses, localhost and mDNS names keep their protocol in both modes. A redirect back to
+the original HTTP URL must belong to a bound HTTPS attempt and carry ArkWeb's redirect flag. Ordinary mode follows
+it and strict mode asks for confirmation. Enabling strict mode discards automatic tab grants on the next navigation.
+Certificate errors cancel a pending fallback and use the existing certificate policy. Existing saved preference values
+are preserved, and new profiles start in ordinary mode.
+
 ## Bing search BroadcastChannel BFCache compatibility repair
 
 On 2026-08-27 a same-process physical-phone Back trace showed that Bing search initially passed ArkWeb's BFCache
