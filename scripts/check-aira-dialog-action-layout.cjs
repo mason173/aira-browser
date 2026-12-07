@@ -56,7 +56,7 @@ function collectBlocks(lines, component) {
       body.push(line);
       cursor += 1;
     }
-    blocks.push({ line: index + 1, indent, body: body.join('\n'), lines: body });
+    blocks.push({ line: index + 1, endLine: cursor + 1, indent, body: body.join('\n'), lines: body });
   }
   return blocks;
 }
@@ -219,6 +219,16 @@ if (!/bindSheet\(\$\$this\.clearBrowsingDataSheetVisible/.test(phoneSettingsSour
 }
 const clearContent = fs.readFileSync(
   path.join(ROOT, 'app/components/settings/ClearBrowsingDataDialog.ets'), 'utf8');
+// The desktop controller can be shorter than the physical display. The Column that
+// allocates space to the list must size itself to the dialog before placing its footer.
+const clearDialogLines = (readBuilders(clearContent).get('buildDialogLayout') ?? '').split('\n');
+const clearDialogColumn = collectBlocks(clearDialogLines, 'Column')[0];
+if (!clearDialogColumn || !clearDialogLines.slice(clearDialogColumn.endLine).some(line => line.trim() === ".height('100%')") ||
+    !/Scroll\(\) \{\s*this\.buildSectionList\(\)\s*\}\s*\.layoutWeight\(1\)/.test(clearDialogColumn.body) ||
+    !clearDialogColumn.body.trimEnd().endsWith('this.buildActions()') ||
+    clearContent.includes('CENTERED_DIALOG_SYSTEM_TALL_PADDED_SURFACE_MODIFIER')) {
+  presentationViolations.push('the clear-data dialog must reserve its footer inside the available dialog height and scroll only its options');
+}
 // The phone sheet uses the shared half-modal header. The close button is the layout overlay,
 // aligned with the title, not a second button drawn inside the title row or by the platform.
 if (!clearContent.includes('BrowserImmersiveSheetLayout')) {
@@ -276,7 +286,7 @@ report('Dialog action rows must be one or two buttons, and a pair must not stay 
 report('A builder that renders three or more actions must not sit in a Row:', builderSideBySide);
 report('A stacked action must pass stacked: true so it keeps its height:', notStacked);
 report('A stacked action group must put the primary action first:', wrongOrder);
-report('The phone shell must present the clear-data picker as a sheet:', presentationViolations);
+report('Clear-data dialog and sheet layout violations:', presentationViolations);
 report('A named @BuilderParam must receive a @Builder call, not an inline component:', builderParamViolations);
 if (sideBySide.length + builderSideBySide.length + notStacked.length + wrongOrder.length +
   presentationViolations.length + builderParamViolations.length > 0) {

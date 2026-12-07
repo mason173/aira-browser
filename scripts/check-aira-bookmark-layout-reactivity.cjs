@@ -255,3 +255,95 @@ test('desktop manager sheet binding is independent of the editable bookmark draf
   assert.equal(bound, true);
   assert.equal(draftReads, 0, 'editing either input must not invalidate the native sheet binding');
 });
+
+const compiledBar = path.join(path.dirname(compiledPage), '../components/browser/BrowserLargeScreenBookmarkBar.ts');
+const barSource = fs.readFileSync(compiledBar, 'utf8');
+
+test('folder and overflow entries anchor independent native menus alongside the drag/context actions', () => {
+  assert.ok(barSource.includes('Row.bindMenu(this.folderMenuOpen,'), 'folder contents must use their own menu anchor');
+  assert.ok(barSource.includes('Button.bindMenu(this.overflowMenuOpen,'), 'overflow must use the same native menu');
+  assert.ok(barSource.includes('Button.bindContextMenuWithResponse('), 'the button must keep its context menu');
+});
+
+test('each depth supplies its own side menu and a deep bookmark opens only on activation', () => {
+  const folder = (id) => ({ id, type: 'folder', title: id, sync: {} });
+  const bookmark = (id) => ({ ...folder(id), type: 'bookmark' });
+  const target = bookmark('target');
+  const children = new Map([
+    ['toolbar-folder', [folder('APP'), folder('PT')]],
+    ['APP', [folder('tools'), ...Array.from({ length: 15 }, (_, i) => bookmark(String(i)))]],
+    ['PT', [bookmark('other')]], ['tools', [target, { ...bookmark('gone'), sync: { deletedAt: 1 } }]]
+  ]);
+  let items;
+  let mode;
+  const rejectHoverOverride = () => assert.fail('native menu items must own pointer travel between columns');
+  const globals = {
+    ViewPU: class { static create() {} }, AiraIcon: class {}, If: component(), ForEach: component(),
+    Row: component({ onHover: rejectHoverOverride }), Text: component(), SymbolGlyph: component(),
+    TextOverflow: { Ellipsis: 1 },
+    Menu: component({ create() { items = []; }, subMenuExpandingMode(value) { mode = value; } }),
+    MenuItem: component({
+      create(content) {
+        items.push({});
+        if (typeof content === 'function') content();
+      },
+      subMenuBuilder(builder) { items.at(-1).submenu = builder; },
+      enabled(value) { items.at(-1).enabled = value; },
+      onClick(click) { items.at(-1).click = click; },
+      onHover: rejectHoverOverride
+    }),
+    SubMenuExpandingMode: { SIDE_EXPAND: 'side' },
+    resolveAppResourceText: value => value, resolveBrowserDesktopMenuSurfaceColor: () => '#fff',
+    sharedBookmarkRepository: { listChildren(id, scope) {
+      assert.equal(scope, 'private');
+      return children.get(id) ?? [];
+    } }
+  };
+  const code = ts.transpileModule(barSource + '\nexport { BrowserLargeScreenBookmarkFolderCascade };', {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(code, { exports, require: () => globals, ...globals }, { filename: compiledBar });
+  const opened = [];
+  let firstComponent;
+  const view = Object.create(exports.BrowserLargeScreenBookmarkFolderCascade.prototype);
+  Object.defineProperties(view, {
+    rootFolderId: { value: 'toolbar-folder', writable: true }, rootItems: { value: children.get('toolbar-folder') },
+    privateMode: { value: true }, storedBookmarkStatsVersion: { value: 1 },
+    storedSecondaryTextColor: { value: '#555' }, storedPrimaryTextColor: { value: '#111' }
+  });
+  view.observeComponentCreation2 = (callback, type) => {
+    if (!firstComponent) {
+      assert.equal(type, globals.Menu, 'each column must render in its own native menu');
+      firstComponent = type;
+    }
+    callback(1, true);
+  };
+  view.ifElseBranchUpdateFunction = (_id, build) => build();
+  view.forEachUpdateFunction = (_id, nodes, build) => nodes.forEach(build);
+  view.onOpenBookmark = node => opened.push(node.id);
+  function render(build) {
+    mode = undefined;
+    firstComponent = undefined;
+    build();
+    assert.equal(mode, 'side');
+    return items;
+  }
+  for (const rootId of ['toolbar-folder', '']) {
+    view.rootFolderId = rootId;
+    const root = render(() => view.initialRender());
+    const app = render(root[0].submenu);
+    const deep = render(app[0].submenu);
+    assert.equal(app.length, 16);
+    assert.equal(deep.length, 1);
+    assert.deepEqual(opened, []);
+    deep[0].click();
+    assert.deepEqual(opened.splice(0), ['target']);
+    const sibling = render(root[1].submenu);
+    assert.equal(sibling.length, 1);
+    sibling[0].click();
+    assert.deepEqual(opened.splice(0), ['other']);
+  }
+  view.rootFolderId = 'empty';
+  assert.deepEqual(render(() => view.initialRender()), [{ enabled: false }]);
+});

@@ -22,7 +22,12 @@ import {
   BrowserSheetActionButton,
   browserSheetHeaderBlurModifier
 } from '../browser/BrowserModalBottomSheet';
-import { CENTERED_DIALOG_SYSTEM_TALL_PADDED_SURFACE_MODIFIER } from '../common/CenteredDialogSurface';
+import {
+  CENTERED_DIALOG_BOTTOM_PADDING_VP,
+  CENTERED_DIALOG_HORIZONTAL_PADDING_VP,
+  CENTERED_DIALOG_SYSTEM_SCROLL_SURFACE_MODIFIER,
+  CENTERED_DIALOG_TOP_PADDING_VP
+} from '../common/CenteredDialogSurface';
 import { localizePrivacyProtectionCopy } from '../../../core/settings/SettingsPrivacyProtectionCopy';
 
 const CLEAR_BROWSING_DATA_RANGE_GROUP: string = 'clear-browsing-data-range';
@@ -72,11 +77,21 @@ export struct ClearBrowsingDataContent {
       }
       .layoutWeight(1)
       .width('100%')
+      .align(Alignment.Top)
       .scrollBar(BarState.Auto)
       .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
 
       this.buildActions()
     }
+    // Measure both actions inside the space granted by the native dialog.
+    .height('100%')
+    .attributeModifier(CENTERED_DIALOG_SYSTEM_SCROLL_SURFACE_MODIFIER)
+    .padding({
+      left: CENTERED_DIALOG_HORIZONTAL_PADDING_VP,
+      right: CENTERED_DIALOG_HORIZONTAL_PADDING_VP,
+      top: CENTERED_DIALOG_TOP_PADDING_VP,
+      bottom: CENTERED_DIALOG_BOTTOM_PADDING_VP
+    })
   }
 
   @Builder
@@ -365,7 +380,6 @@ export struct ClearBrowsingDataDialog {
         this.controller?.close();
       }
     })
-      .attributeModifier(CENTERED_DIALOG_SYSTEM_TALL_PADDED_SURFACE_MODIFIER)
   }
 }
 

@@ -23,22 +23,22 @@ import { BookmarkStatsVersionSignal, BOOKMARK_STATS_VERSION_KEY } from '../../..
 import { SiteIconListPresenter, SiteIconListRenderState, SiteIconListTarget } from '../../../core/siteicons/SiteIconListPresenter';
 import { SiteIconView } from '../common/SiteIconView';
 import { AiraIcon } from '../common/AiraIcon';
-import { BrowserDesktopContextMenu, BrowserDesktopContextMenuItem, buildBrowserDesktopMenuOptions } from './BrowserDesktopContextMenu';
 import {
-  alignDesktopSubmenuTop,
+  BrowserDesktopContextMenu,
+  BrowserDesktopContextMenuItem,
+  buildBrowserDesktopMenuOptions,
+  resolveBrowserDesktopMenuSurfaceColor
+} from './BrowserDesktopContextMenu';
+import {
   BROWSER_DESKTOP_MENU_CORNER_RADIUS_VP,
   BROWSER_DESKTOP_MENU_HORIZONTAL_INSET_VP,
   BROWSER_DESKTOP_MENU_ITEM_CORNER_RADIUS_VP,
   BROWSER_DESKTOP_MENU_ITEM_HEIGHT_VP,
   BROWSER_DESKTOP_MENU_ITEM_HORIZONTAL_PADDING_VP,
-  BROWSER_DESKTOP_MENU_SHADOW_BLEED_VP,
-  BROWSER_DESKTOP_MENU_SHADOW_OFFSET_Y_VP,
-  BROWSER_DESKTOP_MENU_SHADOW_RADIUS_VP,
   BROWSER_DESKTOP_MENU_TEXT_SIZE_FP,
   BROWSER_DESKTOP_MENU_VERTICAL_INSET_VP,
   BROWSER_DESKTOP_MENU_WIDE_WIDTH_VP,
-  BROWSER_DESKTOP_MENU_WIDTH_VP,
-  desktopSubmenuRowTop
+  BROWSER_DESKTOP_MENU_WIDTH_VP
 } from '../../../core/browser/BrowserDesktopMenuPresentationTokens';
 import {
   BROWSER_APPEARANCE_STORAGE_DESKTOP_BOOKMARK_BAR_VISIBILITY_KEY,
@@ -46,7 +46,6 @@ import {
   BROWSER_THEME_STORAGE_ACCENT_KEY,
   BROWSER_THEME_STORAGE_CONTROL_BACKGROUND_KEY,
   BROWSER_THEME_STORAGE_DIVIDER_KEY,
-  BROWSER_THEME_STORAGE_FLOATING_SURFACE_KEY,
   BROWSER_THEME_STORAGE_PAGE_BACKGROUND_KEY,
   BROWSER_THEME_STORAGE_PRESSED_BACKGROUND_KEY,
   BROWSER_THEME_STORAGE_TEXT_PRIMARY_KEY,
@@ -76,8 +75,6 @@ function isBookmarkBarLongPressRelease(source: SourceType, touchDownAtMs: number
   return heldMs >= BOOKMARK_BAR_LONG_PRESS_CLICK_SUPPRESS_MS && heldMs < 10000;
 }
 
-const BOOKMARK_FOLDER_MENU_GAP_VP: number = 8;
-const BOOKMARK_FOLDER_MENU_MAX_HEIGHT_VP: number = 520;
 const BOOKMARK_FOLDER_MENU_ICON_SIZE_VP: number = 16;
 const EMPTY_BOOKMARK_FOLDER_ITEMS: BookmarkNode[] = [];
 
@@ -87,255 +84,100 @@ struct BrowserLargeScreenBookmarkFolderCascade {
   @Prop rootItems: BookmarkNode[] = EMPTY_BOOKMARK_FOLDER_ITEMS;
   @Prop privateMode: boolean = false;
   onOpenBookmark: (node: BookmarkNode) => void = (_node: BookmarkNode): void => {};
-  @State private openedFolderIds: string[] = [];
-  @State private submenuTops: number[] = [];
-  @State private hoveredId: string = '';
   @StorageProp(BOOKMARK_STATS_VERSION_KEY)
   private storedBookmarkStatsVersion: number = 0;
-  @StorageProp(BROWSER_THEME_STORAGE_FLOATING_SURFACE_KEY)
-  private storedFloatingSurfaceColor: string = DEFAULT_THEME_PALETTE.light.floatingSurface;
-  @StorageProp(BROWSER_THEME_STORAGE_PAGE_BACKGROUND_KEY)
-  private storedPageBackgroundColor: string = DEFAULT_THEME_PALETTE.light.pageBackground;
   @StorageProp(BROWSER_THEME_STORAGE_TEXT_PRIMARY_KEY)
   private storedPrimaryTextColor: string = DEFAULT_THEME_PALETTE.light.textPrimary;
   @StorageProp(BROWSER_THEME_STORAGE_TEXT_SECONDARY_KEY)
   private storedSecondaryTextColor: string = DEFAULT_THEME_PALETTE.light.textSecondary;
-  private columnScrollOffsets: number[] = [];
 
   build() {
-    Row({ space: BOOKMARK_FOLDER_MENU_GAP_VP }) {
-      ForEach(this.columnKeys(), (parentKey: string, columnIndex: number): void => {
-        this.buildColumn(parentKey, columnIndex)
-      }, (parentKey: string): string => `${this.storedBookmarkStatsVersion}:${parentKey}`)
-    }
-    .alignItems(VerticalAlign.Top)
-    .padding({
-      right: BROWSER_DESKTOP_MENU_SHADOW_BLEED_VP,
-      bottom: BROWSER_DESKTOP_MENU_SHADOW_BLEED_VP
-    })
+    this.buildMenu(this.rootFolderId)
   }
 
+  // Each builder gives ArkUI one menu and its triggering row. The platform owns
+  // pointer travel, scroll offsets and edge placement independently at every depth.
   @Builder
-  private buildColumn(parentKey: string, columnIndex: number) {
-    Column() {
-      Scroll() {
-        Column() {
-          if (this.columnItems(parentKey).length === 0) {
-            Text($r('app.string.bookmark_bar_empty_folder'))
-              .width('100%')
-              .constraintSize({ minHeight: BROWSER_DESKTOP_MENU_ITEM_HEIGHT_VP })
-              .padding({
-                left: BROWSER_DESKTOP_MENU_ITEM_HORIZONTAL_PADDING_VP,
-                right: BROWSER_DESKTOP_MENU_ITEM_HORIZONTAL_PADDING_VP,
-                top: 12,
-                bottom: 12
-              })
-              .fontSize(BROWSER_DESKTOP_MENU_TEXT_SIZE_FP)
-              .fontColor(this.storedSecondaryTextColor)
-          }
-          ForEach(this.columnItems(parentKey), (node: BookmarkNode, rowIndex: number): void => {
-            this.buildItem(node, columnIndex, rowIndex)
-          }, (node: BookmarkNode): string => node.id)
-        }
-        .width('100%')
-        .padding({
-          left: BROWSER_DESKTOP_MENU_HORIZONTAL_INSET_VP,
-          right: BROWSER_DESKTOP_MENU_HORIZONTAL_INSET_VP,
-          top: BROWSER_DESKTOP_MENU_VERTICAL_INSET_VP,
-          bottom: BROWSER_DESKTOP_MENU_VERTICAL_INSET_VP
-        })
+  private buildMenu(folderId: string) {
+    Menu() {
+      if (this.menuItems(folderId).length === 0) {
+        MenuItem({ content: $r('app.string.bookmark_bar_empty_folder') })
+          .contentFont({ size: BROWSER_DESKTOP_MENU_TEXT_SIZE_FP })
+          .enabled(false)
       }
-      .width('100%')
-      .constraintSize({ maxHeight: BOOKMARK_FOLDER_MENU_MAX_HEIGHT_VP })
-      .scrollable(ScrollDirection.Vertical)
-      .scrollBar(BarState.Auto)
-      .edgeEffect(EdgeEffect.None)
-      .align(Alignment.Top)
-      .clip(true)
-      .borderRadius(BROWSER_DESKTOP_MENU_CORNER_RADIUS_VP)
-      .onScroll((_xOffset: number, yOffset: number): void => {
-        this.rememberColumnScroll(columnIndex, yOffset);
-      })
+      ForEach(this.menuItems(folderId), (node: BookmarkNode): void => {
+        if (node.type === 'folder' && this.listChildren(node.id).length > 0) {
+          MenuItem(() => { this.buildRow(node, true) })
+            .padding(0)
+            .borderRadius(BROWSER_DESKTOP_MENU_ITEM_CORNER_RADIUS_VP)
+            .accessibilityText(resolveAppResourceText($r('app.string.bookmark_bar_folder_a11y', node.title)))
+            .subMenuBuilder((): void => { this.buildMenu(node.id) })
+        } else {
+          MenuItem(() => { this.buildRow(node, false) })
+            .padding(0)
+            .borderRadius(BROWSER_DESKTOP_MENU_ITEM_CORNER_RADIUS_VP)
+            .enabled(node.type === 'bookmark')
+            .accessibilityText(node.title)
+            .onClick((): void => {
+              if (node.type === 'bookmark') {
+                this.onOpenBookmark(node);
+              }
+            })
+        }
+      }, (node: BookmarkNode): string => `${this.storedBookmarkStatsVersion}:${node.id}`)
     }
+    .subMenuExpandingMode(SubMenuExpandingMode.SIDE_EXPAND)
     .width(BROWSER_DESKTOP_MENU_WIDTH_VP)
-    .margin({ top: columnIndex === 0 ? 0 : this.submenuTop(columnIndex - 1) })
-    .backgroundColor(this.resolveSurfaceColor())
-    .backgroundBlurStyle(BlurStyle.NONE)
-    .borderRadius(BROWSER_DESKTOP_MENU_CORNER_RADIUS_VP)
-    .clip(false)
-    .shadow({
-      radius: BROWSER_DESKTOP_MENU_SHADOW_RADIUS_VP,
-      color: $r('app.color.elevation_shadow'),
-      offsetX: 0,
-      offsetY: BROWSER_DESKTOP_MENU_SHADOW_OFFSET_Y_VP
+    .padding({
+      left: BROWSER_DESKTOP_MENU_HORIZONTAL_INSET_VP,
+      right: BROWSER_DESKTOP_MENU_HORIZONTAL_INSET_VP,
+      top: BROWSER_DESKTOP_MENU_VERTICAL_INSET_VP,
+      bottom: BROWSER_DESKTOP_MENU_VERTICAL_INSET_VP
     })
+    .radius(BROWSER_DESKTOP_MENU_CORNER_RADIUS_VP)
+    .backgroundColor(resolveBrowserDesktopMenuSurfaceColor())
   }
 
   @Builder
-  private buildItemIcon(node: BookmarkNode) {
-    AiraIcon({
-      airaIconId: node.type === 'folder' ? 'bookmarks.folder' : 'browser.toolbar.siteInfo',
-      iconSize: BOOKMARK_FOLDER_MENU_ICON_SIZE_VP,
-      iconColor: this.storedSecondaryTextColor
-    })
-  }
-
-  @Builder
-  private buildItem(node: BookmarkNode, columnIndex: number, rowIndex: number) {
+  private buildRow(node: BookmarkNode, expandable: boolean) {
     Row({ space: 10 }) {
-      this.buildItemIcon(node)
+      AiraIcon({
+        airaIconId: node.type === 'folder' ? 'bookmarks.folder' : 'browser.toolbar.siteInfo',
+        iconSize: BOOKMARK_FOLDER_MENU_ICON_SIZE_VP,
+        iconColor: this.storedSecondaryTextColor
+      })
       Text(node.title)
         .layoutWeight(1)
         .fontSize(BROWSER_DESKTOP_MENU_TEXT_SIZE_FP)
         .fontColor(this.storedPrimaryTextColor)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-      if (this.hasChildren(node)) {
+      if (expandable) {
         SymbolGlyph($r('sys.symbol.chevron_right'))
           .fontSize(12)
           .fontColor([this.storedSecondaryTextColor])
       }
     }
-    .width('100%')
+    .width(BROWSER_DESKTOP_MENU_WIDTH_VP - 2 * BROWSER_DESKTOP_MENU_HORIZONTAL_INSET_VP)
     .height(BROWSER_DESKTOP_MENU_ITEM_HEIGHT_VP)
     .padding({
       left: BROWSER_DESKTOP_MENU_ITEM_HORIZONTAL_PADDING_VP,
       right: BROWSER_DESKTOP_MENU_ITEM_HORIZONTAL_PADDING_VP
     })
-    .backgroundColor(this.hoveredId === node.id ? this.storedPageBackgroundColor : Color.Transparent)
-    .borderRadius(BROWSER_DESKTOP_MENU_ITEM_CORNER_RADIUS_VP)
-    .clip(true)
-    .hoverEffect(HoverEffect.None)
-    .accessibilityText(resolveAppResourceText(node.type === 'folder' ? $r('app.string.bookmark_bar_folder_a11y', node.title) : node.title))
-    .onHover((hovered: boolean): void => {
-      this.hoveredId = hovered ? node.id : (this.hoveredId === node.id ? '' : this.hoveredId);
-      if (!hovered) {
-        return;
-      }
-      if (this.hasChildren(node)) {
-        this.openFolder(columnIndex, node.id, rowIndex);
-        return;
-      }
-      this.retainDepth(columnIndex);
-    })
-    .onClick((): void => {
-      if (node.type === 'bookmark') {
-        this.onOpenBookmark(node);
-        return;
-      }
-      if (this.hasChildren(node)) {
-        this.openFolder(columnIndex, node.id, rowIndex);
-      }
-    })
   }
 
-  private resolveSurfaceColor(): ResourceColor {
-    return this.storedFloatingSurfaceColor.length > 0
-      ? this.storedFloatingSurfaceColor
-      : DEFAULT_THEME_PALETTE.light.floatingSurface;
-  }
-
-  private columnKeys(): string[] {
-    const keys: string[] = [''];
-    this.openedFolderIds.forEach((id: string): void => {
-      keys.push(id);
-    });
-    return keys;
-  }
-
-  private columnItems(parentKey: string): BookmarkNode[] {
+  private menuItems(folderId: string): BookmarkNode[] {
+    // An empty folder has no ForEach key to observe repository updates.
     if (this.storedBookmarkStatsVersion < 0) {
       return [];
     }
-    if (parentKey.length === 0) {
-      return this.rootFolderId.length > 0 ? this.listChildren(this.rootFolderId) : this.rootItems;
-    }
-    return this.listChildren(parentKey);
-  }
-
-  private hasChildren(node: BookmarkNode): boolean {
-    return node.type === 'folder' && this.listChildren(node.id).length > 0;
+    return folderId.length > 0 ? this.listChildren(folderId) : this.rootItems;
   }
 
   private listChildren(folderId: string): BookmarkNode[] {
     const scope: BookmarkStorageScope = this.privateMode ? 'private' : 'regular';
-    const visible: BookmarkNode[] = [];
-    sharedBookmarkRepository.listChildren(folderId, scope).forEach((node: BookmarkNode): void => {
-      if (node.sync.deletedAt === undefined) {
-        visible.push(node);
-      }
-    });
-    return visible;
-  }
-
-  private openFolder(depth: number, folderId: string, rowIndex: number): void {
-    const sameFolder = this.openedFolderIds.length > depth && this.openedFolderIds[depth] === folderId;
-    if (!sameFolder) {
-      const next: string[] = [];
-      for (let index = 0; index < depth && index < this.openedFolderIds.length; index += 1) {
-        next.push(this.openedFolderIds[index]);
-      }
-      next.push(folderId);
-      this.openedFolderIds = next;
-    }
-    this.writeSubmenuTop(depth, this.resolveSubmenuTop(depth, folderId, rowIndex));
-  }
-
-  private retainDepth(depth: number): void {
-    if (this.openedFolderIds.length <= depth) {
-      return;
-    }
-    const next: string[] = [];
-    for (let index = 0; index < depth; index += 1) {
-      next.push(this.openedFolderIds[index]);
-    }
-    this.openedFolderIds = next;
-    this.submenuTops = this.submenuTops.slice(0, depth);
-  }
-
-  private writeSubmenuTop(depth: number, topVp: number): void {
-    const next: number[] = [];
-    for (let index = 0; index < depth && index < this.submenuTops.length; index += 1) {
-      next.push(this.submenuTops[index]);
-    }
-    next.push(topVp);
-    if (next.length === this.submenuTops.length && next[depth] === this.submenuTops[depth]) {
-      return;
-    }
-    this.submenuTops = next;
-  }
-
-  private submenuTop(index: number): number {
-    return index >= 0 && index < this.submenuTops.length ? this.submenuTops[index] : 0;
-  }
-
-  private resolveSubmenuTop(columnIndex: number, folderId: string, rowIndex: number): number {
-    const rowTop = desktopSubmenuRowTop(
-      columnIndex === 0 ? 0 : this.submenuTop(columnIndex - 1),
-      BROWSER_DESKTOP_MENU_VERTICAL_INSET_VP,
-      rowIndex,
-      this.columnScrollOffset(columnIndex)
-    );
-    return alignDesktopSubmenuTop(rowTop, this.estimateSubmenuHeight(folderId), BOOKMARK_FOLDER_MENU_MAX_HEIGHT_VP);
-  }
-
-  private estimateSubmenuHeight(folderId: string): number {
-    const rows = Math.max(this.listChildren(folderId).length, 1);
-    const content = BROWSER_DESKTOP_MENU_VERTICAL_INSET_VP * 2 + rows * BROWSER_DESKTOP_MENU_ITEM_HEIGHT_VP;
-    return Math.min(BOOKMARK_FOLDER_MENU_MAX_HEIGHT_VP, content);
-  }
-
-  private rememberColumnScroll(columnIndex: number, offset: number): void {
-    while (this.columnScrollOffsets.length <= columnIndex) {
-      this.columnScrollOffsets.push(0);
-    }
-    this.columnScrollOffsets[columnIndex] = offset;
-  }
-
-  private columnScrollOffset(columnIndex: number): number {
-    return columnIndex >= 0 && columnIndex < this.columnScrollOffsets.length
-      ? this.columnScrollOffsets[columnIndex]
-      : 0;
+    return sharedBookmarkRepository.listChildren(folderId, scope).filter((node: BookmarkNode): boolean =>
+      node.sync.deletedAt === undefined);
   }
 }
 
@@ -446,6 +288,12 @@ struct BrowserLargeScreenBookmarkBarEntry {
       .height(BOOKMARK_BAR_ENTRY_HEIGHT_VP)
       .clip(true)
       .hitTestBehavior(HitTestMode.None)
+      // Keep the contents menu on its own anchor. The button owns drag and right-click.
+      .bindMenu(this.folderMenuOpen, this.buildFolderPopup, buildBrowserDesktopMenuOptions({
+        placement: Placement.BottomLeft,
+        showInSubWindow: false,
+        onDisappear: (): void => this.onCloseFolderMenu()
+      }))
     }
     .width(this.itemWidthVp)
     .height(BOOKMARK_BAR_ENTRY_HEIGHT_VP)
@@ -481,31 +329,6 @@ struct BrowserLargeScreenBookmarkBarEntry {
     .bindContextMenuWithResponse(this.buildContextMenu, buildBrowserDesktopMenuOptions({
       preview: MenuPreviewMode.NONE
     }))
-    // The builder reference must stay in this literal. Passing it through a function drops the
-    // component instance, and opening the folder then crashes.
-    .bindPopup(this.folderMenuOpen, {
-      builder: this.buildFolderPopup,
-      placement: Placement.BottomLeft,
-      popupColor: Color.Transparent,
-      backgroundBlurStyle: BlurStyle.NONE,
-      enableArrow: false,
-      autoCancel: true,
-      mask: false,
-      radius: 0,
-      borderWidth: 0,
-      outlineWidth: 0,
-      shadow: {
-        radius: 0,
-        color: '#00000000',
-        offsetX: 0,
-        offsetY: 0
-      },
-      onStateChange: (event: PopupStateChangeParam): void => {
-        if (!event.isVisible) {
-          this.onCloseFolderMenu();
-        }
-      }
-    })
   }
 }
 
@@ -777,29 +600,11 @@ export struct BrowserLargeScreenBookmarkBar {
     .onClick((): void => {
       this.overflowMenuOpen = true;
     })
-    .bindPopup(this.overflowMenuOpen, {
-      builder: this.buildOverflowMenu,
+    .bindMenu(this.overflowMenuOpen, this.buildOverflowMenu, buildBrowserDesktopMenuOptions({
       placement: Placement.BottomLeft,
-      popupColor: Color.Transparent,
-      backgroundBlurStyle: BlurStyle.NONE,
-      enableArrow: false,
-      autoCancel: true,
-      mask: false,
-      radius: 0,
-      borderWidth: 0,
-      outlineWidth: 0,
-      shadow: {
-        radius: 0,
-        color: '#00000000',
-        offsetX: 0,
-        offsetY: 0
-      },
-      onStateChange: (event: PopupStateChangeParam): void => {
-        if (!event.isVisible) {
-          this.overflowMenuOpen = false;
-        }
-      }
-    })
+      showInSubWindow: false,
+      onDisappear: (): void => { this.overflowMenuOpen = false; }
+    }))
   }
 
   @Builder
