@@ -41,6 +41,8 @@ export class LeafTabBookmarkPermissionDeniedError extends Error {
 interface LeafTabBookmarkMappingState {
   version: 1;
   nodeIdToEntityId: Record<string, string>;
+  // Native IDs bound during writeback, until a capture sees their entity in its baseline.
+  writebackNodeIds?: Record<string, true>;
   savedAt: string;
 }
 
@@ -261,46 +263,8 @@ const writeCachedLeafTabBookmarkTreeDraft = (
   };
 };
 
-const readBookmarkMappingFromLocalStorage = (): LeafTabBookmarkMappingState => {
-  try {
-    const raw = globalThis.localStorage?.getItem(LEAFTAB_BOOKMARK_MAPPING_KEY);
-    if (!raw) {
-      return {
-        version: 1,
-        nodeIdToEntityId: {},
-        savedAt: new Date(0).toISOString(),
-      };
-    }
-    const parsed = JSON.parse(raw) as Partial<LeafTabBookmarkMappingState>;
-    return {
-      version: 1,
-      nodeIdToEntityId:
-        parsed?.nodeIdToEntityId && typeof parsed.nodeIdToEntityId === 'object'
-          ? Object.fromEntries(
-              Object.entries(parsed.nodeIdToEntityId).filter(
-                ([nodeId, entityId]) => typeof nodeId === 'string' && typeof entityId === 'string',
-              ),
-            )
-          : {},
-      savedAt: typeof parsed?.savedAt === 'string' ? parsed.savedAt : new Date(0).toISOString(),
-    };
-  } catch {
-    return {
-      version: 1,
-      nodeIdToEntityId: {},
-      savedAt: new Date(0).toISOString(),
-    };
-  }
-};
-
-const readBookmarkMapping = async (): Promise<LeafTabBookmarkMappingState> => {
-  const storageKey = LEAFTAB_BOOKMARK_MAPPING_KEY;
-  if (!getExtensionStorageArea()) {
-    return readBookmarkMappingFromLocalStorage();
-  }
-  const result = await readExtensionStorageRecord([storageKey]);
-  const raw = typeof result[storageKey] === 'string' ? result[storageKey] : '';
-  if (!raw) {
+const parseBookmarkMapping = (raw: unknown): LeafTabBookmarkMappingState => {
+  if (typeof raw !== 'string' || !raw) {
     return {
       version: 1,
       nodeIdToEntityId: {},
@@ -318,17 +282,32 @@ const readBookmarkMapping = async (): Promise<LeafTabBookmarkMappingState> => {
             ),
           )
         : {},
+    writebackNodeIds: parsed?.writebackNodeIds,
     savedAt: typeof parsed?.savedAt === 'string' ? parsed.savedAt : new Date(0).toISOString(),
   };
 };
 
+const readBookmarkMapping = async (): Promise<LeafTabBookmarkMappingState> => {
+  if (!getExtensionStorageArea()) {
+    try {
+      return parseBookmarkMapping(globalThis.localStorage?.getItem(LEAFTAB_BOOKMARK_MAPPING_KEY));
+    } catch {
+      return parseBookmarkMapping(null);
+    }
+  }
+  const record = await readExtensionStorageRecord([LEAFTAB_BOOKMARK_MAPPING_KEY]);
+  return parseBookmarkMapping(record[LEAFTAB_BOOKMARK_MAPPING_KEY]);
+};
+
 const writeBookmarkMapping = async (
   nodeIdToEntityId: Record<string, string>,
+  writebackNodeIds: Record<string, true> | undefined,
 ) => {
   const storageKey = LEAFTAB_BOOKMARK_MAPPING_KEY;
   const nextValue = JSON.stringify({
     version: 1,
     nodeIdToEntityId,
+    writebackNodeIds,
     savedAt: new Date().toISOString(),
   } satisfies LeafTabBookmarkMappingState);
   if (!getExtensionStorageArea()) {
@@ -497,7 +476,7 @@ export const persistLeafTabIdentityAdoption = async (
     nextMapping[nodeId] = next;
   });
   if (changed) {
-    await writeBookmarkMapping(nextMapping);
+    await writeBookmarkMapping(nextMapping, mapping.writebackNodeIds);
     invalidateLeafTabBookmarkDraftCache();
   }
 };
@@ -639,7 +618,8 @@ const resolveMappedEntityId = (params: {
   // A local fallback ID produced before the remote baseline was available is
   // provisional until it is present in that baseline. Let migration recover
   // the pre-0.2.14 ID instead of allowing the provisional ID to duplicate it.
-  if (isStableLocalId && params.previousSnapshot && !existsInBaseline) return undefined;
+  const boundByWriteback = params.mapping.writebackNodeIds?.[params.localNodeId] === true;
+  if (isStableLocalId && !boundByWriteback && params.previousSnapshot && !existsInBaseline) return undefined;
   return mappedEntityId && !params.usedEntityIds.has(mappedEntityId)
     ? mappedEntityId
     : undefined;
@@ -864,7 +844,15 @@ export const captureLeafTabBookmarkTreeDraft = async (options?: {
       }
 
       draft.orderIdsByParent[ROOT_ORDER_KEY] = rootIds;
-      await writeBookmarkMapping(draft.nodeIdToEntityId);
+      const writebackNodeIds = { ...mapping.writebackNodeIds };
+      for (const nodeId of Object.keys(writebackNodeIds)) {
+        const id = draft.nodeIdToEntityId[nodeId];
+        if (!id || id !== mapping.nodeIdToEntityId[nodeId] ||
+          options?.previousSnapshot?.bookmarkFolders[id] || options?.previousSnapshot?.bookmarkItems[id]) {
+          delete writebackNodeIds[nodeId];
+        }
+      }
+      await writeBookmarkMapping(draft.nodeIdToEntityId, writebackNodeIds);
       writeCachedLeafTabBookmarkTreeDraft(draft, cacheKey);
       return draft;
     })();
@@ -1098,6 +1086,7 @@ export const replaceLeafTabBookmarkTree = async (params: {
     throwOnPermissionDenied: true,
     deviceId: params.deviceId,
   });
+  const writebackNodeIds = { ...(await readBookmarkMapping()).writebackNodeIds };
   const entityNodeLookup = buildEntityNodeLookup(currentDraft);
   const nodeIdToEntityId: Record<string, string> = { ...currentDraft.nodeIdToEntityId };
   const childIdsByParent = buildChildIdsByParent(params.folderLookup, params.itemLookup);
@@ -1141,6 +1130,17 @@ export const replaceLeafTabBookmarkTree = async (params: {
       });
       entityNodeLookup.set(entityId, appliedNode);
       nodeIdToEntityId[appliedNode.id] = entityId;
+      if (!currentNode) {
+        // A later API failure must not leave completed creates looking like local additions.
+        // Bind a folder before populating it, so even a storage failure can undo just this create.
+        writebackNodeIds[appliedNode.id] = true;
+        try {
+          await writeBookmarkMapping(nodeIdToEntityId, writebackNodeIds);
+        } catch (error) {
+          await removeBookmarkNode(appliedNode.id);
+          throw error;
+        }
+      }
       if (folder) {
         await applyChildren(entityId, appliedNode.id);
       }
@@ -1188,9 +1188,10 @@ export const replaceLeafTabBookmarkTree = async (params: {
     if (!existing) continue;
     await deleteBookmarkNode(existing);
     delete nodeIdToEntityId[existing.id];
+    delete writebackNodeIds[existing.id];
   }
 
-  await writeBookmarkMapping(nodeIdToEntityId);
+  await writeBookmarkMapping(nodeIdToEntityId, writebackNodeIds);
   invalidateLeafTabBookmarkDraftCache();
   return true;
 };

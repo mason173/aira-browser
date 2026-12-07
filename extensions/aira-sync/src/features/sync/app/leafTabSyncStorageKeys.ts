@@ -9,6 +9,7 @@ export const BOOKMARK_SYNC_DOMAIN_ENABLED_KEY = 'aira_sync_domain_bookmarks_enab
 export const HISTORY_SYNC_DOMAIN_ENABLED_KEY = 'aira_sync_domain_history_enabled';
 export const LEAFTAB_SYNC_HISTORY_KEY = 'leaftab_sync_g4_confirmed_bookmark_history';
 export const LEAFTAB_PENDING_BOOKMARK_CONFLICT_KEY = 'leaftab_sync_g4_pending_bookmark_conflict';
+export const LEAFTAB_DISMISSED_CONFLICT_REMINDER_KEY = 'leaftab_sync_dismissed_conflict_reminder';
 export const AIRA_CLOUD_LAST_SYNC_AT_KEY = 'aira_cloud_bookmark_sync_g4_last_sync_at';
 export const AIRA_CLOUD_LAST_ERROR_AT_KEY = 'aira_cloud_bookmark_sync_g4_last_error_at';
 export const AIRA_CLOUD_LAST_ERROR_MESSAGE_KEY = 'aira_cloud_bookmark_sync_g4_last_error_message';

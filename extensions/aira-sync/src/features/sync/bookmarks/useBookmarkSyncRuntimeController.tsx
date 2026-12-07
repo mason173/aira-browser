@@ -13,6 +13,7 @@ import {
   AIRA_CLOUD_LAST_ERROR_MESSAGE_KEY,
   AIRA_CLOUD_LAST_SYNC_AT_KEY,
   LEAFTAB_BACKGROUND_STORAGE_KEYS,
+  LEAFTAB_DISMISSED_CONFLICT_REMINDER_KEY,
   LEAFTAB_PENDING_BOOKMARK_CONFLICT_KEY,
   LEAFTAB_SELECTED_SYNC_SOURCE_KEY,
   LEAFTAB_SYNC_DEVICE_ID_KEY,
@@ -39,6 +40,7 @@ import { useSyncState } from '@/sync/useSyncState';
 import {
   readAllExtensionStorageRecords,
   readExtensionStorageRecord,
+  writeExtensionStorageRecord,
 } from '@/platform/extensionStorage';
 import {
   type BookmarkSyncDataOverview,
@@ -158,6 +160,9 @@ const isSharedSyncStorageKey = (key: string) => (
   || key === LEAFTAB_PENDING_BOOKMARK_CONFLICT_KEY
 );
 
+const conflictReminderId = (pending: LeafTabPendingBookmarkConflict): string =>
+  JSON.stringify([pending.provider, pending.sourceIdentity, pending.remoteCommitId, pending.detectedAt]);
+
 const refreshSyncUiCacheFromExtensionStorage = async () => {
   const record = await readAllExtensionStorageRecords();
   const storageKeys = Array.from(new Set([
@@ -173,6 +178,7 @@ const refreshSyncUiCacheFromExtensionStorage = async () => {
     }
     localStorage.setItem(key, String(value));
   });
+  return record;
 };
 
 const createIdleProgressState = (): LeafTabSyncProgressState => ({
@@ -223,6 +229,8 @@ export function useBookmarkSyncRuntimeController(
   const [leafTabSyncProgress, setLeafTabSyncProgress] = useState<LeafTabSyncProgressState>(() => createIdleProgressState());
   const [leafTabPendingBookmarkConflict, setLeafTabPendingBookmarkConflict] =
     useState<LeafTabPendingBookmarkConflict | null>(null);
+  const lastPresentedReminder = useRef<string | null>(null);
+  const dismissedReminder = useRef<unknown>(null);
   const [leafTabSyncDeviceId, setLeafTabSyncDeviceId] = useState('');
   const [syncStorageReady, setSyncStorageReady] = useState(false);
   const [personalServerConnection, setPersonalServerConnection] =
@@ -339,37 +347,45 @@ export function useBookmarkSyncRuntimeController(
     }));
   }, []);
 
+  useEffect(() => {
+    if (!leafTabPendingBookmarkConflict) {
+      lastPresentedReminder.current = null;
+      return;
+    }
+    if (leafTabSyncProgress.inProgress || leafTabSyncProgress.failed) return;
+    const id = conflictReminderId(leafTabPendingBookmarkConflict);
+    if (id === lastPresentedReminder.current || id === dismissedReminder.current) return;
+    lastPresentedReminder.current = id;
+    conflictSyncProgress(leafTabPendingBookmarkConflict.summary, leafTabPendingBookmarkConflict.provider);
+  }, [leafTabPendingBookmarkConflict, leafTabSyncProgress.inProgress, leafTabSyncProgress.failed, conflictSyncProgress]);
+
   const handleDismissSyncProgress = useCallback(() => {
-    setLeafTabSyncProgress((current) => (
-      current.inProgress ? current : createIdleProgressState()
-    ));
-  }, []);
+    if (leafTabSyncProgress.inProgress) return;
+    if (leafTabPendingBookmarkConflict && !leafTabSyncProgress.failed) {
+      const id = conflictReminderId(leafTabPendingBookmarkConflict);
+      dismissedReminder.current = id;
+      void writeExtensionStorageRecord({ [LEAFTAB_DISMISSED_CONFLICT_REMINDER_KEY]: id })
+        .catch(() => toast.error('未能保存提醒设置，重新打开插件时可能再次提示。'));
+    }
+    setLeafTabSyncProgress(createIdleProgressState());
+  }, [leafTabPendingBookmarkConflict, leafTabSyncProgress.inProgress, leafTabSyncProgress.failed]);
 
   useEffect(() => {
     let cancelled = false;
+    let refreshId = 0;
     const refreshSharedState = async () => {
-      await refreshSyncUiCacheFromExtensionStorage();
+      const requestId = ++refreshId;
+      const record = await refreshSyncUiCacheFromExtensionStorage();
       const [pending, connection] = await Promise.all([
         bookmarkSyncRuntime.readPendingConflict(),
         readPersonalServerConnection(),
       ]);
-      if (cancelled) {
+      if (cancelled || requestId !== refreshId) {
         return;
       }
+      dismissedReminder.current = record[LEAFTAB_DISMISSED_CONFLICT_REMINDER_KEY];
       setLeafTabPendingBookmarkConflict(pending);
       setPersonalServerConnection(connection);
-      if (pending) {
-        setLeafTabSyncProgress((current) => current.inProgress ? current : {
-          open: true,
-          inProgress: false,
-          failed: false,
-          title: '需要处理同步冲突',
-          detail: pending.summary,
-          progress: 100,
-          remoteKind: pending.provider,
-          latestProgress: null,
-        });
-      }
       setLocalVersion((value) => value + 1);
     };
 
@@ -516,6 +532,7 @@ export function useBookmarkSyncRuntimeController(
         return null;
       }
       if (outcome.type === 'conflict') {
+        lastPresentedReminder.current = conflictReminderId(outcome.pendingConflict);
         markSyncConflict();
         setLeafTabSyncLastResult(outcome.result);
         setLeafTabPendingBookmarkConflict(outcome.pendingConflict);
