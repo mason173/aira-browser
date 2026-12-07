@@ -19,7 +19,7 @@ function load(file, modules = {}) {
     }).outputText);
   }
   const exports = {};
-  vm.runInNewContext(compiled.get(file), { exports, require: id => {
+  vm.runInNewContext(compiled.get(file), { exports, $r: name => name, require: id => {
     if (id.endsWith('/AiraSystemHttpRequest')) return load('services/network/AiraSystemHttpRequest', modules);
     return modules[id] ?? inert;
   } }, { filename: file });
@@ -367,4 +367,142 @@ test('crash report reader orders wrapped rows and rejects a mismatched process',
   assert.match(result, /较早的事件已被覆盖/);
   assert.match(inspectHttpCrash(report.replace('Pid:22', 'Pid:33')), /PID 不同/);
   assert.match(inspectHttpCrash('Reason:SIGSEGV'), /没有 AIRA_HTTP_TRACE/);
+});
+
+test('foreground icon lookups across windows share two slots and leave cancelled domains retryable', async () => {
+  const gate = load('services/network/AiraHttpRequestGate');
+  const calls = [];
+  const http = { RequestMethod: { GET: 'GET' }, HttpDataType: { STRING: 0, ARRAY_BUFFER: 1 },
+    createHttp() {
+      return { request(url, options) {
+        const reply = pending();
+        calls.push({ url, options, reply });
+        return reply.promise;
+      }, destroy() {} };
+    } };
+  const { SiteIconService } = load('services/siteicons/SiteIconService', {
+    '../network/AiraHttpRequestGate': gate, '@kit.NetworkKit': { http }, '@ohos.net.http': { default: http }
+  });
+  const windows = [new SiteIconService(), new SiteIconService()];
+  for (const w of windows) {
+    w.extractDomainFromUrl = url => new URL(url).hostname;
+    w.shouldProbeRemoteFavicon = () => true;
+    w.resolveCachedIcon = async () => undefined;
+    w.toNavigableUrl = url => url;
+    w.discoveryService = { buildFallbackCandidates: () => [], discoverFromDocument: () => ({ iconCandidates: [], manifestUrls: [] }) };
+    w.resolutionPolicyService = { rankCandidates: items => items };
+  }
+  const urls = Array.from({ length: 8 }, (_, n) => 'https://icon-' + n + '.invalid/');
+  const lookups = urls.map((url, i) => windows[i % 2].resolve(url));
+  await idle();
+  const pageIcon = windows[1].ingestPageCandidates(urls[0], []);
+  assert.equal(calls.length, 2);
+  assert.equal(gate.sharedAiraHttpRequestGate.pendingCount(), 7);
+  assert.equal(calls[0].options.maxLimit, 512 * 1024);
+  gate.sharedAiraHttpRequestGate.suspendBackgroundWork();
+  gate.sharedAiraHttpRequestGate.resumeBackgroundWork();
+  calls.forEach(call => call.reply.resolve({ responseCode: 200, result: '' }));
+  await Promise.all([...lookups, pageIcon]);
+  assert.equal(calls.length, 2);
+  assert.equal(SiteIconService.sharedFailedDomains.length, 0);
+  const retry = windows[0].resolve(urls[0]);
+  await idle();
+  assert.equal(calls.length, 3);
+  calls[2].reply.resolve({ responseCode: 200, result: '' });
+  await retry;
+  gate.sharedAiraHttpRequestGate.suspendBackgroundWork();
+  const manual = windows[1].refresh(urls[1]);
+  await idle();
+  assert.equal(calls.length, 4);
+  calls[3].reply.resolve({ responseCode: 200, result: '' });
+  await manual;
+});
+
+test('crash reader selects the faulting session after restarts and excludes later events despite PID reuse', () => {
+  const { inspectHttpCrash } = require('./inspect-aira-http-crash.cjs');
+  const report = 'Pid:22\nTimestamp:2026-12-05 10:00:05.000\nMergeLog:\n' +
+    'AIRA_HTTP_TRACE v2 pid=22 start_ms=1796436000000 tz=+0800 | fields\n' +
+    '1 1796436002000 1 site_icon start 1\n2 1796436006000 1 site_icon ok 0\n' +
+    'AIRA_HTTP_TRACE v2 pid=22 start_ms=1796436010000 tz=+0800 | fields\n1 1796436010000 1 update start 1\n';
+  const result = inspectHttpCrash(report);
+  assert.match(result, /#1 site_icon/);
+  assert.doesNotMatch(result, /site_icon  ok|update/);
+});
+
+test('native journal survives process death and two relaunches with or without a system report', t => {
+  const { execFileSync, spawnSync } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'aira-http-journal-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cpp = path.resolve(root, '../cpp');
+  const bin = path.join(dir, 'writer');
+  const source = path.join(dir, 'writer.cpp');
+  fs.writeFileSync(source, `#include "http_trace_journal.h"
+#include <cstdio>
+#include <cstring>
+#include <signal.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+int main(int argc, char** argv) {
+    if (!aira::http_trace::Open(argv[1], argv[2], strcmp(argv[3], "offline") != 0)) return 1;
+    if (!strcmp(argv[3], "clear")) {
+        const int held = open(argv[2], O_RDONLY);
+        aira::http_trace::Clear();
+        aira::http_trace::Record(1, "reader", "start", 1);
+        struct stat status{};
+        return held >= 0 && fstat(held, &status) == 0 && status.st_size == 0 &&
+            aira::http_trace::Snapshot().empty() ? 0 : 2;
+    }
+    for (int i = 0; i < 140; ++i) aira::http_trace::Record(i, argv[3], "start", 1);
+    if (!strcmp(argv[3], "reader")) kill(getpid(), SIGKILL);
+    return 0;
+}`);
+  execFileSync('c++', ['-std=c++17', '-I', cpp, source, path.join(cpp, 'http_trace_journal.cpp'), '-o', bin]);
+  const local = path.join(dir, 'app.log'), merge = path.join(dir, 'merge.log');
+  const run = name => spawnSync(bin, [local, merge, name]);
+  const first = run('reader');
+  assert.equal(first.signal, 'SIGKILL');
+  fs.unlinkSync(merge);
+  assert.equal(run('offline').status, 0);
+  assert.equal(fs.existsSync(merge), false);
+  assert.equal(run('site_icon').status, 0);
+  const report = fs.readFileSync(merge, 'utf8');
+  assert.equal(fs.readFileSync(local, 'utf8'), report);
+  assert.match(require('./inspect-aira-http-crash.cjs').inspectHttpCrash('Pid:' + first.pid + '\n' + report),
+    /#140 .*reader  start/);
+  assert.equal((report.match(/^AIRA_HTTP_TRACE/gm) || []).length, 3);
+  assert.equal((report.match(/ reader start /g) || []).length, 128);
+  assert.equal(run('update').status, 0);
+  assert.doesNotMatch(fs.readFileSync(local, 'utf8'), / reader start /);
+  assert.equal(run('clear').status, 0);
+  assert.equal(fs.existsSync(local) || fs.existsSync(merge), false);
+  assert.equal(run('update').status, 0);
+  assert.doesNotMatch(fs.readFileSync(local, 'utf8'), /site_icon|offline/);
+});
+
+test('a local export identifies a previous native crash using the exit PID and time provided at launch', () => {
+  const { inspectHttpCrash } = require('./inspect-aira-http-crash.cjs');
+  const sessions = 'AIRA_HTTP_TRACE v2 pid=31 start_ms=1000 tz=+0800 |\n1 1100 1 reader start 1\n' +
+    'AIRA_HTTP_TRACE v2 pid=32 start_ms=2000 tz=+0800 | cpp=31@1800\n1 2100 1 update start 1\n';
+  assert.match(inspectHttpCrash(sessions), /进程 31（本地确认的原生崩溃/);
+  for (const invalid of ['31@900', '35@1800', '31@3000']) {
+    assert.doesNotMatch(inspectHttpCrash(sessions.replace('31@1800', invalid)), /本地确认的原生崩溃/);
+  }
+});
+
+test('export only writes the selected local file and rechecks privacy after the picker returns', async () => {
+  let snapshot = 'journal', opened = 0, closed = 0, payload = '';
+  const picker = { DocumentViewPicker: class { async save() { return ['chosen']; } } };
+  const fileIo = { OpenMode: {}, open(uri) { assert.equal(uri, 'chosen'); opened++; return { fd: 12 }; },
+    write(fd, chunk) { assert.equal(fd, 12); payload += chunk.slice(0, 2); return Math.min(2, chunk.length); },
+    close() { closed++; } };
+  const { exportHttpDiagnostics } = load('services/diagnostics/AppCrashDiagnosticsService', {
+    'libaira_http_trace.so': { default: { snapshot: () => snapshot } },
+    '@kit.CoreFileKit': { fileIo, picker }
+  });
+  assert.match(await exportHttpDiagnostics({}), /saved$/);
+  assert.equal(payload, snapshot); assert.equal(opened, 1); assert.equal(closed, 1);
+  picker.DocumentViewPicker = class { async save() { snapshot = ''; return ['chosen']; } };
+  assert.match(await exportHttpDiagnostics({}), /empty$/);
+  assert.equal(opened, 1);
 });

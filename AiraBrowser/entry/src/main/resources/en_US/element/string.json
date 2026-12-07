@@ -1,6 +1,22 @@
 {
   "string": [
     {
+      "name": "settings_http_trace_export",
+      "value": "Export network diagnostics"
+    },
+    {
+      "name": "settings_http_trace_empty",
+      "value": "No network diagnostics available to export"
+    },
+    {
+      "name": "settings_http_trace_saved",
+      "value": "Network diagnostics saved"
+    },
+    {
+      "name": "settings_http_trace_failed",
+      "value": "Couldn’t save network diagnostics"
+    },
+    {
       "name": "settings_privacy_web_audio",
       "value": "Webpage audio"
     },

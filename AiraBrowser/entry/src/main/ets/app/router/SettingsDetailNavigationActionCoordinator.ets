@@ -10,6 +10,7 @@ import { BrowserBoundaryRouteState } from '../../common/utils/RouteParamUtils';
 import { localizeAboutReviewFailure } from '../../core/settings/SettingsAboutCopy';
 import { SettingsDetailActionResolver } from '../../core/settings/SettingsDetailActionResolver';
 import { SettingsDetailRowAction } from '../../core/settings/SettingsDetailViewModel';
+import { exportHttpDiagnostics } from '../../services/diagnostics/AppCrashDiagnosticsService';
 import { SystemSettingsLaunchService } from '../../services/system/SystemSettingsLaunchService';
 import { SettingsNavigationCoordinator } from './SettingsNavigationCoordinator';
 
@@ -156,6 +157,14 @@ export class SettingsDetailNavigationActionCoordinator {
     }
     if (action === 'open_community_security_policy') {
       this.navigationCoordinator.openBrowserUrlFromGuide(AIRA_COMMUNITY_SECURITY_POLICY_URL, boundary);
+      return true;
+    }
+    if (action === 'export_http_diagnostics') {
+      void exportHttpDiagnostics(handlers.getAbilityContext()).then((message: Resource | undefined) => {
+        if (message !== undefined) {
+          handlers.showToast(message);
+        }
+      }).catch(() => handlers.showToast($r('app.string.settings_http_trace_failed')));
       return true;
     }
     if (action === 'copy_support_qq_group') {

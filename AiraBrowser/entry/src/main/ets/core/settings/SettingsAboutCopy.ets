@@ -17,6 +17,8 @@ export function localizeAboutSettingsCopy(value: ResourceStr): ResourceStr {
       return $r('app.string.user_script_check_updates');
     case '好评鼓励':
       return $r('app.string.settings_about_rate');
+    case '导出网络诊断日志':
+      return $r('app.string.settings_http_trace_export');
     case '交流QQ群':
       return $r('app.string.settings_qq_group_title');
     case '交流Telegram群':

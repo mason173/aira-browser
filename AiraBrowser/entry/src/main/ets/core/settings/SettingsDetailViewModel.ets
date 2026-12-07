@@ -58,6 +58,7 @@ export type SettingsDetailRowAction =
   'open_third_party_notices' |
   'open_community_security_policy' |
   'copy_support_qq_group' |
+  'export_http_diagnostics' |
   'open_community_telegram' |
   'open_app_review_page' |
   'open_search_settings' |
@@ -1108,6 +1109,7 @@ export class SettingsDetailViewModel {
       );
     }
     supportRows.push(
+      this.navigationRow('http_diagnostics', '导出网络诊断日志', '', '', 'export_http_diagnostics'),
       this.navigationRow('qq_group', '交流QQ群', '1049806927', '', 'copy_support_qq_group')
     );
     if (AIRA_DISTRIBUTION_CAPABILITY_OWNER.isCommunity()) {

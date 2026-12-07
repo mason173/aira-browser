@@ -1,4 +1,10 @@
 import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
+import {
+  AiraHttpRequestCancellation,
+  AiraHttpRequestCancelledError,
+  AiraHttpRequestPriority,
+  sharedAiraHttpRequestGate
+} from '../network/AiraHttpRequestGate';
 import http from '@ohos.net.http';
 import urlUtils from '@ohos.url';
 import { image } from '@kit.ImageKit';
@@ -119,7 +125,8 @@ export class SiteIconService {
       return inFlight.promise;
     }
 
-    const promise = this.resolveRemoteIcon(url, domain, options?.allowRemoteFallback === true);
+    const promise = this.runIconLookup(domain, 'background', (cancel: AiraHttpRequestCancellation) =>
+      this.resolveRemoteIcon(url, domain, options?.allowRemoteFallback === true, true, cancel));
     SiteIconService.sharedInFlightEntries = SiteIconService.sharedInFlightEntries.concat([{
       domain: domain,
       promise: promise
@@ -234,15 +241,16 @@ export class SiteIconService {
     if (domain.length === 0 || !this.shouldProbeRemoteFavicon(url, domain)) {
       return undefined;
     }
-    return await this.runSerializedCurrentPageCandidateWrite(domain, () => (
-      this.ingestPageCandidatesInternal(url, domain, candidates)
-    ));
+    return await this.runIconLookup(domain, 'background', (cancel: AiraHttpRequestCancellation) =>
+      this.runSerializedCurrentPageCandidateWrite(domain, () =>
+        this.ingestPageCandidatesInternal(url, domain, candidates, cancel)));
   }
 
   private async ingestPageCandidatesInternal(
     url: string,
     domain: string,
-    candidates: SiteIconCandidate[]
+    candidates: SiteIconCandidate[],
+    cancel: AiraHttpRequestCancellation
   ): Promise<SiteIconResult | undefined> {
     const sortedCandidates = this.resolutionPolicyService.rankCandidates(candidates);
     const current = this.peekResultByDomain(domain) ?? await this.resolveCachedIcon(domain);
@@ -258,6 +266,7 @@ export class SiteIconService {
         break;
       }
       fetchCount += 1;
+      cancel.throwIfCancelled();
       const data = await this.fetchIcon(candidate.url, true, url);
       if (data.byteLength === 0) {
         continue;
@@ -322,7 +331,8 @@ export class SiteIconService {
       return inFlight.promise;
     }
 
-    const promise = this.resolveRemoteIcon(url, domain, options?.allowRemoteFallback === true, false);
+    const promise = this.runIconLookup(domain, 'interactive', (cancel: AiraHttpRequestCancellation) =>
+      this.resolveRemoteIcon(url, domain, options?.allowRemoteFallback === true, false, cancel));
     SiteIconService.sharedInFlightEntries = SiteIconService.sharedInFlightEntries.concat([{
       domain: domain,
       promise: promise
@@ -445,13 +455,29 @@ export class SiteIconService {
     return undefined;
   }
 
+  private async runIconLookup(
+    domain: string,
+    priority: AiraHttpRequestPriority,
+    lookup: (cancel: AiraHttpRequestCancellation) => Promise<SiteIconResult | undefined>
+  ): Promise<SiteIconResult | undefined> {
+    try {
+      return await sharedAiraHttpRequestGate.run<SiteIconResult | undefined>('site_icon', priority, lookup);
+    } catch (error) {
+      if (error instanceof AiraHttpRequestCancelledError) {
+        return await this.readCachedResultByDomain(domain);
+      }
+      throw error as Error;
+    }
+  }
+
   private async resolveRemoteIcon(
     inputUrl: string,
     domain: string,
     allowRemoteFallback: boolean,
-    useHttpCache: boolean = true
+    useHttpCache: boolean,
+    cancel: AiraHttpRequestCancellation
   ): Promise<SiteIconResult | undefined> {
-    const candidates = await this.buildFaviconCandidates(inputUrl, domain, allowRemoteFallback, useHttpCache);
+    const candidates = await this.buildFaviconCandidates(inputUrl, domain, allowRemoteFallback, useHttpCache, cancel);
     for (let index = 0; index < candidates.length; index += 1) {
       const candidate = candidates[index];
       const qualityScore = this.resolutionPolicyService.scoreCandidate(candidate);
@@ -463,6 +489,7 @@ export class SiteIconService {
         return existingCached;
       }
 
+      cancel.throwIfCancelled();
       const data = await this.fetchIcon(candidate.url, useHttpCache);
       if (data.byteLength === 0) {
         continue;
@@ -508,6 +535,7 @@ export class SiteIconService {
       return retainedCached;
     }
 
+    cancel.throwIfCancelled();
     this.rememberFailedDomain(domain, 'transient');
     return undefined;
   }
@@ -516,18 +544,20 @@ export class SiteIconService {
     inputUrl: string,
     domain: string,
     allowRemoteFallback: boolean,
-    useHttpCache: boolean = true
+    useHttpCache: boolean,
+    cancel: AiraHttpRequestCancellation
   ): Promise<SiteIconCandidate[]> {
     const safeDomain = domain.trim().toLowerCase();
     const pageUrl = this.toNavigableUrl(inputUrl.trim().length > 0 ? inputUrl : `https://${safeDomain}`);
-    const documentCandidates = await this.discoverDocumentCandidates(pageUrl, useHttpCache);
+    const documentCandidates = await this.discoverDocumentCandidates(pageUrl, useHttpCache, cancel);
     const fallbackCandidates = this.discoveryService.buildFallbackCandidates(safeDomain, allowRemoteFallback);
     return this.resolutionPolicyService.rankCandidates(documentCandidates.concat(fallbackCandidates));
   }
 
   private async discoverDocumentCandidates(
     pageUrl: string,
-    useHttpCache: boolean
+    useHttpCache: boolean,
+    cancel: AiraHttpRequestCancellation
   ): Promise<SiteIconCandidate[]> {
     const html = await this.fetchText(pageUrl, MAX_DOCUMENT_BYTES, useHttpCache);
     if (html.length === 0) {
@@ -538,6 +568,7 @@ export class SiteIconService {
     let candidates = documentDiscovery.iconCandidates;
     for (let index = 0; index < documentDiscovery.manifestUrls.length; index += 1) {
       const manifestUrl = documentDiscovery.manifestUrls[index];
+      cancel.throwIfCancelled();
       const manifestPayload = await this.fetchText(manifestUrl, MAX_MANIFEST_BYTES, useHttpCache);
       if (manifestPayload.length === 0) {
         continue;
@@ -556,6 +587,7 @@ export class SiteIconService {
         connectTimeout: REQUEST_TIMEOUT_MS,
         readTimeout: REQUEST_TIMEOUT_MS,
         usingCache: useHttpCache,
+        maxLimit: maxBytes,
         header: {
           'Accept': 'text/html,application/xhtml+xml,application/manifest+json,application/json,*/*;q=0.8',
           'User-Agent': 'AiraBrowser/1.0'
@@ -596,6 +628,7 @@ export class SiteIconService {
         connectTimeout: REQUEST_TIMEOUT_MS,
         readTimeout: REQUEST_TIMEOUT_MS,
         usingCache: useHttpCache,
+        maxLimit: MAX_ICON_BYTES,
         header: headers
       });
 

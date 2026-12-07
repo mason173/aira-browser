@@ -143,6 +143,8 @@ target_include_directories(aira_download PRIVATE
   "${CMAKE_CURRENT_BINARY_DIR}/curl/include"
 )
 target_compile_definitions(aira_download PRIVATE CURL_STATICLIB)
+# Bind the vendored curl and TLS implementations inside this DSO when system HTTP is loaded too.
+set_property(TARGET aira_download APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--exclude-libs,ALL")
 target_link_libraries(aira_download PRIVATE
   libcurl_static
   MbedTLS::mbedtls
@@ -151,5 +153,5 @@ target_link_libraries(aira_download PRIVATE
   libace_napi.z.so
 )
 
-add_library(aira_http_trace SHARED http_crash_trace.cpp)
+add_library(aira_http_trace SHARED http_crash_trace.cpp http_trace_journal.cpp)
 target_link_libraries(aira_http_trace PRIVATE libace_napi.z.so libhiappevent_ndk.z.so)

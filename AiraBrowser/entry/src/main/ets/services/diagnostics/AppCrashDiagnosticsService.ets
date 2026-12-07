@@ -1,4 +1,5 @@
 import { AbilityConstant, common } from '@kit.AbilityKit';
+import { fileIo, picker } from '@kit.CoreFileKit';
 import httpTrace from 'libaira_http_trace.so';
 import { installAiraHttpTrace, markAiraHttpVisibility } from '../network/AiraSystemHttpRequest';
 import { taskpool } from '@kit.ArkTS';
@@ -8,6 +9,36 @@ import {
   DownloadRuntimeDiagnosticEvent,
   DownloadRuntimeDiagnosticRecorder
 } from '../../common/models/RuntimeDiagnosticModels';
+
+export async function exportHttpDiagnostics(context: common.UIAbilityContext): Promise<Resource | undefined> {
+  if (!httpTrace.snapshot()) {
+    return $r('app.string.settings_http_trace_empty');
+  }
+  const uris = await new picker.DocumentViewPicker(context).save({ newFileNames: ['aira-http-trace.log'] });
+  if (!uris.length) {
+    return undefined;
+  }
+  // Private browsing may have cleared all sessions while the picker was open.
+  const snapshot = httpTrace.snapshot();
+  if (!snapshot) {
+    return $r('app.string.settings_http_trace_empty');
+  }
+  const file = await fileIo.open(uris[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+  try {
+    // Journal rows are fixed-width ASCII.
+    let written = 0;
+    while (written < snapshot.length) {
+      const bytes = await fileIo.write(file.fd, snapshot.substring(written));
+      if (bytes <= 0) {
+        throw new Error('Incomplete HTTP diagnostics export');
+      }
+      written += bytes;
+    }
+  } finally {
+    await fileIo.close(file);
+  }
+  return $r('app.string.settings_http_trace_saved');
+}
 
 @Concurrent
 function configureGwpAsanSampling(): void {
@@ -33,15 +64,18 @@ export class AppCrashDiagnosticsService implements DownloadRuntimeDiagnosticReco
     // Reserved for a future explicit local-export flow.
   }
 
-  initialize(context: common.UIAbilityContext, _launchParam?: AbilityConstant.LaunchParam): void {
+  initialize(context: common.UIAbilityContext, launchParam?: AbilityConstant.LaunchParam): void {
     if (this.gwpAsanConfigurationRequested) {
       return;
     }
     this.gwpAsanConfigurationRequested = true;
     try {
-      if (httpTrace.initialize(context.abilityInfo.bundleName)) {
-        installAiraHttpTrace(httpTrace.record, httpTrace.clear);
-      } else {
+      const lastCrash = launchParam?.lastExitReason === AbilityConstant.LastExitReason.CPP_CRASH ?
+        launchParam.lastExitDetailInfo : undefined;
+      const ready = httpTrace.initialize(context.abilityInfo.bundleName, context.cacheDir,
+        lastCrash?.pid ?? 0, lastCrash?.timestamp ?? 0);
+      installAiraHttpTrace(httpTrace.record, httpTrace.clear);
+      if (!ready) {
         hilog.warn(0x0000, 'AppCrashDiagnostics', 'System HTTP crash journal unavailable');
       }
     } catch (_error) {

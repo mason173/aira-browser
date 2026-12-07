@@ -1,6 +1,22 @@
 {
   "string": [
     {
+      "name": "settings_http_trace_export",
+      "value": "导出网络诊断日志"
+    },
+    {
+      "name": "settings_http_trace_empty",
+      "value": "暂无可导出的网络诊断记录"
+    },
+    {
+      "name": "settings_http_trace_saved",
+      "value": "网络诊断日志已保存"
+    },
+    {
+      "name": "settings_http_trace_failed",
+      "value": "网络诊断日志保存失败"
+    },
+    {
       "name": "settings_privacy_web_audio",
       "value": "网页声音"
     },

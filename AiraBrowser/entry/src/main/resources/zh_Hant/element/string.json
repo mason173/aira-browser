@@ -1,6 +1,22 @@
 {
   "string": [
     {
+      "name": "settings_http_trace_export",
+      "value": "匯出網路診斷記錄"
+    },
+    {
+      "name": "settings_http_trace_empty",
+      "value": "暫無可匯出的網路診斷記錄"
+    },
+    {
+      "name": "settings_http_trace_saved",
+      "value": "網路診斷記錄已儲存"
+    },
+    {
+      "name": "settings_http_trace_failed",
+      "value": "網路診斷記錄儲存失敗"
+    },
+    {
       "name": "settings_privacy_web_audio",
       "value": "網頁聲音"
     },
