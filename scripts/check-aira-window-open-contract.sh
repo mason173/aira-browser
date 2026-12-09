@@ -366,8 +366,18 @@ require_literal "${HTTPS_FIRST_NAVIGATION_SERVICE}" \
   'must compare presentation aliases by their unchanged base host.'
 require_order "${WEB_PAGE_CONTROLLER}" \
   'host.prepareHistoryNavigation(' \
-  'direction === '\''back'\'' ? this.componentController.backward(host) : this.componentController.forward(host);' \
-  'must prepare the target history-entry identity before native Back/Forward.'
+  'this.componentController.backward(host, targetPreview)' \
+  'must prepare the target history-entry identity before native Back.'
+require_order "${WEB_PAGE_CONTROLLER}" \
+  'host.prepareHistoryNavigation(' \
+  'this.componentController.forward(host);' \
+  'must prepare the forward entry identity before native Forward.'
+require_literal "${WEB_COMPONENT_CONTROLLER}" \
+  'controller.backOrForward(step);' \
+  'must traverse native history when a repeated Back skips a redirecting entry.'
+require_literal "${WEB_LOAD_RUNTIME}" \
+  'this.dependencies.resolveLifecycleApplication().onExplicitUrlOpen(result.tabId);' \
+  'must distinguish an explicit address or bookmark revisit from an automatic redirect after Back.'
 require_literal "${WEB_LOAD_RUNTIME}" \
   'resolveUserAgentRuntimeService().prepareHistoryNavigation(' \
   'must forward native history preparation to the sole identity owner.'

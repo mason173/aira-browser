@@ -86,6 +86,111 @@ const checks = [];
 function check(name, action) { checks.push([name, action]); }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+check('video probes measure each candidate once, preserve ranking and refresh on the next run', () => {
+  for (const script of scripts.slice(1)) {
+    let reads = 0;
+    let featured = 31;
+    const media = Array.from({ length: 48 }, (_, index) => element({}, {
+      tagName: 'VIDEO', src: 'https://media.example.test/' + index + '.mp4', paused: true,
+      getBoundingClientRect() {
+        reads++;
+        const width = index === featured ? 240 : 20 + (index * 37) % 110;
+        return { width, height: 40, left: 0, right: width, top: 10, bottom: 50 };
+      }
+    }));
+    const p = page({ media });
+    p.context.innerWidth = 400;
+    p.context.innerHeight = 800;
+    for (const index of [31, 47]) {
+      featured = index;
+      reads = 0;
+      const payload = JSON.parse(vm.runInContext(script, p.context));
+      assert.equal(payload.ok, true, payload.error);
+      assert.equal(payload.results[0].url, media[index].src);
+      if (script === scripts[2]) assert.equal(payload.diagnostics[0].mediaElements[0].url, media[index].src);
+      else assert.equal(payload.results[0].visible, true);
+      assert.ok(reads <= media.length, 'read ' + reads + ' rectangles for ' + media.length + ' elements');
+    }
+  }
+});
+
+check('safe responsive image URLs bypass the mixed-content parser, while HTTP candidates still upgrade', () => {
+  const { JSDOM } = require('jsdom');
+  const { WebMixedContentImageUpgradeScriptService } = load('services/web/WebMixedContentImageUpgradeScriptService.ets');
+  const { window } = new JSDOM('<picture><source><img></picture>', {
+    url: 'https://gallery.example.test', runScripts: 'outside-only'
+  });
+  try {
+    window.eval(new WebMixedContentImageUpgradeScriptService().buildDocumentStartScriptItem().script);
+    const img = window.document.querySelector('img');
+    const source = window.document.querySelector('source');
+    const safe = 'https://cdn.example.test/1.jpg 1x, /large.jpg 2x, //cdn.example.test/3.jpg 3x';
+    let charReads = 0;
+    const charAt = window.String.prototype.charAt;
+    window.String.prototype.charAt = function (...args) {
+      if (String(this) === safe) charReads++;
+      return charAt.apply(this, args);
+    };
+    img.srcset = safe;
+    assert.equal(img.getAttribute('srcset'), safe);
+    assert.equal(charReads, 0, 'safe srcset was tokenized');
+    source.setAttribute('srcset', 'data:image/png;base64,AAAA 1x, HtTp://cdn.example.test/2.jpg 2x');
+    assert.equal(source.srcset, 'data:image/png;base64,AAAA 1x, https://cdn.example.test/2.jpg 2x');
+  } finally {
+    window.close();
+  }
+});
+
+check('a burst of image requests keeps the ranked limit without full sorts or validation sweeps', () => {
+  const { MediaEvidenceGraph } = load('services/media/MediaEvidenceGraph.ets');
+  const { MediaSignalClassificationService } = load('services/media/MediaSignalClassificationService.ets');
+  const classifier = new MediaSignalClassificationService();
+  const tabId = 'gallery';
+  const pageUrl = 'https://gallery.example.test/';
+  const ingress = new MediaEvidenceGraph().beginGeneration({ tabId, pageUrl, pageTitle: 'Gallery',
+    navigationKey: pageUrl, startedAt: 1 });
+  const scope = ingress.currentScope();
+  const reader = ingress.compatibilityReader();
+  const signal = (name, time, confidence) => ({
+    ...classifier.buildResourceNetworkSignal({ tabId, pageUrl, pageTitle: 'Gallery', privacyMode: 'regular',
+      requestUrl: pageUrl + name, requestHeaders: { Referer: pageUrl } }), observedAt: time, confidence
+  });
+  const ingest = (...signals) => ingress.observe({ scope, observedAt: signals[0].observedAt,
+    producer: 'legacy_signal_adapter', signals });
+  const snapshot = () => reader.projectResourceSnapshot().records;
+  const arrayPrototype = Object.getPrototypeOf(snapshot());
+  const sort = arrayPrototype.sort;
+  let fullSorts = 0;
+  let validationSweeps = 0;
+  try {
+    arrayPrototype.sort = function (...args) {
+      if (this.length > 1 && this[0]?.candidate) fullSorts++;
+      return sort.apply(this, args);
+    };
+    for (let i = 0; i < 300; i++) {
+      if (ingest(signal(i + '.jpg', i + 1, 50)).changes.validationWork) {
+        validationSweeps++;
+        reader.listValidationTargets(i + 1);
+      }
+    }
+  } finally {
+    arrayPrototype.sort = sort;
+  }
+  assert.deepEqual({ fullSorts, validationSweeps }, { fullSorts: 0, validationSweeps: 0 });
+  assert.deepEqual(Array.from(snapshot(), r => r.candidate.url),
+    Array.from({ length: 192 }, (_, i) => pageUrl + (299 - i) + '.jpg'));
+  const id = snapshot()[191].candidate.id;
+  assert.equal(ingest(signal('108.jpg#same', 500, 70)).changes.validationWork, false);
+  assert.equal(snapshot()[0].candidate.id, id);
+  assert.equal(snapshot()[0].candidate.authContext.requestHeaders.Referer, pageUrl);
+  // A record outside the retained set can gain stronger evidence later in the same batch.
+  const receipt = ingest(signal('clip.mp4', 1, 1), signal('clip.mp4', 600, 90));
+  assert.equal(receipt.changes.validationWork, true);
+  assert.deepEqual(Array.from(reader.listValidationTargets(600), c => c.url), [pageUrl + 'clip.mp4']);
+  assert.equal(snapshot()[0].candidate.url, pageUrl + 'clip.mp4');
+  assert.equal(snapshot().length, 192);
+});
+
 check('all generated scripts parse and execute, including deep probe with user intent', () => {
   for (const script of [...scripts, new MediaVideoDeepProbeScript().build(true)]) {
     new vm.Script(script);

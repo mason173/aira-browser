@@ -1,3 +1,4 @@
+import { AIRA_ENABLE_SCROLL_DIAGNOSTICS } from '../config/AiraScrollDiagnostics';
 import { hiAppEvent, hilog } from '@kit.PerformanceAnalysisKit';
 import { FrameCallback, UIContext } from '@kit.ArkUI';
 
@@ -145,7 +146,7 @@ export class AiraLoadScrollJankProbe {
    * flinging" from "the ArkTS main thread was blocked".
    */
   static installPlatformJankWatchers(): void {
-    if (AiraLoadScrollJankProbe.watchersInstalled) {
+    if (!AIRA_ENABLE_SCROLL_DIAGNOSTICS || AiraLoadScrollJankProbe.watchersInstalled) {
       return;
     }
     AiraLoadScrollJankProbe.watchersInstalled = true;
@@ -294,7 +295,7 @@ export class AiraLoadScrollJankProbe {
    * window covers the first swipe that follows the page appearing.
    */
   static startFrameCadence(uiContext: UIContext, windowMs: number = 6000): void {
-    if (AiraLoadScrollJankProbe.cadenceActive) {
+    if (!AIRA_ENABLE_SCROLL_DIAGNOSTICS || AiraLoadScrollJankProbe.cadenceActive) {
       return;
     }
     AiraLoadScrollJankProbe.cadenceActive = true;
@@ -478,10 +479,16 @@ export class AiraLoadScrollJankProbe {
   }
 
   static markPageEnd(): void {
+    if (!AIRA_ENABLE_SCROLL_DIAGNOSTICS) {
+      return;
+    }
     hilog.info(DOMAIN, TAG, '%{public}s timeline page_end', EVENT_PREFIX);
   }
 
   static markLoadFinished(): void {
+    if (!AIRA_ENABLE_SCROLL_DIAGNOSTICS) {
+      return;
+    }
     AiraLoadScrollJankProbe.loadFinishedAt = Date.now();
     AiraLoadScrollJankProbe.cadenceFirstFrameMs = 0;
     hilog.info(DOMAIN, TAG, '%{public}s timeline load_finished', EVENT_PREFIX);
@@ -496,10 +503,13 @@ export class AiraLoadScrollJankProbe {
 
   /** Bracket for a block of ArkTS work that runs on the UI thread. */
   static startTimed(): number {
-    return Date.now();
+    return AIRA_ENABLE_SCROLL_DIAGNOSTICS ? Date.now() : 0;
   }
 
   static endTimed(event: string, startedAt: number, extra: string = ''): void {
+    if (!AIRA_ENABLE_SCROLL_DIAGNOSTICS) {
+      return;
+    }
     hilog.info(DOMAIN, TAG, '%{public}s task %{public}s durationMs=%{public}d sinceLoadFinished=%{public}d %{public}s',
       EVENT_PREFIX,
       event,
@@ -517,10 +527,13 @@ export class AiraLoadScrollJankProbe {
    * was busy" and "our code made it busy", and only the second one is ours to fix.
    */
   static beginUiTask(name: string): number {
-    return Date.now();
+    return AIRA_ENABLE_SCROLL_DIAGNOSTICS ? Date.now() : 0;
   }
 
   static endUiTask(name: string, startedAt: number): void {
+    if (!AIRA_ENABLE_SCROLL_DIAGNOSTICS) {
+      return;
+    }
     const endedAt = Date.now();
     const span: UiTaskSpan = { name: name, startMs: startedAt, endMs: endedAt };
     AiraLoadScrollJankProbe.uiTaskSpans.push(span);
@@ -570,6 +583,9 @@ export class AiraLoadScrollJankProbe {
     themeMode: string,
     showNames: boolean
   ): void {
+    if (!AIRA_ENABLE_SCROLL_DIAGNOSTICS) {
+      return;
+    }
     AiraLoadScrollJankProbe.tileKeyCurrent.set(shortcutId, renderKey);
     AiraLoadScrollJankProbe.tileKeyThemeMode = themeMode;
     AiraLoadScrollJankProbe.tileKeyShowNames = showNames;
@@ -643,6 +659,9 @@ export class AiraLoadScrollJankProbe {
    * during scrolling, so the counters are summed and emitted at most four times a second.
    */
   static noteShortcutTileBuild(hasPixelMap: boolean): void {
+    if (!AIRA_ENABLE_SCROLL_DIAGNOSTICS) {
+      return;
+    }
     AiraLoadScrollJankProbe.tileBuildCount += 1;
     if (!hasPixelMap) {
       AiraLoadScrollJankProbe.tileBuildMissingPixelMap += 1;

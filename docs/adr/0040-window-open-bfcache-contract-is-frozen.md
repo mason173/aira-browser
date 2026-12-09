@@ -951,6 +951,14 @@ ordinary-navigation isolation. These checks do not replace user-operated device 
 `_blank`, and Google OAuth completion/child exit; no physical-device result is claimed by this revision. Controller
 attachment, fixed Hosted Web slots, child return, BFCache and user-agent policy retain their existing owners and order.
 
+## Back after a redirecting history entry
+
+If a native Back to a different URL promptly commits the departing page again, the next explicit Back may traverse
+past the redirecting entry. The tab checks the live history indices and URLs before selecting the earlier entry.
+Identity preparation, address preview and native traversal use the same target. When the redirecting entry is the
+history root, Back follows the existing terminal path, including child-to-opener return. The observation belongs to
+the current tab and controller. It does not trigger an automatic Back or reload.
+
 ## Change process
 
 Window-Open/BFCache owners and adapters may be changed during ordinary in-scope feature, repair, diagnosis, or

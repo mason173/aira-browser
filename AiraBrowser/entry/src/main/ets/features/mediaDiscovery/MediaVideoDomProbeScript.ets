@@ -1,3 +1,4 @@
+import { MEDIA_ELEMENT_RANKING_SCRIPT } from './MediaElementRankingScript';
 import { MEDIA_LOCATOR_TEXT_RUNTIME, normalizeMediaLocatorText, mediaLocatorQueryValues } from './MediaLocatorText';
 import { MEDIA_TITLE_PROBE_RUNTIME } from './MediaTitleProbeScript';
 import { MEDIA_DURATION_PROBE_RUNTIME } from './MediaDurationProbeScript';
@@ -299,68 +300,7 @@ const DOM_SCAN_SCRIPT: string = `(function () {
       return el.tagName && String(el.tagName).toLowerCase() === 'audio' ? 'audio_element' : 'video_element';
     }
 
-    function collectMediaElements(root, output, depth) {
-      if (!root || depth > 3 || output.length >= 48) return;
-      try {
-        var elements = root.querySelectorAll ? root.querySelectorAll('video, audio') : [];
-        for (var index = 0; index < elements.length && output.length < 48; index++) {
-          output.push(elements[index]);
-        }
-        var frames = root.querySelectorAll ? root.querySelectorAll('iframe,frame') : [];
-        for (var frameIndex = 0; frameIndex < frames.length && output.length < 48; frameIndex++) {
-          try {
-            var doc = frames[frameIndex].contentDocument;
-            if (doc) {
-              collectMediaElements(doc, output, depth + 1);
-            }
-          } catch (e) {
-          }
-        }
-      } catch (e) {
-      }
-    }
-
-    function isVisibleMedia(el) {
-      try {
-        var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
-        var viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
-        var viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
-        return rect.width > 8 && rect.height > 8 &&
-          rect.bottom > 0 && rect.right > 0 &&
-          rect.top < viewportHeight && rect.left < viewportWidth;
-      } catch (e) {
-        return true;
-      }
-    }
-
-    function mediaArea(el) {
-      try {
-        var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
-        return Math.max(0, rect.width || 0) * Math.max(0, rect.height || 0);
-      } catch (e) {
-        return 0;
-      }
-    }
-
-    function scoreMedia(el) {
-      var score = mediaArea(el);
-      if (!el.paused && !el.ended) {
-        score += 1000000;
-      }
-      if ((el.currentTime || 0) > 0) {
-        score += 200000;
-      }
-      if ((el.readyState || 0) >= 2) {
-        score += 100000;
-      }
-      if ((el.videoWidth || 0) > 0 && (el.videoHeight || 0) > 0) {
-        score += 50000;
-      }
-      if (isVisibleMedia(el)) {
-        score += 10000;
-      }
-      return score;
-    }
+    ${MEDIA_ELEMENT_RANKING_SCRIPT}
 
     function addSourceRecord(records, url, mimeType) {
       if (!url) return;
@@ -439,11 +379,7 @@ const DOM_SCAN_SCRIPT: string = `(function () {
       }
     }
 
-    var elements = [];
-    collectMediaElements(document, elements, 0);
-    elements.sort(function (left, right) {
-      return scoreMedia(right) - scoreMedia(left);
-    });
+    var elements = collectRankedMediaElements(48);
     for (var i = 0; i < elements.length && i < 32; i++) {
       var el = elements[i];
       var records = collectSourceRecords(el);
@@ -456,7 +392,7 @@ const DOM_SCAN_SCRIPT: string = `(function () {
         isPlaying: !el.paused && !el.ended,
         hasPlayed: (el.currentTime || 0) > 0,
         readyState: el.readyState || 0,
-        visible: isVisibleMedia(el)
+        visible: measureMedia(el).visible
       };
       for (var recordIndex = 0; recordIndex < records.length && recordIndex < 12; recordIndex++) {
         addResult(records[recordIndex].url, {

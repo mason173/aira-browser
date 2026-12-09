@@ -49,12 +49,13 @@ export class BrowserMediaDiscoverySurfaceCoordinator {
 
   build(
     input: BrowserMediaDiscoverySurfaceBuildInput,
-    snapshot: MediaDiscoveryTabSnapshot
+    snapshot?: MediaDiscoveryTabSnapshot
   ): BrowserMediaDiscoverySurfaceResolution {
-    if (!this.shouldExposeSurface(input)) {
+    const available = this.shouldExposeSurface(input);
+    if (!available || snapshot === undefined) {
       return {
         state: this.buildEmptySurfaceState(),
-        clearDomScanState: true
+        clearDomScanState: !available
       };
     }
     const resourceListProjection = this.projector.projectResourceList(snapshot, input.videoTakeoverEnabled);

@@ -148,6 +148,10 @@ export class BrowserMediaResourceSessionCoordinator {
     if (update.lane !== 'custom_bottom' || update.surfaceId !== 'resource_candidates') {
       return;
     }
+    if (update.reason === 'present') {
+      this.mediaDiscoveryCoordinator.refreshActiveMediaDiscoverySurface(this.mediaDiscoveryHost);
+      void this.mediaDiscoveryCoordinator.runManualResourceScanForActiveTab(this.mediaDiscoveryHost);
+    }
     if (update.reason === 'dismissed' || update.reason === 'reset') {
       this.applyManifestParseState('resource', '', undefined);
     }
@@ -162,8 +166,6 @@ export class BrowserMediaResourceSessionCoordinator {
       );
       return;
     }
-    this.mediaDiscoveryCoordinator.refreshActiveMediaDiscoverySurface(this.mediaDiscoveryHost);
-    void this.mediaDiscoveryCoordinator.runManualResourceScanForActiveTab(this.mediaDiscoveryHost);
     this.applyManifestParseState('resource', '', undefined);
     this.transientSurfaceCoordinator.present({
       id: 'resource_candidates',

@@ -654,12 +654,8 @@ export class BrowserMediaDiscoveryCoordinator {
   refreshMediaDiscoverySurface(input: BrowserMediaDiscoverySurfaceInput, host: BrowserMediaDiscoveryHost): void {
     this.cancelSurfaceRefresh(input.tabId);
     const surfaceInput = this.buildSurfaceInput(input);
-    const snapshot = this.projectLegacyMediaSnapshot(surfaceInput.tabId);
-    const projectionSummary = this.buildProjectionSummary(surfaceInput.tabId);
-    const resolution = this.surfaceCoordinator.build(
-      surfaceInput,
-      snapshot
-    );
+    const snapshot = surfaceInput.resourcePanelOpen ? this.projectLegacyMediaSnapshot(surfaceInput.tabId) : undefined;
+    const resolution = this.surfaceCoordinator.build(surfaceInput, snapshot);
     const signature = JSON.stringify(resolution.state) ?? '';
     if (this.publishedSurfaceTabId === surfaceInput.tabId && this.publishedSurfaceSignature === signature) {
       if (resolution.clearDomScanState) {
@@ -670,8 +666,10 @@ export class BrowserMediaDiscoveryCoordinator {
     this.publishedSurfaceTabId = surfaceInput.tabId;
     this.publishedSurfaceSignature = signature;
     host.applyMediaDiscoverySurfaceState(resolution.state);
-    this.logMediaSurface(input, resolution.state.videoMediaCount,
-      resolution.state.resourceTabCounts.all, projectionSummary);
+    if (snapshot !== undefined) {
+      this.logMediaSurface(input, resolution.state.videoMediaCount,
+        resolution.state.resourceTabCounts.all, this.buildProjectionSummary(snapshot));
+    }
     if (resolution.clearDomScanState) {
       this.clearResourceDomScanState();
     }
@@ -702,10 +700,10 @@ export class BrowserMediaDiscoveryCoordinator {
   }
 
   private requestMediaDiscoverySurfaceRefresh(tabId: string, host: BrowserMediaDiscoveryHost): void {
-    if (!host.isActiveTab(tabId)) {
+    if (!host.isActiveTab(tabId) || !host.buildRuntimeContext().mediaResourcesPanelOpen ||
+      this.surfaceRefreshTimerByTab.has(tabId)) {
       return;
     }
-    this.cancelSurfaceRefresh(tabId);
     const delayMs = Math.max(
       0,
       Math.floor(host.resolveInteractionQuietDelayMs(MEDIA_DISCOVERY_SURFACE_REFRESH_COALESCE_MS))
@@ -1230,15 +1228,7 @@ export class BrowserMediaDiscoveryCoordinator {
     );
   }
 
-  private buildProjectionSummary(tabId: string): BrowserMediaDiscoveryProjectionSummary {
-    if (tabId.length <= 0) {
-      return {
-        mediaCandidateCount: 0,
-        projectedVideoCount: 0,
-        projectedResourceCount: 0
-      };
-    }
-    const snapshot = this.projectLegacyMediaSnapshot(tabId);
+  private buildProjectionSummary(snapshot: MediaDiscoveryTabSnapshot): BrowserMediaDiscoveryProjectionSummary {
     let projectedVideoCount = 0;
     let projectedResourceCount = 0;
     for (let i = 0; i < snapshot.records.length; i++) {

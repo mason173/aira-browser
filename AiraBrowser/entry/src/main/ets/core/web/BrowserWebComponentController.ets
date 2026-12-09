@@ -39,11 +39,21 @@ export interface BrowserWebComponentCapabilities {
 
 export interface BrowserWebHistoryTargetPreview {
   available: boolean;
+  redirectAtHistoryStart?: boolean;
   currentIndex: number;
   targetIndex: number;
   currentUrl: string;
   targetUrl: string;
 }
+
+interface BrowserWebBackAttempt {
+  preview: BrowserWebHistoryTargetPreview;
+  observeUntil: number;
+  returnedToSource: boolean;
+}
+
+// Bound the observation of an automatic return, not the time the user has to press Back again.
+const BACK_REDIRECT_OBSERVATION_MS: number = 10000;
 
 export interface BrowserWebComponentNavigationResult {
   handled: boolean;
@@ -152,13 +162,33 @@ export class BrowserWebComponentController {
   private tabId: string;
   private dialogStack: BrowserWebDialogKind[] = [];
   private restoringWebState: boolean = false;
+  private backAttempt: BrowserWebBackAttempt | undefined = undefined;
 
   constructor(tabId: string) {
     this.tabId = tabId;
   }
 
   setTabId(tabId: string): void {
+    this.clearBackAttempt();
     this.tabId = tabId;
+  }
+
+  clearBackAttempt(): void {
+    this.backAttempt = undefined;
+  }
+
+  observeHistoryCommit(url: string): void {
+    const attempt = this.backAttempt;
+    if (attempt === undefined) {
+      return;
+    }
+    if (!attempt.returnedToSource && Date.now() > attempt.observeUntil) {
+      this.clearBackAttempt();
+    } else if (url === attempt.preview.currentUrl) {
+      attempt.returnedToSource = true;
+    } else if (url !== attempt.preview.targetUrl || attempt.returnedToSource) {
+      this.clearBackAttempt();
+    }
   }
 
   setDialogVisible(kind: BrowserWebDialogKind, visible: boolean): void {
@@ -200,7 +230,10 @@ export class BrowserWebComponentController {
     };
   }
 
-  backward(host: BrowserWebComponentControllerHost): BrowserWebComponentNavigationResult {
+  backward(
+    host: BrowserWebComponentControllerHost,
+    preview?: BrowserWebHistoryTargetPreview
+  ): BrowserWebComponentNavigationResult {
     const dialogKind = this.peekDialog();
     if (dialogKind !== undefined) {
       const handled = host.handleWebDialogBack(this.tabId, dialogKind);
@@ -214,14 +247,16 @@ export class BrowserWebComponentController {
         errorMessage: ''
       };
     }
-    return this.navigateController(host, 'back');
+    return this.navigateController(host, 'back', preview);
   }
 
   forward(host: BrowserWebComponentControllerHost): BrowserWebComponentNavigationResult {
+    this.clearBackAttempt();
     return this.navigateController(host, 'forward');
   }
 
   stop(host: BrowserWebComponentControllerHost): BrowserWebComponentNavigationResult {
+    this.clearBackAttempt();
     const controller = this.resolveAttachedController(host);
     if (controller === undefined) {
       return this.buildUnavailableResult(host);
@@ -279,6 +314,7 @@ export class BrowserWebComponentController {
     if (controller === undefined) {
       return this.buildWebStateUnavailableResult(host);
     }
+    this.clearBackAttempt();
     this.restoringWebState = true;
     try {
       controller.restoreWebState(payload);
@@ -317,24 +353,48 @@ export class BrowserWebComponentController {
     }
     try {
       const currentIndex = entries.currentIndex;
-      const targetIndex = direction === 'back' ? currentIndex - 1 : currentIndex + 1;
-      if (targetIndex < 0 || targetIndex >= entries.size) {
+      if (currentIndex < 0 || currentIndex >= entries.size) {
         return emptyPreview;
       }
-      const currentItem = currentIndex >= 0 && currentIndex < entries.size
-        ? entries.getItemAtIndex(currentIndex)
-        : undefined;
+      const currentUrl = this.resolveHistoryItemUrl(entries.getItemAtIndex(currentIndex));
+      const targetIndex = direction === 'back' ? this.resolveBackTargetIndex(entries, currentUrl) : currentIndex + 1;
+      if (targetIndex < 0 || targetIndex >= entries.size) {
+        emptyPreview.redirectAtHistoryStart = targetIndex < 0 && currentIndex > 0;
+        return emptyPreview;
+      }
       const targetItem = entries.getItemAtIndex(targetIndex);
       return {
         available: true,
         currentIndex: currentIndex,
         targetIndex: targetIndex,
-        currentUrl: this.resolveHistoryItemUrl(currentItem),
+        currentUrl: currentUrl,
         targetUrl: this.resolveHistoryItemUrl(targetItem)
       };
     } catch (_error) {
       return emptyPreview;
     }
+  }
+
+  private resolveBackTargetIndex(entries: webview.BackForwardList, currentUrl: string): number {
+    const adjacentIndex = entries.currentIndex - 1;
+    const attempt = this.backAttempt;
+    if (!attempt?.returnedToSource) {
+      return adjacentIndex;
+    }
+    const previous = attempt.preview;
+    if (currentUrl !== previous.currentUrl || entries.currentIndex < previous.currentIndex ||
+      this.resolveHistoryItemUrl(entries.getItemAtIndex(previous.targetIndex)) !== previous.targetUrl) {
+      return adjacentIndex;
+    }
+    // Some redirectors append fresh entries on each round trip. Only cross those additional
+    // entries if they belong to the same observed pair.
+    for (let i = previous.currentIndex; i < entries.currentIndex; i++) {
+      const url = this.resolveHistoryItemUrl(entries.getItemAtIndex(i));
+      if (url !== currentUrl && url !== previous.targetUrl) {
+        return adjacentIndex;
+      }
+    }
+    return previous.targetIndex - 1;
   }
 
   onOverrideUrlLoading(request: WebResourceRequest, host: BrowserWebComponentControllerHost): boolean {
@@ -390,6 +450,11 @@ export class BrowserWebComponentController {
     request: BrowserWebComponentNavigationEventRequest,
     host: BrowserWebComponentControllerHost
   ): boolean {
+    const attempt = this.backAttempt;
+    if (attempt !== undefined && (attempt.returnedToSource || request.url !== attempt.preview.targetUrl) &&
+      this.startsUserNavigation(request)) {
+      this.clearBackAttempt();
+    }
     const specialDecision =
       host.handleSpecialNavigationAction(this.tabId, request.url, request.source, request.isMainFrame);
     if (specialDecision.action !== 'allow_web') {
@@ -499,6 +564,17 @@ export class BrowserWebComponentController {
     }
   }
 
+  private startsUserNavigation(request: BrowserWebComponentNavigationEventRequest): boolean {
+    if (!request.isMainFrame || !request.isRequestGesture) {
+      return false;
+    }
+    try {
+      return request.request?.isRedirect() !== true;
+    } catch (_error) {
+      return true;
+    }
+  }
+
   private accessController(
     host: BrowserWebComponentControllerHost,
     direction: BrowserWebHistoryDirection
@@ -512,7 +588,8 @@ export class BrowserWebComponentController {
 
   private navigateController(
     host: BrowserWebComponentControllerHost,
-    direction: BrowserWebHistoryDirection
+    direction: BrowserWebHistoryDirection,
+    preview?: BrowserWebHistoryTargetPreview
   ): BrowserWebComponentNavigationResult {
     if (!this.accessController(host, direction)) {
       return {
@@ -526,9 +603,19 @@ export class BrowserWebComponentController {
     if (controller === undefined) {
       return this.buildUnavailableResult(host);
     }
+    const previousAttempt = this.backAttempt;
     try {
       if (direction === 'back') {
-        controller.backward();
+        const step = preview?.available ? preview.targetIndex - preview.currentIndex : -1;
+        this.backAttempt = preview?.available && preview.currentUrl.length > 0 && preview.targetUrl.length > 0 &&
+          preview.currentUrl !== preview.targetUrl
+          ? { preview: preview, observeUntil: Date.now() + BACK_REDIRECT_OBSERVATION_MS, returnedToSource: false }
+          : undefined;
+        if (step < -1) {
+          controller.backOrForward(step);
+        } else {
+          controller.backward();
+        }
       } else {
         controller.forward();
       }
@@ -544,6 +631,7 @@ export class BrowserWebComponentController {
         errorMessage: ''
       };
     } catch (error) {
+      this.backAttempt = previousAttempt;
       return this.buildFailedResult(direction === 'back' ? '后退失败' : '前进失败', error);
     }
   }

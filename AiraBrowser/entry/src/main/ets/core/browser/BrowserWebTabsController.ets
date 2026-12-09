@@ -292,6 +292,10 @@ export class BrowserWebTabsController {
     return this.resolvePage(tabId)?.resolveHistoryTargetIntentUrl() ?? '';
   }
 
+  clearBackAttempt(tabId: string): void {
+    this.pagesByTabId[tabId]?.getComponentController().clearBackAttempt();
+  }
+
   refreshNavigationState(tabId: string): BrowserWebPageStateSnapshot | undefined {
     const page = this.resolvePage(tabId);
     if (page === undefined) {

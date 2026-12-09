@@ -616,6 +616,10 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
     this.loadingProgressCoordinator.cancelTimers();
   }
 
+  onExplicitUrlOpen(tabId: string): void {
+    this.dependencies.webTabsController.clearBackAttempt(tabId);
+  }
+
   primeNavigationVisualFeedback(
     tabId: string,
     targetUrl: string,

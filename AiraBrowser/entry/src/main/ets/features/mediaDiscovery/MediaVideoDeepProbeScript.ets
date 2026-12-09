@@ -1,3 +1,4 @@
+import { MEDIA_ELEMENT_RANKING_SCRIPT } from './MediaElementRankingScript';
 import { MEDIA_LOCATOR_TEXT_RUNTIME } from './MediaLocatorText';
 import { MEDIA_DURATION_PROBE_RUNTIME } from './MediaDurationProbeScript';
 import { MediaResourceDomSignal } from '../mediaDiscovery/MediaResourceClassificationModels';
@@ -1120,68 +1121,7 @@ const DEEP_PROBE_SCRIPT: string = `(function () {
       visit(root, 0, '');
     }
 
-    function collectMediaElements(root, output, depth) {
-      if (!root || depth > 3 || output.length >= 64) return;
-      try {
-        var elements = root.querySelectorAll ? root.querySelectorAll('video, audio') : [];
-        for (var index = 0; index < elements.length && output.length < 64; index++) {
-          output.push(elements[index]);
-        }
-        var frames = root.querySelectorAll ? root.querySelectorAll('iframe,frame') : [];
-        for (var frameIndex = 0; frameIndex < frames.length && output.length < 64; frameIndex++) {
-          try {
-            var doc = frames[frameIndex].contentDocument;
-            if (doc) {
-              collectMediaElements(doc, output, depth + 1);
-            }
-          } catch (e) {
-          }
-        }
-      } catch (e) {
-      }
-    }
-
-    function isVisibleMedia(el) {
-      try {
-        var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
-        var viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
-        var viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
-        return rect.width > 8 && rect.height > 8 &&
-          rect.bottom > 0 && rect.right > 0 &&
-          rect.top < viewportHeight && rect.left < viewportWidth;
-      } catch (e) {
-        return true;
-      }
-    }
-
-    function mediaArea(el) {
-      try {
-        var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
-        return Math.max(0, rect.width || 0) * Math.max(0, rect.height || 0);
-      } catch (e) {
-        return 0;
-      }
-    }
-
-    function scoreMedia(el) {
-      var score = mediaArea(el);
-      if (!el.paused && !el.ended) {
-        score += 1000000;
-      }
-      if ((el.currentTime || 0) > 0) {
-        score += 200000;
-      }
-      if ((el.readyState || 0) >= 2) {
-        score += 100000;
-      }
-      if ((el.videoWidth || 0) > 0 && (el.videoHeight || 0) > 0) {
-        score += 50000;
-      }
-      if (isVisibleMedia(el)) {
-        score += 10000;
-      }
-      return score;
-    }
+    ${MEDIA_ELEMENT_RANKING_SCRIPT}
 
     function mediaSignal(el) {
       return el.tagName && String(el.tagName).toLowerCase() === 'audio' ? 'audio_element' : 'video_element';
@@ -1601,12 +1541,7 @@ const DEEP_PROBE_SCRIPT: string = `(function () {
 
 __AIRA_XLPLAYER_LINES_RUNTIME_FRAGMENT__
 
-    function scanMediaElements() {
-      var elements = [];
-      collectMediaElements(document, elements, 0);
-      elements.sort(function (left, right) {
-        return scoreMedia(right) - scoreMedia(left);
-      });
+    function scanMediaElements(elements) {
       for (var i = 0; i < elements.length && i < 48; i++) {
         var el = elements[i];
         var signal = mediaSignal(el);
@@ -1751,15 +1686,10 @@ __AIRA_XLPLAYER_LINES_RUNTIME_FRAGMENT__
       return result.slice(-6);
     }
 
-    function collectPlaybackDiagnostics() {
+    function collectPlaybackDiagnostics(elements) {
       var mediaElements = [];
       var telegramKinds = [];
       var kindSeen = Object.create(null);
-      var elements = [];
-      collectMediaElements(document, elements, 0);
-      elements.sort(function (left, right) {
-        return scoreMedia(right) - scoreMedia(left);
-      });
       for (var i = 0; i < elements.length && i < 8; i++) {
         var el = elements[i];
         var mediaError = el.error || {};
@@ -1843,14 +1773,15 @@ __AIRA_XLPLAYER_LINES_RUNTIME_FRAGMENT__
       scanKnownGlobalConfigs();
     }
     if (allowStaticScan && strategyEnabled('vendor_adapters')) scanXlPlayerLinesEndpoint();
-    scanMediaElements();
+    var rankedMedia = collectRankedMediaElements(64);
+    scanMediaElements(rankedMedia);
     if (strategyEnabled('performance_entries')) scanPerformanceEntries();
     if (strategyEnabled('location')) scanTextForUrls(location.href || '', 'dom', 'location');
     if (strategyEnabled('inline_scripts')) scanInlineScripts();
     return JSON.stringify({
       ok: true,
       results: results.slice(0, 80),
-      diagnostics: collectPlaybackDiagnostics(),
+      diagnostics: collectPlaybackDiagnostics(rankedMedia),
       pendingAsyncWork: pendingAsyncWork
     });
   } catch (e) {

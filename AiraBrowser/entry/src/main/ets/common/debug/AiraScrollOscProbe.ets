@@ -1,3 +1,4 @@
+import { AIRA_ENABLE_SCROLL_DIAGNOSTICS } from '../config/AiraScrollDiagnostics';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const DOMAIN: number = 0x0000;
@@ -11,6 +12,9 @@ export class AiraScrollOscProbe {
   private static lastHeartbeatAt: number = 0;
 
   static markSource(sourceId: string, scrollY: number): void {
+    if (!AIRA_ENABLE_SCROLL_DIAGNOSTICS) {
+      return;
+    }
     AiraScrollOscProbe.lastSignBySource.set(sourceId, 0);
     hilog.info(
       DOMAIN,
@@ -33,6 +37,9 @@ export class AiraScrollOscProbe {
     contentTopPx: number,
     hostHeightPx: number
   ): void {
+    if (!AIRA_ENABLE_SCROLL_DIAGNOSTICS) {
+      return;
+    }
     hilog.info(
       DOMAIN,
       TAG,
@@ -62,6 +69,9 @@ export class AiraScrollOscProbe {
     reason: string,
     interaction: string
   ): void {
+    if (!AIRA_ENABLE_SCROLL_DIAGNOSTICS) {
+      return;
+    }
     const normalizedDelta = Number.isFinite(delta) ? delta : 0;
     const sign = normalizedDelta > 0 ? 1 : (normalizedDelta < 0 ? -1 : 0);
     const now = Date.now();

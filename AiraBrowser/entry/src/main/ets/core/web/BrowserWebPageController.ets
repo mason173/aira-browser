@@ -192,6 +192,7 @@ export class BrowserWebPageController {
       return;
     }
     this.isActiveState = false;
+    this.componentController.clearBackAttempt();
     this.clearHistoryTargetIntent(host, 'inactive');
     host.recordRuntimeEvent('web_page_inactive', `tab=${this.tabId}`, this.tabId);
     this.syncRuntimeOwnership(host, 'inactive');
@@ -219,6 +220,7 @@ export class BrowserWebPageController {
 
     if (attachmentStateChanged || webIdChanged) {
       this.runtimeGeneration += 1;
+      this.componentController.clearBackAttempt();
       this.clearHistoryTargetIntent(host, webIdChanged ? 'web_id_changed' : 'controller_attachment_changed');
     }
 
@@ -334,6 +336,7 @@ export class BrowserWebPageController {
     }
     this.clearHistoryTargetIntent(host, 'navigation_entry_committed');
     const normalizedUrl = url.trim();
+    this.componentController.observeHistoryCommit(normalizedUrl);
     this.isNavigationEntryCommittedState = true;
     if (normalizedUrl.length > 0) {
       this.lastCommitEntryUrl = normalizedUrl;
@@ -526,6 +529,9 @@ export class BrowserWebPageController {
     host.applyWebNavigationHelperMessage(direction === 'back' ? '正在后退' : '正在前进');
     const targetPreview = this.componentController.resolveHistoryTargetPreview(host, direction);
     const dialogWillConsumeBack = direction === 'back' && this.componentController.hasBackDialog();
+    if (!dialogWillConsumeBack && targetPreview.redirectAtHistoryStart) {
+      return this.buildUnavailableResult('not_available');
+    }
     const historyTargetUrl = !dialogWillConsumeBack && targetPreview.available
       ? targetPreview.targetUrl.trim()
       : '';
@@ -549,8 +555,9 @@ export class BrowserWebPageController {
     if (!dialogWillConsumeBack) {
       host.beginHistoryReturnQuietWindow(this.tabId, direction);
     }
-    const result: BrowserWebComponentNavigationResult =
-      direction === 'back' ? this.componentController.backward(host) : this.componentController.forward(host);
+    const result: BrowserWebComponentNavigationResult = direction === 'back'
+      ? this.componentController.backward(host, targetPreview)
+      : this.componentController.forward(host);
     if (!result.handled) {
       host.cancelPreparedNavigation(this.tabId);
       this.clearHistoryTargetIntent(host, 'command_unavailable');

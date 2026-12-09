@@ -21,6 +21,7 @@ function load(relativePath) {
     require(name) {
       if (name.endsWith('/AppResourceText')) return resources;
       if (name.endsWith('/MediaManifestModels')) return load('features/mediaDiscovery/MediaManifestModels.ets');
+      if (name.endsWith('/MediaResourceProjectionModels')) return load('features/mediaDiscovery/MediaResourceProjectionModels.ets');
       if (name.endsWith('/BrowserWindowRuntime')) return {
         BrowserWindowRuntime: { resolveActiveShellPresentationSurface: () => 'compact' }
       };
@@ -46,6 +47,44 @@ async function main() {
     try { await action(); console.log('PASS ' + name); }
     catch (error) { failures.push(name); console.error('FAIL ' + name + ': ' + error.message); }
   }
+
+  await check('resource discovery builds the current list when the sheet actually opens', () => {
+    const { BrowserMediaDiscoverySurfaceCoordinator } = load('core/browser/media/BrowserMediaDiscoverySurfaceCoordinator.ets');
+    const { BrowserMediaResourceSessionCoordinator } = load('core/browser/BrowserMediaResourceSessionCoordinator.ets');
+    const coordinator = Object.create(BrowserMediaDiscoveryCoordinator.prototype);
+    const session = Object.create(BrowserMediaResourceSessionCoordinator.prototype);
+    const runtime = { fullAppServiceMode: true, webVideoTakeoverEnabled: true, mediaResourcesPanelOpen: false };
+    const host = { resolveActiveTabId: () => 'gallery', buildRuntimeContext: () => runtime, isActiveTab: () => true,
+      resolveInteractionQuietDelayMs: () => 0, applyMediaDiscoverySurfaceState: state => { published = state; } };
+    let published, available = 1, reads = 0, scans = 0;
+    coordinator.resourceDomScanState = { inProgress: false };
+    coordinator.surfaceRefreshTimerByTab = new Map();
+    coordinator.projectLegacyMediaSnapshot = () => { reads++; return { tabId: 'gallery', records: [], available }; };
+    coordinator.surfaceCoordinator = new BrowserMediaDiscoverySurfaceCoordinator({
+      projectResourceList: snapshot => ({ items: [{ id: snapshot.available }], counts: { all: 1, video: 0 } })
+    });
+    coordinator.logMediaSurface = () => {};
+    coordinator.runManualResourceScanForActiveTab = () => { scans++; };
+    session.mediaDiscoveryCoordinator = coordinator;
+    session.mediaDiscoveryHost = host;
+    session.applyManifestParseState = () => {};
+    session.config = {};
+    session.transientSurfaceCoordinator = { present() {} }; // Queued behind another sheet.
+
+    coordinator.refreshActiveMediaDiscoverySurface(host);
+    session.openResources();
+    available = 2;
+    coordinator.requestMediaDiscoverySurfaceRefresh('gallery', host);
+    assert.equal(reads, 0);
+    assert.equal(scans, 0);
+    runtime.mediaResourcesPanelOpen = true;
+    session.handleTransientSurfaceUpdate({ lane: 'custom_bottom', surfaceId: 'resource_candidates', reason: 'present' });
+    assert.equal(scans, 1);
+    assert.equal(published.resourceListItems[0].id, 2);
+    available = 3;
+    coordinator.requestMediaDiscoverySurfaceRefresh('gallery', host);
+    assert.equal(published.resourceListItems[0].id, 3);
+  });
 
   await check('sniffed extensionless HLS keeps its format and captured request context', () => {
     const request = media.buildResourceDownloadPromptRequest({

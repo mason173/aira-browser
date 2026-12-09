@@ -95,6 +95,7 @@ interface BrowserWebLoadUserAgentRuntimeContext {
 }
 
 export interface BrowserWebLoadLifecycleApplication extends BrowserRuntimeNavigationRecoveryApplication {
+  onExplicitUrlOpen: (tabId: string) => void;
   primeNavigationVisualFeedback: (
     tabId: string,
     targetUrl: string,
@@ -272,6 +273,7 @@ export class BrowserWebLoadRuntimeCoordinator implements BrowserWebLoadExecution
   executeOpenResolvedUrl(
     result: BrowserOpenResolvedUrlApplicationResult
   ): BrowserOpenResolvedUrlExecutionResult {
+    this.dependencies.resolveLifecycleApplication().onExplicitUrlOpen(result.tabId);
     const diagnosticId = ++this.diagnosticOpenResolvedUrlSequence;
     const diagnosticStartedAt = Date.now();
     hilog.info(

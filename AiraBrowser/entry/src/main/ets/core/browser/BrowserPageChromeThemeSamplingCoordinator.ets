@@ -1,3 +1,4 @@
+import { AIRA_ENABLE_SCROLL_DIAGNOSTICS } from '../../common/config/AiraScrollDiagnostics';
 import { UIContext } from '@kit.ArkUI';
 import {
   BrowserPageChromeThemeProbe,
@@ -130,7 +131,9 @@ export class BrowserPageChromeThemeSamplingCoordinator {
     this.scheduleScriptProbeWithDelay(tabId, DEFERRED_SCRIPT_PROBE_DELAY_MS);
     // Temporary [DEBUG-load-scroll-jank-7c4d] probe: this is the load-finished / page-end entry
     // point, so it is where the "page appeared, then the first swipe stutters" window opens.
-    this.startLoadScrollJankWindow();
+    if (AIRA_ENABLE_SCROLL_DIAGNOSTICS) {
+      this.startLoadScrollJankWindow();
+    }
   }
 
   private startLoadScrollJankWindow(): void {

@@ -16,6 +16,9 @@ const MIXED_CONTENT_IMAGE_UPGRADE_SCRIPT: string = `
 
   function upgradeSourceSet(value) {
     var text = String(value);
+    if (!/http:\\/\\//i.test(text)) {
+      return value;
+    }
     var upgraded = '';
     var index = 0;
     while (index < text.length) {

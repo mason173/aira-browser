@@ -57,39 +57,76 @@ interface MediaDiscoveryRecordMutation {
   validationRelevantChange: boolean;
 }
 
+interface MediaDiscoveryTabRecords {
+  ranked: MediaDiscoveryCandidateRecord[];
+  byIdentity: Map<string, MediaDiscoveryCandidateRecord>;
+  resourceCount: number;
+  videoCount: number;
+}
+
+function compareRank(left: MediaDiscoveryCandidateRecord, right: MediaDiscoveryCandidateRecord): number {
+  return right.candidate.confidence - left.candidate.confidence ||
+    right.candidate.lastSeenAt - left.candidate.lastSeenAt;
+}
+
 export class MediaDiscoveryStore {
   private identityService: MediaCandidateIdentityService = new MediaCandidateIdentityService();
   private scoring: MediaCandidateScoring = new MediaCandidateScoring();
   private validationFingerprintService: MediaCandidateValidationFingerprintService =
     new MediaCandidateValidationFingerprintService();
-  private recordsByTab: Map<string, MediaDiscoveryCandidateRecord[]> = new Map();
+  private recordsByTab: Map<string, MediaDiscoveryTabRecords> = new Map();
   private nextSequence: number = 1;
 
   ingestSignals(input: MediaSignalBatch): MediaDiscoveryStoreSummary {
-    const records = this.recordsByTab.get(input.tabId)?.slice() ?? [];
-    const identityIndexes = this.collectIdentityIndexes(records);
+    let tab = this.recordsByTab.get(input.tabId);
+    if (tab === undefined) {
+      tab = {
+        ranked: [],
+        byIdentity: new Map<string, MediaDiscoveryCandidateRecord>(),
+        resourceCount: 0,
+        videoCount: 0
+      };
+      if (input.signals.length > 0) {
+        this.recordsByTab.set(input.tabId, tab);
+      }
+    }
+    const single = input.signals.length === 1;
     let presentationRelevantChange = false;
     let validationRelevantChange = false;
     for (let i = 0; i < input.signals.length; i++) {
       const build = this.buildFromSignal(input.signals[i]);
-      const mutation = this.upsertRecord(records, identityIndexes, build.identity.idKey, build.candidate);
+      const mutation = this.upsertRecord(tab, build.identity.idKey, build.candidate, single);
       presentationRelevantChange = presentationRelevantChange || mutation.presentationRelevantChange;
       validationRelevantChange = validationRelevantChange || mutation.validationRelevantChange;
     }
-    this.sortAndStoreTab(input.tabId, records);
-    return this.buildSummary(input.tabId, records, presentationRelevantChange, validationRelevantChange);
+    // Keep all evidence in a multi-signal probe until its duplicates have merged.
+    if (input.signals.length > 1) {
+      tab.ranked.sort(compareRank);
+    }
+    while (tab.ranked.length > MAX_MEDIA_CANDIDATES_PER_TAB) {
+      const evicted = tab.ranked.pop()!;
+      tab.byIdentity.delete(evicted.identityKey);
+      this.adjustCounts(tab, evicted.candidate, -1);
+    }
+    return {
+      tabId: input.tabId,
+      candidateCount: tab.ranked.length,
+      resourceRecordCount: tab.resourceCount,
+      videoRecordCount: tab.videoCount,
+      presentationRelevantChange: presentationRelevantChange,
+      validationRelevantChange: validationRelevantChange
+    };
   }
 
   getTabSnapshot(tabId: string): MediaDiscoveryTabSnapshot {
-    const records = this.recordsByTab.get(tabId) ?? [];
     return {
       tabId: tabId,
-      records: records.slice()
+      records: this.recordsByTab.get(tabId)?.ranked.slice() ?? []
     };
   }
 
   listValidationTargets(tabId: string, now: number): MediaCandidate[] {
-    const records = this.recordsByTab.get(tabId) ?? [];
+    const records = this.recordsByTab.get(tabId)?.ranked ?? [];
     const targets: MediaCandidate[] = [];
     for (let i = 0; i < records.length; i++) {
       const candidate = records[i].candidate;
@@ -138,34 +175,63 @@ export class MediaDiscoveryStore {
   }
 
   private upsertRecord(
-    records: MediaDiscoveryCandidateRecord[],
-    identityIndexes: Map<string, number>,
+    tab: MediaDiscoveryTabRecords,
     identityKey: string,
-    candidate: MediaCandidate
+    candidate: MediaCandidate,
+    single: boolean
   ): MediaDiscoveryRecordMutation {
-    const existingIndex = identityIndexes.get(identityKey);
-    if (existingIndex !== undefined) {
-      const current = records[existingIndex].candidate;
+    const existing = tab.byIdentity.get(identityKey);
+    if (existing !== undefined) {
+      const current = existing.candidate;
+      const priorConfidence = current.confidence;
+      const priorLastSeen = current.lastSeenAt;
       const presentationFingerprint = this.buildPresentationFingerprint(current);
-      const validationFingerprint = this.buildValidationFingerprint(current);
-      const validationRetryDue = this.shouldValidateCandidate(current, Date.now());
-      this.mergeRecord(records[existingIndex], candidate);
+      this.adjustCounts(tab, current, -1);
+      this.mergeRecord(existing, candidate);
+      this.adjustCounts(tab, current, 1);
+      const rankChanged = priorConfidence !== current.confidence || priorLastSeen !== current.lastSeenAt;
+      if (single && rankChanged) {
+        this.updateRank(tab.ranked, tab.ranked.indexOf(existing));
+      }
       return {
-        presentationRelevantChange:
-          presentationFingerprint !== this.buildPresentationFingerprint(current),
-        validationRelevantChange:
-          validationRetryDue || validationFingerprint !== this.buildValidationFingerprint(current)
+        presentationRelevantChange: presentationFingerprint !== this.buildPresentationFingerprint(current),
+        validationRelevantChange: this.shouldValidateCandidate(current, Date.now())
       };
     }
-    identityIndexes.set(identityKey, records.length);
-    records.push({
+    const record: MediaDiscoveryCandidateRecord = {
       identityKey: identityKey,
       candidate: candidate
-    });
+    };
+    tab.byIdentity.set(identityKey, record);
+    tab.ranked.push(record);
+    this.adjustCounts(tab, candidate, 1);
+    if (single) {
+      this.updateRank(tab.ranked, tab.ranked.length - 1);
+    }
     return {
       presentationRelevantChange: true,
-      validationRelevantChange: true
+      validationRelevantChange: this.shouldValidateCandidate(candidate, Date.now())
     };
+  }
+
+  // A merge only increases confidence or lastSeenAt. Keep earlier records ahead on ties.
+  private updateRank(records: MediaDiscoveryCandidateRecord[], index: number): void {
+    const record = records[index];
+    if (index === 0 || compareRank(records[index - 1], record) <= 0) {
+      return;
+    }
+    let low = 0;
+    let high = index;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (compareRank(records[middle], record) <= 0) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    records.splice(index, 1);
+    records.splice(low, 0, record);
   }
 
   private buildPresentationFingerprint(candidate: MediaCandidate): string {
@@ -572,16 +638,8 @@ export class MediaDiscoveryStore {
     return current !== undefined && Number.isFinite(current) && current > 0 ? current : undefined;
   }
 
-  private collectIdentityIndexes(records: MediaDiscoveryCandidateRecord[]): Map<string, number> {
-    const indexes: Map<string, number> = new Map();
-    for (let i = 0; i < records.length; i++) {
-      indexes.set(records[i].identityKey, i);
-    }
-    return indexes;
-  }
-
   private findCandidate(tabId: string, candidateId: string): MediaCandidate | undefined {
-    const records = this.recordsByTab.get(tabId);
+    const records = this.recordsByTab.get(tabId)?.ranked;
     if (records === undefined) {
       return undefined;
     }
@@ -711,23 +769,6 @@ export class MediaDiscoveryStore {
     return lower.indexOf('http://') === 0 || lower.indexOf('https://') === 0;
   }
 
-  private sortAndStoreTab(tabId: string, records: MediaDiscoveryCandidateRecord[]): void {
-    records.sort((a: MediaDiscoveryCandidateRecord, b: MediaDiscoveryCandidateRecord): number => {
-      if (b.candidate.confidence !== a.candidate.confidence) {
-        return b.candidate.confidence - a.candidate.confidence;
-      }
-      return b.candidate.lastSeenAt - a.candidate.lastSeenAt;
-    });
-    if (records.length > MAX_MEDIA_CANDIDATES_PER_TAB) {
-      records.length = MAX_MEDIA_CANDIDATES_PER_TAB;
-    }
-    if (records.length > 0) {
-      this.recordsByTab.set(tabId, records);
-    } else {
-      this.recordsByTab.delete(tabId);
-    }
-  }
-
   private copyEvidence(source: MediaEvidence[]): MediaEvidence[] {
     const evidence: MediaEvidence[] = [];
     for (let i = 0; i < source.length; i++) {
@@ -750,37 +791,15 @@ export class MediaDiscoveryStore {
     return hints;
   }
 
-  private buildSummary(
-    tabId: string,
-    records: MediaDiscoveryCandidateRecord[],
-    presentationRelevantChange: boolean,
-    validationRelevantChange: boolean
-  ): MediaDiscoveryStoreSummary {
-    let resourceRecordCount = 0;
-    let videoRecordCount = 0;
-    for (let i = 0; i < records.length; i++) {
-      const candidate = records[i].candidate;
-      if (candidate.family !== 'unknown') {
-        resourceRecordCount += 1;
-      }
-      if (candidate.family === 'video' ||
-        candidate.family === 'manifest' ||
-        candidate.kind === 'hls' ||
-        candidate.kind === 'dash' ||
-        candidate.kind === 'mp4' ||
-        candidate.kind === 'webm' ||
-        this.hasVideoAcquisition(candidate)) {
-        videoRecordCount += 1;
-      }
+  private adjustCounts(tab: MediaDiscoveryTabRecords, candidate: MediaCandidate, delta: number): void {
+    if (candidate.family !== 'unknown') {
+      tab.resourceCount += delta;
     }
-    return {
-      tabId: tabId,
-      candidateCount: records.length,
-      resourceRecordCount: resourceRecordCount,
-      videoRecordCount: videoRecordCount,
-      presentationRelevantChange: presentationRelevantChange,
-      validationRelevantChange: validationRelevantChange
-    };
+    if (candidate.family === 'video' || candidate.family === 'manifest' ||
+      candidate.kind === 'hls' || candidate.kind === 'dash' || candidate.kind === 'mp4' ||
+      candidate.kind === 'webm' || this.hasVideoAcquisition(candidate)) {
+      tab.videoCount += delta;
+    }
   }
 
   private hasVideoAcquisition(candidate: MediaCandidate): boolean {
