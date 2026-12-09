@@ -74,6 +74,7 @@ interface AiraCloudHistoryApiResponseBody {
   code?: string;
   message?: string;
   status?: number;
+  retryAfterMs?: number;
   acknowledgements?: HistorySyncMutationAcknowledgement[];
   changes?: HistorySyncChange[];
   nextCursor?: number;
@@ -89,6 +90,19 @@ interface AiraCloudHistoryApiResponseBody {
 
 interface AiraCloudHistoryApiResponseEnvelope extends AiraCloudHistoryApiResponseBody {
   body?: Object | string;
+}
+
+function readHistoryRetryAfterMs(headers: Object): number {
+  const name = Object.keys(headers).find((key: string): boolean => key.toLowerCase() === 'retry-after');
+  if (name === undefined) {
+    return 0;
+  }
+  const value = String((headers as Record<string, string>)[name]).trim();
+  if (/^\d+$/.test(value)) {
+    return Number(value) * 1000;
+  }
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : 0;
 }
 
 class NetworkAiraCloudHistoryApiHttpAdapter implements AiraCloudHistoryApiHttpAdapter {
@@ -114,19 +128,24 @@ class NetworkAiraCloudHistoryApiHttpAdapter implements AiraCloudHistoryApiHttpAd
         },
         extraData: JSON.stringify(body)
       });
-      if (response.responseCode < 200 || response.responseCode >= 300) {
-        const responseBody = `${response.result ?? ''}`.trim();
-        if (responseBody.length > 0) {
-          return responseBody;
-        }
+      const retryAfterMs = readHistoryRetryAfterMs(response.header);
+      const responseBody = response.result as string | Object;
+      const failed = response.responseCode < 200 || response.responseCode >= 300;
+      if (failed && (responseBody === undefined || responseBody === null || String(responseBody).trim().length === 0)) {
         return {
           ok: false,
           code: 'http_error',
           message: `Aira 云历史记录同步请求失败（${response.responseCode}）。`,
-          status: response.responseCode
+          status: response.responseCode,
+          retryAfterMs: retryAfterMs
         } as AiraCloudHistoryApiResponseBody;
       }
-      return response.result as string | Object | null | undefined;
+      if (failed || retryAfterMs > 0) {
+        return {
+          body: responseBody, status: response.responseCode, retryAfterMs: retryAfterMs
+        } as AiraCloudHistoryApiResponseEnvelope;
+      }
+      return responseBody;
     } finally {
       request.destroy();
     }
@@ -136,10 +155,12 @@ class NetworkAiraCloudHistoryApiHttpAdapter implements AiraCloudHistoryApiHttpAd
 export class HistorySyncRemoteError extends Error {
   readonly code: string;
   readonly status: number;
+  readonly retryAfterMs: number;
 
-  constructor(code: string, message: string, status: number = 0) {
+  constructor(code: string, message: string, status: number = 0, retryAfterMs: number = 0) {
     super(message);
     this.code = code;
+    this.retryAfterMs = retryAfterMs;
     this.status = Number.isFinite(status) ? Math.max(0, Math.floor(status)) : 0;
   }
 }
@@ -276,7 +297,8 @@ export class NetworkAiraCloudHistoryRemoteStore implements AiraCloudHistoryRemot
         throw new HistorySyncRemoteError(
           (response.code ?? 'history_sync_failed').trim(),
           response.message ?? 'Aira 云历史记录同步暂时失败。',
-          response.status ?? 0
+          response.status ?? 0,
+          response.retryAfterMs ?? 0
         );
       }
       return response;
@@ -320,20 +342,20 @@ export class NetworkAiraCloudHistoryRemoteStore implements AiraCloudHistoryRemot
   }
 
   private parseResponseObject(value: Object): AiraCloudHistoryApiResponseBody {
-    const raw = value as AiraCloudHistoryApiResponseEnvelope;
-    if (typeof raw.body === 'string') {
-      try {
-        return JSON.parse(raw.body) as AiraCloudHistoryApiResponseBody;
-      } catch (_error) {
-        return {
-          ok: false,
-          code: 'invalid_response_body',
-          message: 'Aira 云历史记录同步返回的 body 无法解析。'
-        };
-      }
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      return { ok: false, code: 'invalid_response', message: 'Aira 云历史记录同步返回的数据无效。' };
     }
-    if (raw.body !== undefined && raw.body !== null && typeof raw.body === 'object') {
-      return raw.body as AiraCloudHistoryApiResponseBody;
+    const raw = value as AiraCloudHistoryApiResponseEnvelope;
+    if (raw.body !== undefined && raw.body !== null) {
+      const payload = this.parseResponseValue(raw.body);
+      if (raw.status !== undefined && (raw.status < 200 || raw.status >= 300)) {
+        payload.ok = false;
+        payload.status = raw.status === 401 || raw.status === 429 ? raw.status : (payload.status ?? raw.status);
+      }
+      if (raw.retryAfterMs !== undefined) {
+        payload.retryAfterMs = raw.retryAfterMs;
+      }
+      return payload;
     }
     return raw;
   }

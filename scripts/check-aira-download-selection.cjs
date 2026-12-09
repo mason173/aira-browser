@@ -65,10 +65,12 @@ test('active and completed menus lead with multi-select, including optimistic pa
   for (const status of ['running', 'paused']) {
     assert.equal(model.buildOptimisticMenuActions(status)[0].action, 'enter_selection');
   }
-  const completed = model.buildRowMenuActions(['save_to_system', 'open_file', 'open_location', 'remove_record'],
+  const completed = model.buildRowMenuActions(['save_to_system', 'open_file', 'open_location', 'share_file', 'remove_record'],
     'completed', 'open_file');
   assert.equal(completed.map(item => item.action).join(','),
-    'enter_selection,save_to_system,open_location,remove_record,delete_task_and_file,copy_link');
+    'enter_selection,save_to_system,open_location,share_file,remove_record,delete_task_and_file,copy_link');
+  assert.equal(completed.find(item => item.action === 'open_location').label, '在文件夹中显示');
+  assert.equal(completed.find(item => item.action === 'share_file').label, '分享');
 });
 
 test('pause touches only selected, currently supported downloads', async () => {
@@ -114,6 +116,77 @@ function method(source, name) {
   assert.ok(match, `missing production method ${name}`);
   return match[0];
 }
+const popupSource = read('app/components/browser/BrowserLargeScreenDownloadPopover.ets');
+test('completed popup buttons reveal and share the file; the row opens it', async () => {
+  const file = 'file://docs/storage/Users/currentUser/Download/My%20file.pdf';
+  const directory = file.slice(0, file.lastIndexOf('/'));
+  const calls = [];
+  let rejectFileTarget = false;
+  const context = {
+    async openLink(link, { parameters }) {
+      assert.equal(link, 'filemanager://openDirectory');
+      calls.push(['locate', parameters.fileUri]);
+      if (rejectFileTarget && parameters.fileUri === file) throw Error('Directory target required');
+    }
+  };
+  const domain = evaluate(read('domain/download/DownloadTypes.ets'));
+  const { DownloadRecentRecordsViewModel } = evaluate(read('core/download/DownloadRecentRecordsViewModel.ets'), {
+    require(id) {
+      if (id.endsWith('/DownloadTypes')) return domain;
+      return { RecentlyClosedRecordTimeViewModel: class {} };
+    }
+  });
+  const recent = new DownloadRecentRecordsViewModel();
+  const completed = { status: 'completed', persistence: { finalFileUri: file } };
+  const leading = recent.leadingHoverAction(completed);
+  const trailing = recent.trailingHoverAction(completed.status);
+  assert.equal(leading, 'open_location');
+  assert.equal(trailing, 'share_file');
+  assert.equal(recent.leadingHoverAction({ status: 'completed', persistence: {} }), '');
+  const rowMethods = ['resolveHoverIcon', 'resolveHoverLabel'].map(name => method(popupSource, name)).join('\n');
+  const { Row } = evaluate(`export class Row { ${rowMethods} }`, { resolveAppResourceText: resourceText });
+  const row = new Row();
+  assert.equal(row.resolveHoverIcon(leading), 'sys.symbol.folder');
+  assert.equal(row.resolveHoverLabel(leading), '在文件夹中显示');
+  assert.equal(row.resolveHoverIcon(trailing), 'sys.symbol.rectangle_and_arrowshape_turn_up_right');
+  assert.equal(row.resolveHoverLabel(trailing), '分享文件');
+  const { DownloadFollowupService } = evaluate(read('services/download/DownloadFollowupService.ets'), {
+    require(id) {
+      if (id.endsWith('/DownloadTypes')) return domain;
+      if (id.endsWith('/AppRuntimeContext')) return { AppRuntimeContext: { getUIAbilityContext: () => context } };
+      if (id === '@kit.CoreFileKit') return { fileUri: { FileUri: class {
+        constructor(uri) { assert.equal(uri, file); }
+        getFullDirectoryUri() { return directory; }
+      } } };
+      return {};
+    }
+  });
+  const service = new DownloadFollowupService({});
+  const record = { suggestedFileName: 'My file.pdf', finalFileUri: file };
+  service.shareFileUri = async uri => { calls.push(['share', uri]); };
+  service.tryOpenPreview = async uri => { calls.push(['open', uri]); return true; };
+  const operations = {
+    openLocationForBoundary: () => service.openLocation(record),
+    shareFileForBoundary: () => service.shareFile(record),
+    openFileForBoundary: () => service.openFile(record)
+  };
+  const { Popup } = evaluate(`export class Popup { ${method(popupSource, 'performAction')} }`, {
+    sharedDownloadRuntimeService: operations, resolveAppResourceText: resourceText
+  });
+  const popup = new Popup();
+  popup.boundaryFor = () => boundary;
+  let pending;
+  popup.finishControl = result => { pending = result; };
+  for (const action of [leading, trailing, 'open_file']) {
+    popup.performAction({}, action);
+    assert.equal((await pending).success, true);
+  }
+  assert.deepEqual(calls.splice(0), [['locate', file], ['share', file], ['open', file]]);
+  rejectFileTarget = true;
+  assert.equal((await service.openLocation(record)).success, true);
+  assert.deepEqual(calls, [['locate', file], ['locate', directory]]);
+});
+
 const screenSource = read('app/components/browser/BrowserDownloadManagementScreen.ets');
 const screenMethods = ['collectSelectableRows', 'canEnterSelectionMode', 'enterSelectionMode', 'exitSelectionMode',
   'isRowSelected', 'setRowSelected', 'toggleRowSelection', 'selectAllVisibleRows', 'pruneSelectionToVisibleRows',

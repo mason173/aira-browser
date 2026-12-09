@@ -14329,6 +14329,82 @@
       "value": "切换到 %1$s"
     },
     {
+      "name": "settings_cache_cleanup_title",
+      "value": "清理缓存"
+    },
+    {
+      "name": "settings_cache_cleanup_composition",
+      "value": "缓存构成"
+    },
+    {
+      "name": "settings_cache_cleanup_measured",
+      "value": "已统计缓存"
+    },
+    {
+      "name": "settings_cache_cleanup_reader",
+      "value": "阅读配图"
+    },
+    {
+      "name": "settings_cache_cleanup_actions",
+      "value": "图片临时文件"
+    },
+    {
+      "name": "settings_cache_cleanup_details",
+      "value": "缓存明细"
+    },
+    {
+      "name": "settings_cache_cleanup_web",
+      "value": "网页缓存"
+    },
+    {
+      "name": "settings_cache_cleanup_web_unknown",
+      "value": "大小未知 · 可清理"
+    },
+    {
+      "name": "settings_cache_cleanup_protected",
+      "value": "清理会保留书签、历史记录、登录状态、下载和离线网页。"
+    },
+    {
+      "name": "settings_cache_cleanup_in_use",
+      "value": "其中 %1$s 正在使用，使用结束后会自动回收。"
+    },
+    {
+      "name": "settings_cache_cleanup_loading",
+      "value": "正在统计…"
+    },
+    {
+      "name": "settings_cache_cleanup_measure_error",
+      "value": "无法读取缓存大小"
+    },
+    {
+      "name": "settings_cache_cleanup_cleaning",
+      "value": "正在清理…"
+    },
+    {
+      "name": "settings_cache_cleanup_done",
+      "value": "已清理"
+    },
+    {
+      "name": "settings_cache_cleanup_released",
+      "value": "已清理网页缓存，另释放图片缓存 %1$s。"
+    },
+    {
+      "name": "settings_cache_cleanup_web_done",
+      "value": "已清理网页缓存。"
+    },
+    {
+      "name": "settings_cache_cleanup_failed",
+      "value": "部分缓存未能清理，请重试。"
+    },
+    {
+      "name": "settings_cache_cleanup_private",
+      "value": "请在常规浏览中管理应用缓存。"
+    },
+    {
+      "name": "settings_cache_cleanup_refresh",
+      "value": "重新统计"
+    },
+    {
       "name": "settings_privacy_protection_title",
       "value": "隐私防护"
     },
@@ -14514,7 +14590,7 @@
     },
     {
       "name": "settings_privacy_protection_clear_dialog_message",
-      "value": "时间范围适用于历史记录和最近关闭；Cookie、缓存、站点存储按系统 Web 能力清除全部。"
+      "value": "时间范围适用于历史记录和最近关闭。Cookie、缓存和站点存储会按所选类别全部清除。"
     },
     {
       "name": "settings_privacy_protection_time_range",
@@ -14590,7 +14666,7 @@
     },
     {
       "name": "settings_privacy_protection_item_cache_summary",
-      "value": "网页资源缓存"
+      "value": "网页资源、阅读配图和图片分享临时文件"
     },
     {
       "name": "settings_privacy_protection_item_site_storage",
@@ -20309,6 +20385,14 @@
       "value": "完成时间未知"
     },
     {
+      "name": "download_action_share_file",
+      "value": "分享文件"
+    },
+    {
+      "name": "download_share_failed",
+      "value": "暂时无法分享此文件。"
+    },
+    {
       "name": "download_action_save_system",
       "value": "保存到系统下载"
     },
@@ -22258,7 +22342,7 @@
     },
     {
       "name": "site_data_failure_cache",
-      "value": "网页缓存：%1$s"
+      "value": "缓存：%1$s"
     },
     {
       "name": "site_data_failure_permissions",

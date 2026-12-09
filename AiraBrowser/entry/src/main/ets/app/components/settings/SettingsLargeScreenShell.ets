@@ -50,6 +50,7 @@ import {
   BrowserDownloadSettingsOptionScreen,
   BrowserDownloadSettingsSubpage
 } from '../browser/BrowserDownloadSettingsScreen';
+import { CacheCleanupContent } from './CacheCleanupContent';
 import { LocalBackupScreen } from '../backup/LocalBackupScreen';
 import { BrowserToolbarCustomizationScreen } from './BrowserToolbarCustomizationScreen';
 import { resourceStrPresent } from '../../../core/browser/BrowserBottomPanelText';
@@ -705,7 +706,14 @@ export struct SettingsLargeScreenShell {
 
   @Builder
   private buildEmbeddedSubpagePanel() {
-    if (this.snapshot.navigationSnapshot.activePanelKind === 'local_backup') {
+    if (this.snapshot.navigationSnapshot.activePanelKind === 'cache_cleanup') {
+      SettingsPresentationScrollBody({ desktopPresentation: true, topPadding: 16 }) {
+        CacheCleanupContent({
+          dataScope: this.snapshot.boundary.dataScope,
+          privacyMode: this.snapshot.boundary.privacyMode
+        })
+      }
+    } else if (this.snapshot.navigationSnapshot.activePanelKind === 'local_backup') {
       LocalBackupScreen({
         embedded: true,
         desktopPresentation: true,

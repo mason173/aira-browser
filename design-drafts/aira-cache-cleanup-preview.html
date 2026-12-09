@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>Aira · 缓存清理设计预览</title>
+<style>
+:root{--paper:#f5f5f2;--ink:#202627;--muted:#5b6464;--hair:#d5d8d4;--sans:-apple-system,BlinkMacSystemFont,"Helvetica Neue","PingFang SC","Microsoft YaHei",sans-serif;--mono:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none;-webkit-tap-highlight-color:transparent}
+button:focus-visible,a:focus-visible{outline:3px solid #1974d8;outline-offset:3px}
+button:disabled{cursor:default}
+[hidden]{display:none!important}
+svg{display:block}
+.icon{width:1.2em;height:1.2em;flex:none;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
+.wrapper{width:min(1264px,100%);margin-inline:auto;padding-inline:clamp(16px,4vw,64px)}
+.brandbar{display:flex;align-items:center;justify-content:space-between;min-height:65px;border-bottom:1px solid var(--hair)}
+.brand{display:flex;align-items:center;gap:9px;font-size:22px;font-weight:710;letter-spacing:-.055em}
+.brand img{display:block;width:27px;height:27px}
+.brand small{margin-left:7px;padding-left:14px;border-left:1px solid #aeb5b2;color:#5d6565;font-size:13px;font-weight:550;letter-spacing:.02em}
+.reset{display:inline-flex;align-items:center;gap:7px;color:#4b5456;font-size:13px;padding:9px 0 9px 10px}
+.reset:hover{text-decoration:underline}
+.intro{display:flex;justify-content:space-between;align-items:flex-end;gap:20px;margin:32px 0 27px}
+.intro h1{font-size:clamp(30px,3.3vw,47px);letter-spacing:-.065em;line-height:1.15;margin:0 0 9px;font-weight:680}
+.intro p{color:var(--muted);font-size:13px;margin:0}
+.views{display:flex;flex:none;gap:2px;padding:4px;background:#e8eae6;border:1px solid #d9dcd6;border-radius:13px}
+.views button{font-size:12px;font-weight:570;color:#56605f;min-height:32px;border-radius:9px;padding:0 13px;white-space:nowrap}
+.views button[aria-pressed="true"]{background:white;color:#182223;box-shadow:0 1px 4px #15211d24}
+.gallery{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(15px,2.8vw,42px);align-items:start;padding-bottom:38px}
+.gallery.solo{grid-template-columns:minmax(265px,390px);justify-content:center}
+.variant{container-type:inline-size;min-width:0;--primary:#124dd3;--main:#285ce7;--second:#92c5ff;--screen:#f4f6fa;--panel:#fff;--sub:#566375;--rule:#e2e6ef;--chip:#e7edfd;--pulse:#dbe8ff}
+.variant.bars{--primary:#2a5946;--main:#3a7057;--second:#9dbd68;--screen:#f6f7f1;--sub:#58695a;--rule:#dfe5d8;--chip:#e4eddd;--pulse:#e8efde}
+.variant.trend{--primary:#41329c;--main:#6653cc;--second:#b5abec;--screen:#f6f5fa;--sub:#645f75;--rule:#e4e1ec;--chip:#ede9fa;--pulse:#ece8fe}
+.caption{display:flex;align-items:center;gap:10px;margin:0 0 13px}
+.caption-icon{display:grid;place-items:center;background:var(--chip);color:var(--primary);border-radius:11px;width:40px;height:40px;flex:none}
+.caption-icon .icon{width:23px;height:23px}
+.caption h2{font-size:18px;letter-spacing:-.04em;line-height:1.3;margin:0}
+.caption p{margin:2px 0 0;color:var(--muted);font-size:12px}
+.phone{background:var(--screen);border:1px solid #a4aaa7;border-radius:34px;padding:5px;box-shadow:0 9px 22px -11px #18252a45,0 0 0 2px #fff9 inset}
+.screen{border:1px solid #d2d6d6;border-radius:29px;background:var(--screen);overflow:hidden;min-height:642px;display:flex;flex-direction:column}
+.status{height:32px;display:flex;align-items:center;justify-content:space-between;padding:6px 21px 0;font:600 12px/1 var(--sans);letter-spacing:.01em;color:#29302f}
+.status .radios{display:flex;align-items:center;gap:5px}
+.radios svg{height:11px;width:51px;fill:currentColor}
+.surface{display:flex;flex-direction:column;flex:1;min-height:0}
+.app-head{height:51px;display:grid;grid-template-columns:36px 1fr 36px;align-items:center;margin:0 14px}
+.app-head h3{font-weight:650;text-align:center;font-size:17px;margin:0}
+.back{display:grid;place-content:center;background:#fff;border:1px solid #00000009;width:32px;height:32px;border-radius:50%}
+.back .icon{width:16px;height:16px}
+.content{padding:4px 14px 0;flex:1}
+.panel{background:var(--panel);border:1px solid var(--rule);border-radius:19px}
+.chart-title{font-size:13px;font-weight:650;margin:0}
+.num,.stat-value,.axis,.day-btn,.readout{font-variant-numeric:tabular-nums}
+.num{font-family:var(--sans);font-weight:610;letter-spacing:-.065em;line-height:.96}
+.unit{font-family:var(--sans);font-weight:520;letter-spacing:-.025em;font-size:14px}
+.sum-label,.stat-note{font-size:11px;color:var(--sub);line-height:1.45}
+.ring-panel{padding:13px 16px 14px;background:radial-gradient(ellipse at 50% 85%,#eef5ff 0%,#f8fbff 49%,#fff 81%)}
+.ring-wrap{position:relative;width:min(164px,64%);aspect-ratio:1;margin:4px auto}
+.ring-wrap svg{width:100%;height:100%;overflow:visible}
+.ring-ticks{fill:none;stroke:#b9c8e1;stroke-width:2;stroke-dasharray:.6 2.4}
+.ring-track,.ring-arc{fill:none;stroke-width:14}
+.ring-track{stroke:#e2e8f1}
+.ring-arc{stroke-linecap:round;transition:opacity .2s}
+.ring-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;pointer-events:none}
+.ring-center .num{font-size:49px}
+.ring-center .unit{font-size:11px;color:var(--sub)}
+.ring-legend{display:flex;align-items:center;justify-content:center;gap:13px;font-size:11px;color:#4e5c72}
+.legend-button{display:inline-flex;gap:5px;align-items:center;min-height:28px;padding:2px;border-radius:5px;font:inherit}
+.legend-button[aria-pressed="true"]{color:var(--primary);text-decoration:underline;text-underline-offset:3px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--main);flex:none}
+.dot.other{background:var(--second)}
+.section-title{margin:16px 1px 7px;font-size:13px;font-weight:650}
+.row{display:flex;align-items:center;gap:9px;padding:10px 12px;min-height:45px}
+.row+.row{border-top:1px solid var(--rule)}
+.row .row-icon{background:var(--chip);color:var(--primary);width:26px;height:26px;display:grid;place-items:center;border-radius:8px;flex:none}
+.row-icon .icon{width:15px;height:15px}
+.row-name{font-size:13px;font-weight:545}
+.row-end{font-size:12px;color:var(--sub);margin-left:auto;white-space:nowrap;text-align:right}
+.unknown .row-icon{color:#626b70;background:#edf0f1}
+.unknown .row-end{font-size:11px}
+.info-line{margin:8px 3px 0;font-size:11px;color:var(--sub);line-height:1.55}
+.bar-summary{padding:11px 3px 18px}
+.bar-summary .num{font-size:65px}
+.bar-summary .sum-label{display:block;font-size:13px;margin:0 0 7px}
+.bar-summary .unit{font-size:21px;margin-left:6px}
+.bars-panel{padding:16px 14px 13px;background:linear-gradient(155deg,#fff 20%,#f4f8ef)}
+.bar-data{margin-top:16px}
+.bar-label{display:flex;align-items:baseline;justify-content:space-between;font-size:12px;font-weight:560}
+.bar-label strong{font:650 14px var(--sans);font-variant-numeric:tabular-nums}
+.bar-label small{font-size:10px;font-weight:500}
+.meter{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:3px;height:20px;margin-top:6px}
+.meter i{background:#e3e9df;border-radius:3px}
+.meter.primary i.filled{background:var(--main)}
+.meter.secondary i.filled{background:var(--second)}
+.axis{display:flex;justify-content:space-between;margin-top:9px;color:#5b685c;font:10px/1.4 var(--mono)}
+.web-card{margin-top:12px}
+.web-card .row{min-height:48px}
+.web-note{margin:0 12px 13px;color:var(--sub);font-size:11px}
+.trend-panel{color:#f6f4ff;background:#22233c;border-color:#22233c;padding:15px 13px 11px;overflow:hidden}
+.trend-top{display:flex;align-items:center;justify-content:space-between;color:#dbd9f0;font-size:12px}
+.trend-total{display:flex;align-items:baseline;gap:6px;margin-top:8px}
+.trend-total .num{font-size:49px}
+.trend-total .unit{color:#dedaf2}
+.trend-top .date{font:11px var(--mono);color:#d2cfe8}
+.plot{height:77px;width:100%;margin:9px 0 0}
+.grid-line{stroke:#ffffff29;stroke-dasharray:3 5;stroke-width:1;vector-effect:non-scaling-stroke}
+.days{display:grid;grid-template-columns:repeat(7,1fr);margin-top:3px}
+.day-btn{font:10px var(--sans);color:#c5c3de;border-radius:6px;padding:5px 0;min-height:26px}
+.day-btn[aria-pressed="true"]{background:#ffffff21;color:#fff;font-weight:700}
+.trend .row{min-height:43px}
+.bottom{margin-top:auto;padding:15px 14px 0}
+.protected{color:var(--sub);display:flex;align-items:flex-start;gap:6px;font-size:11px;line-height:1.6;margin:0 2px 9px}
+.protected .icon{width:14px;height:14px;margin-top:2px}
+.clean{width:100%;min-height:43px;display:flex;gap:7px;align-items:center;justify-content:center;background:var(--primary);color:#fff;border-radius:15px;font-size:14px;font-weight:600;transition:filter .15s}
+.clean:enabled:hover{filter:brightness(1.13)}
+.clean:active{transform:translateY(1px)}
+.clean:disabled{background:var(--chip);color:var(--primary)}
+.feedback{margin:8px 1px 0;color:var(--primary);font-size:12px;text-align:center}
+.home-indicator{width:78px;min-height:4px;border-radius:5px;background:#303536;opacity:.65;margin:14px auto 8px}
+.parent-page{padding:18px 15px;min-height:380px}
+.parent-page h3{font-size:25px;margin:8px 0 20px}
+.parent-page button{width:100%;text-align:left}
+.parent-page .row-end{display:flex;align-items:center}
+.sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+@media(min-width:1360px){.screen{min-height:664px}.content{padding-inline:18px}.bottom{padding-inline:18px}.ring-wrap{width:175px}}
+@media(max-width:990px) and (min-width:761px){.wrapper{padding-inline:13px}.gallery{gap:10px}.screen{min-height:636px}.content,.bottom{padding-inline:10px}.phone{border-radius:29px;padding:3px}.screen{border-radius:26px}.caption p{font-size:11px}.ring-legend{gap:5px}.views button{padding-inline:9px}}
+@media(max-width:760px){.wrapper{padding-inline:18px}.intro{display:block;margin:22px 0 20px}.brandbar{min-height:53px}.intro h1{font-size:32px}.views{display:flex;width:fit-content;margin-top:15px}.gallery,.gallery.solo{grid-template-columns:minmax(0,390px);justify-content:center;gap:28px}.screen{min-height:609px}.caption{margin-bottom:9px}.intro p{font-size:12px}}
+@media(max-width:360px){.wrapper{padding-inline:10px}.views button{padding-inline:11px}.content,.bottom{padding-inline:10px}.ring-wrap{width:150px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+@media print{.wrapper{padding:0}.reset,.views{display:none}.gallery,.gallery.solo{grid-template-columns:repeat(3,1fr);gap:7px}.variant[hidden]{display:block!important}.phone{box-shadow:none}.screen{min-height:620px}body{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+</style>
+</head>
+<body>
+<div class="wrapper">
+  <header class="brandbar">
+    <div class="brand"><img alt="" src="data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNjc0IiBoZWlnaHQ9IjY3NCIgdmlld0JveD0iMCAwIDY3NCA2NzQiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxwYXRoIGQ9Ik0zMzYuNTkyIDBDMzgyLjQ0NiAwIDQyNi4xNTggOS4xNjk1NiA0NjUuOTk2IDI1Ljc3NDJDNDUyLjIzMSA3NS45Nzc2IDQzMC4zNTkgMTQyLjgwNyAzMzMuODQ0IDE0OC45MjJDMjM3LjMyOCAxNTUuMDM4IDE0OC45MDMgMjMzLjg1MiAxNDguOTAzIDMzNi41OTJDMTQ4LjkwMyA0NDAuMjUgMjMyLjkzNCA1MjQuMjgxIDMzNi41OTIgNTI0LjI4MkM0NDAuMjUgNTI0LjI4MiA1MjQuMjgyIDQ0MC4yNSA1MjQuMjgyIDMzNi41OTJDNTI0LjI4MiAzMjEuOTI2IDUyMi41OTkgMzA3LjY1MyA1MTkuNDE3IDI5My45NTZDNTE1LjE5OSAyNzUuODAzIDUwNi43MjQgMjU4LjUxOSA0OTMuNjU4IDI0NS4yM0M0MjIuMjg0IDE4MC4zMzUgMzMxLjg5MSAyNTUuNDQ0IDMzNi41OCAzMDQuMjQ1QzMyNy42NTIgMjM3Ljg2MSAzODkuODUxIDE4NC45MjYgNDExLjQzMyAxNjQuNDI5QzQxMS40NjIgMTY0LjQzNiA0MTEuNDkgMTY0LjQ0NCA0MTEuNTE5IDE2NC40NTFDNDMzLjYxMyAxNDAuMDgxIDQ3OC42MjcgODcuMTg0OCA0NjYuMjk0IDI1Ljg5OTZDNTg3LjgwMSA3Ni42ODMzIDY3My4xODUgMTk2LjY2NiA2NzMuMTg1IDMzNi41OTJDNjczLjE4NSA1MjIuNDg3IDUyMi40ODcgNjczLjE4NCAzMzYuNTkyIDY3My4xODRDMTUwLjY5NyA2NzMuMTg0IDAgNTIyLjQ4NyAwIDMzNi41OTJDMCAxNTAuNjk3IDE1MC42OTcgMC4wMDAxMTUzNTEgMzM2LjU5MiAwWiIgZmlsbD0iIzMyMzIzMiIvPgo8L3N2Zz4K"><span>Aira</span><small>界面预览</small></div>
+    <button type="button" class="reset" id="reset"><span data-icon="reset"></span>重置演示</button>
+  </header>
+  <main>
+    <div class="intro">
+      <div><h1>缓存清理</h1><p>三种图表方案，共用一组示例数据。可以分别体验清理效果。</p></div>
+      <nav class="views" aria-label="预览视图">
+        <button type="button" data-view="all" aria-pressed="true">并排对比</button>
+        <button type="button" data-view="ring" aria-pressed="false">圆环</button>
+        <button type="button" data-view="bars" aria-pressed="false">容量条</button>
+        <button type="button" data-view="trend" aria-pressed="false">趋势</button>
+      </nav>
+    </div>
+    <div class="gallery" id="gallery"></div>
+    <p id="notice" class="sr" role="status"></p>
+    <noscript>请启用 JavaScript 以显示三个交互方案。</noscript>
+  </main>
+</div>
+<script>
+'use strict';
+const shapes = {
+  reset:'<path d="M3 10a9 9 0 1 1 2.2 8M3 4v6h6"/>',
+  back:'<path d="M14.5 5 7.5 12l7 7"/>',
+  right:'<path d="m9 5 7 7-7 7"/>',
+  picture:'<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 17 5-5 3.5 3.5 3-3L20 17"/>',
+  share:'<path d="M12 15V3m-4 4 4-4 4 4M7 10H5a1 1 0 0 0-1 1v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a1 1 0 0 0-1-1h-2"/>',
+  globe:'<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
+  shield:'<path d="m12 3 7.5 3v5c0 4.5-2.7 7.7-7.5 10-4.8-2.3-7.5-5.5-7.5-10V6z"/><path d="m8.7 11.8 2.3 2.3 4.4-4.5"/>',
+  ring:'<path d="M12 3a9 9 0 1 0 9 9h-8V3z"/><path d="M16 3.7a8 8 0 0 1 4.4 4.4H16z"/>',
+  bars:'<path d="M4 4v16h17M8 7h12M8 11h8M8 15h5"/>',
+  trend:'<path d="M3 17 9 11l4 3 8-9"/><path d="M16 5h5v5"/>',
+  done:'<path d="m4 12 5 5L20 6"/>'
+};
+function icon(id){return '<svg aria-hidden="true" class="icon" viewBox="0 0 24 24">'+shapes[id]+'</svg>';}
+function radios(){return '<svg viewBox="0 0 52 12" aria-hidden="true"><path d="M1 9h2v2H1zm4-2h2v4H5zm4-2h2v6H9zm4-3h2v9h-2zM19 4c4-4 10-4 14 0l-1.5 1.5c-3.1-3-7.8-3-11 0zm3 3c2.4-2.2 5.5-2.2 8 0l-1.5 1.4c-1.6-1.3-3.4-1.3-5 0zm2.7 2.5c.8-.8 1.8-.8 2.6 0L26 11z"/><rect x="36" y="2" width="13" height="8" rx="2" fill="none" stroke="currentColor"/><rect x="37.5" y="3.5" width="10" height="5" rx="1"/><path d="M50 4h1.5v4H50z"/></svg>';}
+const designs = [
+  {id:'ring',title:'占比圆环',desc:'先看可统计的总量，再看各类占比。'},
+  {id:'bars',title:'分类容量条',desc:'用同一把刻度，直接比较文件大小。'},
+  {id:'trend',title:'七日趋势',desc:'按日期查看缓存如何增长、何时回落。'}
+];
+const history = [42,58,54,82,73,107,128];
+const dates = ['12/03','12/04','12/05','12/06','12/07','12/08','12/09'];
+function initial(){return {clean:false,selection:'total',day:6,page:'cache'};}
+const states = new Map(designs.map(d=>[d.id,initial()]));
+const gallery=document.getElementById('gallery');
+const notice=document.getElementById('notice');
+const amount=(state,n)=>state.clean?0:n;
+function metric(n){return '<span class="num">'+n+'</span> <span class="unit">MB</span>';}
+function row(kind,title,value,extra=''){return '<div class="row '+extra+'"><span class="row-icon">'+icon(kind)+'</span><span class="row-name">'+title+'</span><span class="row-end">'+value+'</span></div>';}
+function webRow(state){return row('globe','网页缓存',state.clean?'已清理':'大小未知 · 可清理','unknown');}
+function rows(state){return '<h4 class="section-title">缓存明细</h4><div class="panel">'+row('picture','阅读配图',amount(state,96)+' MB')+row('share','图片临时文件',amount(state,32)+' MB')+webRow(state)+'</div>';}
+function ringChart(state){
+  const key=state.selection;
+  const selected=key==='reader'?['阅读配图',96]:key==='share'?['临时文件',32]:['已统计缓存',128];
+  const opacity=name=>key==='total'||key===name?'1':'.23';
+  const arcs=state.clean?'':'<circle class="ring-arc" cx="80" cy="80" r="61" pathLength="100" stroke="var(--main)" stroke-dasharray="70.8 29.2" stroke-dashoffset="-2.1" opacity="'+opacity('reader')+'"/><circle class="ring-arc" cx="80" cy="80" r="61" pathLength="100" stroke="var(--second)" stroke-dasharray="20.8 79.2" stroke-dashoffset="-77.1" opacity="'+opacity('share')+'"/>';
+  const legend=(id,title,share)=>'<button type="button" class="legend-button" data-select="'+id+'" aria-pressed="'+(key===id)+'" '+(state.clean?'disabled':'')+'><i class="dot '+(id==='share'?'other':'')+'"></i>'+title+' '+(state.clean?'—':share+'%')+'</button>';
+  return '<div class="panel ring-panel"><h4 class="chart-title">缓存构成</h4><div class="ring-wrap"><svg viewBox="0 0 160 160" aria-label="'+(state.clean?'已统计缓存为零':'阅读配图占 75%，图片临时文件占 25%')+'" role="img"><circle class="ring-ticks" cx="80" cy="80" r="77" pathLength="100"/><g transform="rotate(-90 80 80)"><circle class="ring-track" cx="80" cy="80" r="61"/>'+arcs+'</g></svg><div class="ring-center"><span class="sum-label">'+selected[0]+'</span><span class="num">'+amount(state,selected[1])+'</span><span class="unit">MB</span></div></div><div class="ring-legend">'+legend('reader','阅读配图',75)+legend('share','临时文件',25)+'</div></div>'+rows(state);
+}
+function barChart(state){
+  function bar(title,n,color){const value=amount(state,n);return '<div class="bar-data"><div class="bar-label"><span>'+title+'</span><strong>'+value+' <small>MB</small></strong></div><div class="meter '+color+'" aria-hidden="true">'+Array.from({length:16},(_,i)=>'<i class="'+(i<value/8?'filled':'')+'"></i>').join('')+'</div></div>';}
+  return '<div class="bar-summary"><span class="sum-label">已统计缓存</span>'+metric(amount(state,128))+'</div><div class="panel bars-panel"><h4 class="chart-title">按类别比较</h4>'+bar('阅读配图',96,'primary')+bar('图片临时文件',32,'secondary')+'<div class="axis" aria-hidden="true"><span>0</span><span>64</span><span>128 MB</span></div></div><div class="panel web-card">'+webRow(state)+'<p class="web-note">网页缓存未计入上方总量。</p></div>';
+}
+function trendChart(state){
+  const values=history.slice();if(state.clean)values[6]=0;
+  const x=i=>22+i*41,y=v=>72-v/144*62;
+  const line=values.map((v,i)=>(i?'L':'M')+x(i)+' '+y(v)).join(' ');
+  const day=state.day, cx=x(day),cy=y(values[day]);
+  const grid=[10,41,72].map(v=>'<path class="grid-line" d="M0 '+v+' H290"/>').join('');
+  const days=dates.map((date,i)=>'<button type="button" class="day-btn" data-day="'+i+'" aria-label="'+date+'，'+values[i]+' MB" aria-pressed="'+(day===i)+'">'+(i===6?'今天':date.slice(-2)+'日')+'</button>').join('');
+  return '<div class="panel trend-panel"><div class="trend-top"><span>已统计缓存 · 近七天</span><span class="date">'+dates[day]+'</span></div><div class="trend-total">'+metric(values[day])+'</div><svg class="plot" role="img" aria-label="近七天的示例缓存占用，依次为 '+values.join('、')+' MB" viewBox="0 0 290 80" preserveAspectRatio="none"><defs><linearGradient id="area-fill" x1="0" y1="0" x2="0" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#a49bf8" stop-opacity=".43"/><stop offset="1" stop-color="#a49bf8" stop-opacity=".04"/></linearGradient></defs>'+grid+'<path d="'+line+' L268 76 L22 76Z" fill="url(#area-fill)"/><path d="'+line+'" fill="none" stroke="#c1b6ff" stroke-width="2.6" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"/><path d="M'+cx+' '+cy+'V76" stroke="#bcb4ee" stroke-dasharray="2 3"/><circle cx="'+cx+'" cy="'+cy+'" r="4" fill="white" stroke="#8a7ccf" stroke-width="2"/></svg><div class="days" aria-label="选择查看日期">'+days+'</div></div><h4 class="section-title">当前缓存</h4><div class="panel">'+row('picture','阅读配图',amount(state,96)+' MB')+row('share','图片临时文件',amount(state,32)+' MB')+webRow(state)+'</div>';
+}
+const charts={ring:ringChart,bars:barChart,trend:trendChart};
+function surface(design,state){
+  if(state.page==='parent')return '<div class="parent-page"><h3>高级设置</h3><h4 class="chart-title">本地数据</h4><div class="panel"><button type="button" class="row" data-action="enter"><span class="row-icon">'+icon('ring')+'</span><span class="row-name">清理缓存</span><span class="row-end">'+icon('right')+'</span></button></div></div>';
+  return '<div class="app-head"><button type="button" class="back" data-action="back" aria-label="返回高级设置">'+icon('back')+'</button><h3>清理缓存</h3></div><div class="content">'+charts[design.id](state)+'</div><div class="bottom"><p class="protected">'+icon('shield')+'<span>保留书签、历史记录、登录状态、下载和离线网页。</span></p><button class="clean" type="button" data-action="clean" '+(state.clean?'disabled':'')+'>'+ (state.clean?icon('done')+'已清理':'清理缓存')+'</button>'+(state.clean?'<p class="feedback">已释放 128 MB 已统计缓存，网页缓存已清理。</p>':'')+'</div>';
+}
+function render(design){
+  const el=document.getElementById('concept-'+design.id), state=states.get(design.id);
+  el.querySelector('.surface').innerHTML=surface(design,state);
+}
+for(const design of designs){
+  const el=document.createElement('section');
+  el.className='variant '+design.id;el.id='concept-'+design.id;el.setAttribute('aria-labelledby','title-'+design.id);
+  el.innerHTML='<div class="caption"><span class="caption-icon">'+icon(design.id)+'</span><div><h2 id="title-'+design.id+'">'+design.title+'</h2><p>'+design.desc+'</p></div></div><div class="phone"><div class="screen"><div class="status" aria-hidden="true"><span>09:41</span><span class="radios">'+radios()+'</span></div><div class="surface"></div><div class="home-indicator" aria-hidden="true"></div></div></div>';
+  gallery.appendChild(el);render(design);
+  el.addEventListener('click',event=>{
+    const button=event.target.closest('button');if(!button)return;
+    const state=states.get(design.id);
+    let focusSelector;
+    if(button.hasAttribute('data-select')){const key=button.dataset.select;state.selection=state.selection===key?'total':key;focusSelector='[data-select="'+key+'"]';}
+    else if(button.hasAttribute('data-day')){state.day=Number(button.dataset.day);focusSelector='[data-day="'+state.day+'"]';}
+    else if(button.dataset.action==='clean'){state.clean=true;state.selection='total';state.day=6;notice.textContent=design.title+'已清理。已统计缓存释放 128 MB，网页缓存已清理。';focusSelector='.feedback';}
+    else if(button.dataset.action==='back'){state.page='parent';focusSelector='[data-action="enter"]';}
+    else if(button.dataset.action==='enter'){state.page='cache';focusSelector='[data-action="back"]';}
+    else return;
+    render(design);
+    const target=el.querySelector(focusSelector);
+    if(target){if(target.matches('.feedback'))target.tabIndex=-1;target.focus({preventScroll:true});}
+  });
+}
+const viewButtons=[...document.querySelectorAll('[data-view]')];
+function setView(view){
+  const choice=viewButtons.some(b=>b.dataset.view===view)?view:'all';
+  gallery.classList.toggle('solo',choice!=='all');
+  viewButtons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===choice)));
+  designs.forEach(d=>{document.getElementById('concept-'+d.id).hidden=choice!=='all'&&choice!==d.id;});
+}
+viewButtons.forEach(b=>b.addEventListener('click',()=>{setView(b.dataset.view);location.hash=b.dataset.view;}));
+function fromHash(){setView(location.hash.slice(1)||'all');}
+window.addEventListener('hashchange',fromHash);fromHash();
+document.querySelector('[data-icon="reset"]').innerHTML=icon('reset');
+document.getElementById('reset').addEventListener('click',()=>{
+  designs.forEach(d=>{states.set(d.id,initial());render(d);});notice.textContent='三个方案均已恢复示例数据。';
+});
+</script>
+</body>
+</html>

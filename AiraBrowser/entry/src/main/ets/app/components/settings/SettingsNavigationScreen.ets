@@ -55,6 +55,7 @@ import {
   SettingsShellLayoutState
 } from '../../../core/settings/SettingsShellLayoutPolicy';
 import { DEFAULT_THEME_PALETTE } from '../../../features/theme/palettes/DefaultThemePalette';
+import { CacheCleanupContent } from './CacheCleanupContent';
 import { LocalBackupScreen } from '../backup/LocalBackupScreen';
 
 @Component
@@ -239,7 +240,21 @@ export struct SettingsNavigationScreen {
 
   @Builder
   private buildDestinationContent(params: SettingsNavigationPathEntry) {
-    if (params.subpageId === 'local_backup') {
+    if (params.subpageId === 'cache_cleanup') {
+      SettingsHdsScaffold({
+        title: $r('app.string.settings_cache_cleanup_title'),
+        backIconKind: 'back',
+        pageBackground: this.resolvePageBackground(),
+        headerButtonBackground: this.resolveHeaderButtonBackground(),
+        primaryTextColor: this.resolvePrimaryTextColor(),
+        dividerColor: this.resolveDividerColor(),
+        onBack: () => this.onBackSettingsDetail?.()
+      }) {
+        SettingsScrollBody({ topPadding: 16 }) {
+          CacheCleanupContent({ dataScope: this.dataScope, privacyMode: this.privacyMode })
+        }
+      }
+    } else if (params.subpageId === 'local_backup') {
       LocalBackupScreen({
         embedded: true,
         dataScope: this.dataScope,

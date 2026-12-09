@@ -611,11 +611,13 @@ export struct BrowserDownloadManagementRow {
   private buildContextMenu() {
     Menu() {
       ForEach(this.row.menuActions, (menuAction: DownloadManagementRowMenuActionView) => {
-        MenuItem({ content: menuAction.label })
-          .onClick((): void => {
-            this.contextMenuVisible = false;
-            this.onAction(this.row.guid, menuAction.action);
-          })
+        if (menuAction.action !== 'open_location') {
+          MenuItem({ content: menuAction.label })
+            .onClick((): void => {
+              this.contextMenuVisible = false;
+              this.onAction(this.row.guid, menuAction.action);
+            })
+        }
       }, (menuAction: DownloadManagementRowMenuActionView): string => {
         return `${menuAction.action}:${menuAction.label}`;
       })

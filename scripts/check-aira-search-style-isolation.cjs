@@ -311,7 +311,7 @@ function recordDockPage(chrome) {
   let current;
   let root;
   const component = name => (...args) => {
-    const node = { name, children: [], attrs: {} };
+    const node = { name, children: [], attrs: {}, options: args[0] };
     if (current) current.children.push(node); else root = node;
     const callback = args.find(arg => typeof arg === 'function');
     if (callback) {
@@ -342,8 +342,21 @@ function recordDockPage(chrome) {
   return root;
 }
 
+// A matching previous query remains selectable when an online suggestion arrives.
+{
+  const term = { source: 'search_history', target: '周末天气' };
+  const online = { source: 'suggestions', target: '周末天气预报' };
+  for (const suggestions of [[term, online], [term]]) {
+    const dock = Object.assign(new DockContent(), { query: '周末', suggestions, dockSearchHistory: [term] });
+    const tree = recordDockPage(dock);
+    const panel = tree.children[0].children[0].children[0];
+    assert.equal(panel?.name, 'suggestions', 'Typing uses the ranked suggestions panel');
+    assert.deepEqual(Array.from(panel.options.suggestions), suggestions, 'Keep the matching search term');
+  }
+}
+
 // Replay first open, each keystroke, asynchronous suggestions, clearing history
-// and clearing input. A history-only suggestion is filtered out by the real policy.
+// and clearing input.
 // None of these content changes may move the dock editor to the split top position.
 let dockLayoutFrames = 0;
 for (const keyboardInsetVp of [0, 300]) {

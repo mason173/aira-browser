@@ -425,7 +425,8 @@ export struct SettingsInlineDetailPanel {
           this.onOpenAppProxySettings();
           return true;
         }
-        if (this.shellFamily === 'large_screen' && this.onOpenEmbeddedSubpage !== undefined) {
+        if (this.onOpenEmbeddedSubpage !== undefined &&
+          (this.shellFamily === 'large_screen' || action === 'open_cache_cleanup')) {
           const subpageId = this.resolveEmbeddedSubpageId(action);
           if (subpageId !== undefined) {
             this.onOpenEmbeddedSubpage(subpageId);
@@ -1202,6 +1203,9 @@ export struct SettingsInlineDetailPanel {
     }
     if (action === 'open_keyboard_shortcuts_settings') {
       return 'keyboard_shortcuts';
+    }
+    if (action === 'open_cache_cleanup') {
+      return 'cache_cleanup';
     }
     if (action === 'open_local_backup') {
       return 'local_backup';

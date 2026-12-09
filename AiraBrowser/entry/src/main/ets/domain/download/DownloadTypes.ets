@@ -5,6 +5,10 @@ import {
 } from '../../common/models/BrowserModels';
 import { DownloadV2Status } from '../downloadv2/DownloadV2Types';
 
+export function canShowDownloadInFolder(finalFileUri?: string): boolean {
+  return finalFileUri?.trim().startsWith('file://docs/') === true;
+}
+
 export interface DownloadTaskBoundary {
   windowId?: string;
   profileId: BrowserProfileId;

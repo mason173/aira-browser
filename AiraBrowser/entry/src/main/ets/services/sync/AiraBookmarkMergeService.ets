@@ -60,7 +60,7 @@ export class AiraBookmarkMergeService {
 
     if (baseline === null) {
       await throttle.afterStage();
-      return this.mergeMissingBaselineSnapshots(local, remote, deviceId);
+      return this.mergeMissingBaselineSnapshots(local, remote, deviceId, deletionPolicy);
     }
 
     const folderMerge = await this.mergeFoldersCooperatively(baseline, local, remote, throttle, resolution);
@@ -171,7 +171,7 @@ export class AiraBookmarkMergeService {
     }
 
     if (baseline === null) {
-      return this.mergeMissingBaselineSnapshots(local, remote, deviceId);
+      return this.mergeMissingBaselineSnapshots(local, remote, deviceId, deletionPolicy);
     }
 
     const folderMerge = this.mergeFolders(baseline, local, remote, resolution);
@@ -301,7 +301,8 @@ export class AiraBookmarkMergeService {
   private mergeMissingBaselineSnapshots(
     local: AiraSyncSnapshot,
     remote: AiraSyncSnapshot,
-    deviceId: string
+    deviceId: string,
+    deletionPolicy: AiraBookmarkMergeDeletionPolicy
   ): AiraBookmarkMergeResult {
     const localDataSet: AiraSyncBookmarkDataSet = {
       bookmarkFolders: local.bookmarkFolders,
@@ -322,7 +323,8 @@ export class AiraBookmarkMergeService {
       localDataSet,
       remoteDataSet,
       remote.meta.deviceId || deviceId,
-      missingBaselineGeneratedAt
+      missingBaselineGeneratedAt,
+      deletionPolicy
     );
     const snapshot: AiraSyncSnapshot = {
       meta: {
@@ -334,11 +336,12 @@ export class AiraBookmarkMergeService {
       bookmarkItems: mergedDataSet.bookmarkItems,
       bookmarkOrders: mergedDataSet.bookmarkOrders,
       tombstones: mergedDataSet.tombstones,
-      appPrivateBookmarks: this.mergeInitialPrivateBookmarkDataSets(
-        local,
-        remote,
+      appPrivateBookmarks: this.mergeMissingBaselineDataSets(
+        localPrivateDataSet,
+        remotePrivateDataSet,
         remote.meta.deviceId || deviceId,
-        missingBaselineGeneratedAt
+        missingBaselineGeneratedAt,
+        deletionPolicy
       )
     };
     return {
@@ -589,20 +592,6 @@ export class AiraBookmarkMergeService {
     );
     await throttle.afterStage();
     return result;
-  }
-
-  private mergeInitialPrivateBookmarkDataSets(
-    local: AiraSyncSnapshot,
-    remote: AiraSyncSnapshot,
-    remoteDeviceId: string,
-    generatedAt: string
-  ): AiraSyncBookmarkDataSet {
-    return this.mergeMissingBaselineDataSets(
-      this.normalizePrivateBookmarkDataSet(local),
-      this.normalizePrivateBookmarkDataSet(remote),
-      remoteDeviceId,
-      generatedAt
-    );
   }
 
   private mergePrivateFolders(
@@ -1210,24 +1199,23 @@ export class AiraBookmarkMergeService {
     local: AiraSyncBookmarkDataSet,
     remote: AiraSyncBookmarkDataSet,
     remoteDeviceId: string,
-    generatedAt: string
+    generatedAt: string,
+    deletionPolicy: AiraBookmarkMergeDeletionPolicy
   ): AiraSyncBookmarkDataSet {
     const remappedRemote = this.remapInitialRemoteCollisions(local, remote, remoteDeviceId);
-    // On a first join, a tombstone may only be suppressed by the remote's own live
-    // entities: a snapshot cannot list one id as both live and deleted. A locally-live
-    // entity with the same id is the same entity (ids are unique by construction), so
-    // ignoring the tombstone there would silently resurrect a bookmark the account had
-    // already deleted. Local tombstones are still carried, but they can never delete a
-    // remote live entity, because those ids are filtered out first.
-    const remoteLiveEntityIds = new Set<string>();
-    remappedRemote.bookmarkFolders.forEach((folder: AiraSyncBookmarkFolderEntity): void => {
-      remoteLiveEntityIds.add(folder.id);
-    });
-    remappedRemote.bookmarkItems.forEach((item: AiraSyncBookmarkItemEntity): void => {
-      remoteLiveEntityIds.add(item.id);
-    });
+    // A first join honours the account's deletions. An established switch also protects
+    // the source's live tree because the two providers have independent deletion histories.
+    const protectedIds = this.collectEntityIds(remappedRemote.bookmarkFolders, remappedRemote.bookmarkItems);
+    if (deletionPolicy === 'preserve-live-on-provider-switch') {
+      local.bookmarkFolders.forEach((folder: AiraSyncBookmarkFolderEntity): void => {
+        protectedIds.add(folder.id);
+      });
+      local.bookmarkItems.forEach((item: AiraSyncBookmarkItemEntity): void => {
+        protectedIds.add(item.id);
+      });
+    }
     const tombstoneValues = this.mergeInitialTombstones(local.tombstones, remappedRemote.tombstones)
-      .filter((entry: AiraSyncTombstone): boolean => !remoteLiveEntityIds.has(entry.id));
+      .filter((entry: AiraSyncTombstone): boolean => !protectedIds.has(entry.id));
     const deletedFolderIds = this.buildDeletedEntityIdSet(tombstoneValues, 'bookmark-folder');
     const deletedItemIds = this.buildDeletedEntityIdSet(tombstoneValues, 'bookmark-item');
     const survivingLocalFolders = local.bookmarkFolders.filter(
@@ -1469,7 +1457,11 @@ export class AiraBookmarkMergeService {
   // the root entity ID identifies the same bookmark everywhere. This returns a rename
   // map local -> remote; it never merges or drops an entity, so a mispairing can only
   // swap two IDs and can never lose a bookmark.
-  planIdentityAdoption(local: AiraSyncSnapshot, remote: AiraSyncSnapshot): Map<string, string> {
+  planIdentityAdoption(
+    local: AiraSyncSnapshot,
+    remote: AiraSyncSnapshot,
+    deletionPolicy: AiraBookmarkMergeDeletionPolicy = 'propagate'
+  ): Map<string, string> {
     const remoteGroups = this.buildContentCorrelationGroups(remote);
     const adoption = new Map<string, string>();
     if (remoteGroups.size === 0) {
@@ -1488,6 +1480,12 @@ export class AiraBookmarkMergeService {
         }
       }
     });
+    // Keep the source identity available to oppose a target deletion during the merge.
+    if (deletionPolicy === 'preserve-live-on-provider-switch') {
+      remote.tombstones.forEach((entry: AiraSyncTombstone): void => {
+        adoption.delete(entry.id);
+      });
+    }
     return adoption;
   }
 

@@ -88,7 +88,7 @@ interface HistoryVisitDeleteRef {
 const DOMAIN = 0x0000;
 const TAG = 'BrowserDatabase';
 const DATABASE_NAME = 'aira_browser.db';
-const CURRENT_BROWSER_DATABASE_SCHEMA_VERSION = 7;
+const CURRENT_BROWSER_DATABASE_SCHEMA_VERSION = 8;
 const INITIAL_BROWSER_DATABASE_SCHEMA_VERSION = 1;
 const BROWSER_SCHEMA_STATE_TABLE = 'browser_schema_state';
 const BROWSER_SCHEMA_STATE_CURRENT_KEY = 'current';
@@ -363,6 +363,7 @@ const HISTORY_SYNC_SETTLE_MAX_WAIT_MS: number = 1500;
 // statement stays well inside the engine's bind-parameter limit.
 const HISTORY_SYNC_DELETE_ID_BATCH_SIZE: number = 200;
 const HISTORY_SYNC_STATE_TABLE = 'history_sync_state_v1';
+const AIRA_HISTORY_ENROLLMENT_TABLE = 'aira_history_enrollment_v1';
 const HUAWEI_HISTORY_REMOTE_HEAD_TABLE = 'huawei_history_remote_head_v1';
 const HISTORY_SYNC_CANONICAL_BACKFILL_BATCH_SIZE: number = 200;
 const HISTORY_SYNC_CANONICAL_BACKFILL_STATE_PREFIX: string = 'history_canonical_backfill:';
@@ -1538,7 +1539,7 @@ export class BrowserDatabase {
       return this.mapSearchQueryHistoryRows(resultSet);
     } catch (error) {
       hilog.error(DOMAIN, TAG, 'Failed to list search query history: %{public}s', JSON.stringify(error));
-      return [];
+      throw new Error('Failed to load search query history.');
     }
   }
 
@@ -2162,6 +2163,26 @@ export class BrowserDatabase {
     const store = await this.getStore();
     await this.deleteHistorySyncOutboxMutationsInStore(store, normalizedUid, mutationIds);
     return mutationIds.length;
+  }
+
+  async readAiraHistoryEnrollmentBoundary(accountUid: string, clientId: string): Promise<number> {
+    const store = await this.getStore();
+    const predicates = new relationalStore.RdbPredicates(AIRA_HISTORY_ENROLLMENT_TABLE);
+    predicates.equalTo('account_uid', accountUid);
+    predicates.equalTo('client_id', clientId);
+    const result = await store.query(predicates, ['covered_at']);
+    try {
+      return result.goToNextRow() ? result.getLong(result.getColumnIndex('covered_at')) : 0;
+    } finally {
+      result.close();
+    }
+  }
+
+  async confirmAiraHistoryEnrollment(accountUid: string, clientId: string, coveredAt: number): Promise<void> {
+    const store = await this.getStore();
+    await store.insert(AIRA_HISTORY_ENROLLMENT_TABLE, {
+      account_uid: accountUid, client_id: clientId, covered_at: coveredAt
+    }, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
   }
 
   async prepareAiraHistorySyncProviderEnrollment(
@@ -3194,6 +3215,13 @@ export class BrowserDatabase {
       }
       if (schemaVersion >= 6 && schemaVersion < 7) {
         await this.ensureHistoryRetentionOrderingIndex(store);
+      }
+      if (schemaVersion < 8) {
+        // Older page timestamps also include partial runs. An empty boundary relays all local visits once.
+        await store.executeSql(`CREATE TABLE IF NOT EXISTS ${AIRA_HISTORY_ENROLLMENT_TABLE} (
+          account_uid TEXT NOT NULL, client_id TEXT NOT NULL, covered_at INTEGER NOT NULL,
+          PRIMARY KEY(account_uid, client_id)
+        )`);
       }
       await this.writeSchemaVersion(store, CURRENT_BROWSER_DATABASE_SCHEMA_VERSION);
     } catch (error) {
@@ -4749,9 +4777,6 @@ export class BrowserDatabase {
           dataScope: resultSet.getString(dataScopeIndex) as 'profile_persistent' | 'session_ephemeral'
         });
       }
-    } catch (error) {
-      hilog.error(DOMAIN, TAG, 'Failed to map search query history rows: %{public}s', JSON.stringify(error));
-      return [];
     } finally {
       try {
         resultSet.close();

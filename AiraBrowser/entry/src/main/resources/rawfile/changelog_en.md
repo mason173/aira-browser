@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.9.12 (1000602)
+
+2026-12-07
+
+This update improves site icon loading and browsing on large screens.
+
+- Site icons load in batches when you open several pages at once, reducing simultaneous network requests.
+- Export network diagnostics from Settings → About Aira → Show more to help investigate crashes.
+- In desktop mode, right-click a web image and choose Save as.
+- Fixed layout issues in the large-screen bookmarks bar and the Clear browsing data dialog.
+
 ## 3.9.9 (1000595)
 
 2026-11-23

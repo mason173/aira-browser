@@ -1,4 +1,4 @@
-import { BookmarkNode } from '../../common/models/BrowserModels';
+import { BookmarkNode, BookmarkStorageScope } from '../../common/models/BrowserModels';
 import {
   AIRA_SYNC_DEFAULT_ROOT,
   AIRA_SYNC_ROOT_ORDER_KEY,
@@ -22,6 +22,7 @@ import {
   BOOKMARK_TOOLBAR_ROOT_ID,
   PRIVATE_BOOKMARK_OTHER_ROOT_ID,
   PRIVATE_BOOKMARK_TOOLBAR_ROOT_ID,
+  createLocalBookmarkId,
   isBookmarkRootNodeId,
   resolveBookmarkScope
 } from '../../data/repositories/BookmarkRepositoryCore';
@@ -171,6 +172,7 @@ export class AiraBookmarkSnapshotService {
     AiraSyncJankProbe.mark('bookmark_local_apply_start');
     this.snapshotValidationService.validate(snapshot, '合并结果');
     await this.bookmarkRepository.initialize();
+    const claimedLocalIds = new Set<string>();
     const regularResult = await this.applyBookmarkDataSetToLocalDb(
       {
         bookmarkFolders: snapshot.bookmarkFolders,
@@ -179,13 +181,15 @@ export class AiraBookmarkSnapshotService {
         tombstones: snapshot.tombstones
       },
       AIRA_BOOKMARK_SYNC_SCOPE,
-      snapshot.meta.deviceId
+      snapshot.meta.deviceId,
+      claimedLocalIds
     );
     const privateDataSet = this.normalizeBookmarkDataSet(snapshot.appPrivateBookmarks);
     const privateResult = await this.applyBookmarkDataSetToLocalDb(
       privateDataSet,
       AIRA_PRIVATE_BOOKMARK_SYNC_SCOPE,
-      snapshot.meta.deviceId
+      snapshot.meta.deviceId,
+      claimedLocalIds
     );
     const upsertedFolderCount = regularResult.upsertedFolderCount + privateResult.upsertedFolderCount;
     const upsertedBookmarkCount = regularResult.upsertedBookmarkCount + privateResult.upsertedBookmarkCount;
@@ -218,15 +222,18 @@ export class AiraBookmarkSnapshotService {
       tombstones: snapshot.tombstones
     };
     const privateDataSet = this.normalizeBookmarkDataSet(snapshot.appPrivateBookmarks);
+    const claimedLocalIds = new Set<string>();
     const regularNodes = await this.buildCompleteReplacementNodes(
       regularDataSet,
       'regular',
-      snapshot.meta.deviceId
+      snapshot.meta.deviceId,
+      claimedLocalIds
     );
     const privateNodes = await this.buildCompleteReplacementNodes(
       privateDataSet,
       'private',
-      snapshot.meta.deviceId
+      snapshot.meta.deviceId,
+      claimedLocalIds
     );
     await this.workThrottle.beforeMainThreadWrite();
     await this.bookmarkRepository.replaceAllScopes(
@@ -250,7 +257,8 @@ export class AiraBookmarkSnapshotService {
   private async buildCompleteReplacementNodes(
     dataSet: AiraSyncBookmarkDataSet,
     scope: string,
-    deviceId: string
+    deviceId: string,
+    claimedLocalIds: Set<string>
   ): Promise<BookmarkNode[]> {
     const existingNodes = this.bookmarkRepository.listSyncNodes(resolveBookmarkScope(scope));
     const localIdsByEntityId = await this.buildExistingLocalIdsByEntityIdAsync(existingNodes);
@@ -260,7 +268,8 @@ export class AiraBookmarkSnapshotService {
       deletedEntityIds,
       localIdsByEntityId,
       scope,
-      deviceId
+      deviceId,
+      claimedLocalIds
     );
     this.assertCompleteDataSetProjection(dataSet, nodes, scope);
     return nodes;
@@ -287,11 +296,15 @@ export class AiraBookmarkSnapshotService {
   private async applyBookmarkDataSetToLocalDb(
     dataSet: AiraSyncBookmarkDataSet,
     scope: string,
-    deviceId: string
+    deviceId: string,
+    claimedLocalIds: Set<string>
   ): Promise<AiraBookmarkSyncApplyResult> {
-    const activeLocalNodes = this.bookmarkRepository.listNodes(resolveBookmarkScope(scope));
+    const normalizedScope = resolveBookmarkScope(scope);
+    const activeLocalNodes = this.bookmarkRepository.listNodes(normalizedScope);
     const activeLocalNodesById = this.buildBookmarkNodesById(activeLocalNodes);
-    const existingLocalIdsByEntityId = await this.buildExistingLocalIdsByEntityIdAsync(activeLocalNodes);
+    const existingLocalIdsByEntityId = await this.buildExistingLocalIdsByEntityIdAsync(
+      this.bookmarkRepository.listSyncNodes(normalizedScope)
+    );
     const deletedEntityIds = await this.buildDeletedBookmarkEntityIdSetAsync(dataSet.tombstones);
     const deletedLocalIds: string[] = [];
     const deletedLocalIdSet = new Set<string>();
@@ -306,7 +319,9 @@ export class AiraBookmarkSnapshotService {
       await this.workThrottle.afterBatchItem(deletedIndex + 1);
     }
 
-    const nodes = await this.buildSyncNodesFromDataSetAsync(dataSet, deletedEntityIds, existingLocalIdsByEntityId, scope, deviceId);
+    const nodes = await this.buildSyncNodesFromDataSetAsync(
+      dataSet, deletedEntityIds, existingLocalIdsByEntityId, scope, deviceId, claimedLocalIds
+    );
     this.assertCompleteDataSetProjection(dataSet, nodes, scope);
     const effectiveDeletedLocalIds = this.excludeProjectedLiveNodeIdsFromDeletion(deletedLocalIds, nodes);
     const liveNodes: BookmarkNode[] = [];
@@ -717,17 +732,27 @@ export class AiraBookmarkSnapshotService {
     deletedEntityIds: Set<string>,
     existingLocalIdsByEntityId: Map<string, string>,
     scope: string,
-    deviceId: string
+    deviceId: string,
+    claimedLocalIds: Set<string>
   ): Promise<BookmarkNode[]> {
     const normalizedScope = resolveBookmarkScope(scope);
     const nodes: BookmarkNode[] = [];
-    const localIdsByEntityId = this.cloneEntityLocalIdMap(existingLocalIdsByEntityId);
+    // A snapshot can list a child before its folder. Resolve all folder IDs before
+    // constructing parent links, including folders that need a new physical row.
+    const localIdsByEntityId = new Map<string, string>();
+    for (let index = 0; index < dataSet.bookmarkFolders.length; index += 1) {
+      const id = dataSet.bookmarkFolders[index].id;
+      const localId = this.claimLiveLocalId(
+        id, 'folder', normalizedScope, existingLocalIdsByEntityId, claimedLocalIds
+      );
+      localIdsByEntityId.set(id, localId);
+      await this.workThrottle.afterBatchItem(index + 1);
+    }
     const orderPositionIndex = await this.buildOrderPositionIndexAsync(dataSet.bookmarkOrders);
     const reachableEntityIds = await this.buildReachableDataSetEntityIdSetAsync(dataSet, deletedEntityIds);
     for (let index = 0; index < dataSet.bookmarkFolders.length; index += 1) {
       const folder = dataSet.bookmarkFolders[index];
       const localId = this.resolveLocalNodeIdForEntityId(folder.id, localIdsByEntityId);
-      localIdsByEntityId.set(folder.id, localId);
       if (!deletedEntityIds.has(folder.id) && reachableEntityIds.has(folder.id)) {
         nodes.push({
           id: localId,
@@ -753,8 +778,9 @@ export class AiraBookmarkSnapshotService {
     await this.workThrottle.afterStage();
     for (let index = 0; index < dataSet.bookmarkItems.length; index += 1) {
       const item = dataSet.bookmarkItems[index];
-      const localId = this.resolveLocalNodeIdForEntityId(item.id, localIdsByEntityId);
-      localIdsByEntityId.set(item.id, localId);
+      const localId = this.claimLiveLocalId(
+        item.id, 'bookmark', normalizedScope, existingLocalIdsByEntityId, claimedLocalIds
+      );
       if (!deletedEntityIds.has(item.id) && reachableEntityIds.has(item.id)) {
         nodes.push({
           id: localId,
@@ -850,7 +876,7 @@ export class AiraBookmarkSnapshotService {
     for (let index = 0; index < nodes.length; index += 1) {
       const node = nodes[index];
       const entityId = this.resolvePlannedEntityId(node, entityIdPlan);
-      if (!result.has(entityId)) {
+      if (!entityIdPlan.suppressedTombstoneNodeIds.has(node.id) && !result.has(entityId)) {
         result.set(entityId, node.id);
       }
       await this.workThrottle.afterBatchItem(index + 1);
@@ -866,12 +892,26 @@ export class AiraBookmarkSnapshotService {
     return result;
   }
 
-  private cloneEntityLocalIdMap(source: Map<string, string>): Map<string, string> {
-    const result = new Map<string, string>();
-    source.forEach((localId: string, entityId: string) => {
-      result.set(entityId, localId);
-    });
-    return result;
+  private claimLiveLocalId(
+    entityId: string,
+    type: 'folder' | 'bookmark',
+    scope: BookmarkStorageScope,
+    existingLocalIdsByEntityId: Map<string, string>,
+    claimedLocalIds: Set<string>
+  ): string {
+    const mapped = existingLocalIdsByEntityId.get(entityId);
+    let localId = mapped ?? entityId;
+    // Identity adoption changes originId while keeping the physical primary key.
+    // An incoming entity bearing that old key must get its own row.
+    if (claimedLocalIds.has(localId) ||
+      (isBookmarkRootNodeId(localId) && !this.isCanonicalBookmarkRootEntityId(entityId)) ||
+      (mapped === undefined && this.bookmarkRepository.findNodeById(localId, true) !== undefined)) {
+      do {
+        localId = createLocalBookmarkId(type, scope);
+      } while (claimedLocalIds.has(localId) || this.bookmarkRepository.findNodeById(localId, true) !== undefined);
+    }
+    claimedLocalIds.add(localId);
+    return localId;
   }
 
   private resolveLocalNodeIdForEntityId(entityId: string, localIdsByEntityId: Map<string, string>): string {

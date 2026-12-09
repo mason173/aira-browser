@@ -63,7 +63,7 @@ export struct BrowserDockSearchSurface {
             })
               .width('100%')
               .layoutWeight(1)
-          } else if (this.dockSearchHistory.length > 0) {
+          } else if (this.query.trim().length === 0 && this.dockSearchHistory.length > 0) {
             this.buildDockSearchHistory()
           }
 
@@ -211,7 +211,7 @@ export struct BrowserDockSearchSurface {
 
   private resolveDockQuerySuggestions(): SearchSuggestion[] {
     return this.suggestions.filter((suggestion: SearchSuggestion): boolean => {
-      return suggestion.source !== 'history' && suggestion.source !== 'search_history';
+      return suggestion.source !== 'history';
     });
   }
 }

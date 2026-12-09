@@ -394,7 +394,8 @@ export struct SyncExperienceHost {
       this.syncProgressController.begin(
         $r('app.string.settings_sync_changing'),
         $r('app.string.settings_sync_changing_detail'),
-        'sync'
+        'sync',
+        'indeterminate'
       );
     }
     sharedSyncExperienceCoordinator.requestGoalChange(remoteKind, confirmed, firstActivationItems)

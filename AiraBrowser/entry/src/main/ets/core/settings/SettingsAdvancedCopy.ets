@@ -23,6 +23,8 @@ export function localizeAdvancedSettingsCopy(value: ResourceStr): ResourceStr {
       return $r('app.string.settings_advanced_local_data_section');
     case '本地备份':
       return $r('app.string.settings_advanced_local_backup_row');
+    case '清理缓存':
+      return $r('app.string.settings_cache_cleanup_title');
     case '服务模式':
       return $r('app.string.settings_advanced_service_mode_section');
     case '全量模式或基本模式':

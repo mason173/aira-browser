@@ -17,6 +17,7 @@ import {
   BROWSER_TOOLBAR_CUSTOMIZATION_ROUTE,
   BROWSER_TOOLBAR_SCROLL_BEHAVIOR_SETTINGS_ROUTE,
   BROWSER_TABLET_INTERFACE_MODE_SETTINGS_ROUTE,
+  CACHE_CLEANUP_ROUTE,
   BROWSER_TRACKING_PROTECTION_SETTINGS_ROUTE,
   BROWSER_SHELL_ROUTE,
   COOKIE_MANAGEMENT_ROUTE,
@@ -191,6 +192,9 @@ export class SettingsNavigationCoordinator {
     }
     if (target.subpageId === 'keyboard_shortcuts') {
       return this.pushUrlCommitted(KEYBOARD_SHORTCUTS_SETTINGS_ROUTE, params);
+    }
+    if (target.subpageId === 'cache_cleanup') {
+      return this.pushUrlCommitted(CACHE_CLEANUP_ROUTE, params);
     }
     if (target.subpageId === 'local_backup') {
       return this.pushUrlCommitted(LOCAL_BACKUP_ROUTE, params);
@@ -378,6 +382,10 @@ export class SettingsNavigationCoordinator {
 
   openBrowserTabletInterfaceModeSettings(boundary: BrowserBoundaryRouteState, onError?: () => void): void {
     this.pushUrl(BROWSER_TABLET_INTERFACE_MODE_SETTINGS_ROUTE, this.buildParams(boundary), onError);
+  }
+
+  openCacheCleanup(boundary: BrowserBoundaryRouteState, onError: () => void): void {
+    this.pushUrl(CACHE_CLEANUP_ROUTE, this.buildParams(boundary), onError);
   }
 
   openBrowserTrackingProtectionSettings(boundary: BrowserBoundaryRouteState, onError?: () => void): void {

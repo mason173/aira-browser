@@ -378,6 +378,38 @@ export default function airaBookmarkMergeServiceTest(): void {
       );
     });
 
+    it('preserves either live side when switching providers without a shared baseline', 0, async () => {
+      const live = createSnapshot('phone', true);
+      const deleted = createSnapshot('cloud', false, false, true);
+      const service = new AiraBookmarkMergeService();
+      const forward = service.merge(null, live, deleted, 'phone', undefined, 'preserve-live-on-provider-switch');
+      const reverse = await service.mergeCooperatively(null, deleted, live, new AiraSyncWorkThrottleService(),
+        'phone', undefined, 'preserve-live-on-provider-switch');
+      for (const result of [forward, reverse]) {
+        expect(result.snapshot.bookmarkItems[0]?.id).assertEqual(COLLIDING_ID);
+        expect(result.snapshot.tombstones.length).assertEqual(0);
+        new AiraBookmarkSnapshotValidationService().validate(result.snapshot, '切换后');
+      }
+      const privateLive = createSnapshot('phone', false, false, false, createPrivateDataSet('phone', true));
+      const privateData = createPrivateDataSet('cloud', false, true);
+      privateData.tombstones[0].type = 'bookmark-item';
+      const privateDeleted = createSnapshot('cloud', false, false, false, privateData);
+      const result = service.merge(null, privateLive, privateDeleted, 'phone', undefined, 'preserve-live-on-provider-switch');
+      expect(result.snapshot.appPrivateBookmarks?.bookmarkItems[0]?.id).assertEqual(COLLIDING_ID);
+      expect(result.snapshot.appPrivateBookmarks?.tombstones.length).assertEqual(0);
+    });
+
+    it('retains a source ID opposed by a target tombstone during switch identity adoption', 0, () => {
+      const local = createSnapshot('phone', true);
+      const remote = createSnapshot('cloud', true, false, true);
+      remote.bookmarkItems[0].id = 'matching-target';
+      remote.bookmarkOrders[1].ids = ['matching-target'];
+      const service = new AiraBookmarkMergeService();
+      expect(service.planIdentityAdoption(local, remote).get(COLLIDING_ID)).assertEqual('matching-target');
+      expect(service.planIdentityAdoption(local, remote, 'preserve-live-on-provider-switch').has(COLLIDING_ID))
+        .assertFalse();
+    });
+
     it('honours a remote tombstone on a first sync so a deleted bookmark cannot resurrect', 0, () => {
       // The account already deleted the bookmark; this device joins with no baseline and
       // still holds the same id live. Dropping the tombstone would bring it back.

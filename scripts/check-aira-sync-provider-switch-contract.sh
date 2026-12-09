@@ -105,6 +105,12 @@ if [ "${failures}" -eq 0 ]; then
   require_pattern "${SYNC_SERVICE_REL}" \
     'bookmarkDecisionService\.decideCooperatively\([\s\S]*baseline: conservativeMerge \? null : historyPlan\.baselineSnapshot' \
     "Provider-switch decisions must discard unrelated Provider baselines before the decision owner merges"
+  require_pattern "${SYNC_SERVICE_REL}" \
+    "const deletionPolicy: AiraBookmarkMergeDeletionPolicy = conservativeMerge\\s*\\? 'preserve-live-on-provider-switch' : 'propagate'[\\s\\S]*adoptRemoteBookmarkIdentityOnFirstSync\\(remoteState.snapshot, deletionPolicy\\)[\\s\\S]*deletionPolicy: deletionPolicy" \
+    "identity adoption and merge must share the established Provider switch's deletion policy"
+  require_pattern "${DECISION_SERVICE_REL}" \
+    'computeExecutor\.mergeCooperatively\([\s\S]*input\.deletionPolicy' \
+    "the decision owner must forward the deletion policy to Bookmark compute"
   require_pattern "${MERGE_SERVICE_REL}" \
     'deletionPolicy: AiraBookmarkMergeDeletionPolicy = '\''propagate'\''' \
     "ordinary Bookmark merges must retain single-sided deletion propagation by default"

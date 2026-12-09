@@ -209,6 +209,7 @@ import { LocalBackupCoordinator } from '../../core/backup/LocalBackupCoordinator
 import { LocalBackupService } from '../../services/backup/LocalBackupService';
 import { AiraCloudBookmarkV4RecoveryService } from
   '../../services/sync/AiraCloudBookmarkV4RecoveryService';
+import { maintainBrowserImageCaches } from '../../services/web/BrowserImageFileCache';
 import { BrowserUserAgentHostPolicyService } from '../../services/web/BrowserUserAgentHostPolicyService';
 import {
   BrowserFingerprintPrivacyPolicyService
@@ -1269,6 +1270,9 @@ function buildDeferredBrowserRepositoryWarmupTasks(): BrowserRuntimeIdleWarmupTa
   }, {
     id: 'aira_local_bookmark_overview_cache',
     run: () => sharedAiraLocalBookmarkOverviewCacheRepository.initialize().then(() => undefined)
+  }, {
+    id: 'image_cache_cleanup',
+    run: maintainBrowserImageCaches
   }];
 }
 

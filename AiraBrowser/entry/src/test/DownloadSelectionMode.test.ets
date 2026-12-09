@@ -56,18 +56,19 @@ export default function downloadSelectionModeTest(): void {
     it('leads a completed download menu with the multi-select entry', 0, () => {
       const viewModel = new DownloadManagerViewModel();
       const views = viewModel.buildRowMenuActions(
-        ['save_to_system', 'open_file', 'open_location', 'remove_record'],
+        ['save_to_system', 'open_file', 'open_location', 'share_file', 'remove_record'],
         'completed',
         'open_file'
       );
-      expect(views.length).assertEqual(6);
+      expect(views.length).assertEqual(7);
       expect(views[0].action).assertEqual(DOWNLOAD_ROW_ENTER_SELECTION_ACTION);
       expect(views[0].label).assertEqual('多选');
       expect(views[1].action).assertEqual('save_to_system');
       expect(views[2].action).assertEqual('open_location');
-      expect(views[3].action).assertEqual('remove_record');
-      expect(views[4].action).assertEqual('delete_task_and_file');
-      expect(views[5].action).assertEqual('copy_link');
+      expect(views[3].action).assertEqual('share_file');
+      expect(views[4].action).assertEqual('remove_record');
+      expect(views[5].action).assertEqual('delete_task_and_file');
+      expect(views[6].action).assertEqual('copy_link');
     });
 
     it('leads a running download menu with the multi-select entry', 0, () => {

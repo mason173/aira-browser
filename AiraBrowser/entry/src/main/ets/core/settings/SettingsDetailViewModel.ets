@@ -131,6 +131,7 @@ export type SettingsDetailRowAction =
   'toggle_novel_auto_takeover' |
   'open_app_proxy_settings' |
   'open_secure_dns_settings' |
+  'open_cache_cleanup' |
   'open_tracking_protection_settings' |
   'set_app_service_mode_full' |
   'set_app_service_mode_basic';
@@ -682,6 +683,14 @@ export class SettingsDetailViewModel {
               '',
               '',
               'open_local_backup',
+              !isPrivateContext
+            ),
+            this.navigationRow(
+              'cache_cleanup',
+              '清理缓存',
+              '',
+              '',
+              'open_cache_cleanup',
               !isPrivateContext
             )
           ]

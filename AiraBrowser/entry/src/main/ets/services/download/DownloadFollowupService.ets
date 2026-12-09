@@ -6,6 +6,7 @@ import { systemShare } from '@kit.ShareKit';
 import wantConstant from '@ohos.app.ability.wantConstant';
 import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
 import { resolveAppResourceText } from '../../core/resources/AppResourceText';
+import { canShowDownloadInFolder } from '../../domain/download/DownloadTypes';
 import {
   DownloadFileResolutionAdapter,
   DownloadFileResolutionService
@@ -181,8 +182,8 @@ export class DownloadFollowupService {
   }
 
   async openLocation(task: DownloadFollowupTask): Promise<DownloadFollowupExecutionResult> {
-    const targetUri = this.resolveReadableFileUri(task);
-    if (targetUri === undefined) {
+    const targetUri = task.finalFileUri?.trim() ?? '';
+    if (!canShowDownloadInFolder(targetUri)) {
       return {
         success: false,
         userMessage: resolveAppResourceText($r('app.string.download_location_missing'))
@@ -190,18 +191,37 @@ export class DownloadFollowupService {
     }
 
     try {
-      await this.shareFileUri(targetUri, task);
-      return {
-        success: true,
-        finalFileUri: targetUri,
-        userMessage: resolveAppResourceText($r('app.string.download_location_opened', task.suggestedFileName))
-      };
+      const directoryUri = new fileUri.FileUri(targetUri).getFullDirectoryUri();
+      if (directoryUri.length === 0) {
+        return { success: false, userMessage: resolveAppResourceText($r('app.string.download_location_missing')) };
+      }
+      const context = this.getUIAbilityContext();
+      const link = 'filemanager://openDirectory';
+      try {
+        await context.openLink(link, { parameters: { fileUri: targetUri } });
+      } catch (_error) {
+        await context.openLink(link, { parameters: { fileUri: directoryUri } });
+      }
+      return { success: true, finalFileUri: targetUri };
     } catch (_error) {
       return {
         success: false,
         userMessage: resolveAppResourceText($r('app.string.download_location_failed', task.suggestedFileName))
       };
     }
+  }
+
+  async shareFile(task: DownloadFollowupTask): Promise<DownloadFollowupExecutionResult> {
+    const targetUri = this.resolveReadableFileUri(task);
+    if (targetUri !== undefined) {
+      try {
+        await this.shareFileUri(targetUri, task);
+        return { success: true, finalFileUri: targetUri };
+      } catch (_error) {
+        return { success: false, userMessage: resolveAppResourceText($r('app.string.download_share_failed')) };
+      }
+    }
+    return { success: false, userMessage: resolveAppResourceText($r('app.string.download_share_failed')) };
   }
 
   private async shareFileUri(uri: string, task: DownloadFollowupTask): Promise<void> {

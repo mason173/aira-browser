@@ -53,7 +53,8 @@ export type DownloadV2ManagementAction =
   'remove_record' |
   'save_to_system' |
   'open_file' |
-  'open_location';
+  'open_location' |
+  'share_file';
 
 export type DownloadV2Action = DownloadV2LifecycleAction | DownloadV2ManagementAction;
 
@@ -153,7 +154,7 @@ const DOWNLOAD_V2_ACTIONS_BY_STATUS: DownloadV2ActionsByStatus = {
   queued: ['start', 'cancel', 'remove_record'],
   running: ['pause', 'cancel'],
   paused: ['resume', 'cancel', 'remove_record'],
-  completed: ['save_to_system', 'open_file', 'open_location', 'remove_record'],
+  completed: ['save_to_system', 'open_file', 'open_location', 'share_file', 'remove_record'],
   failed: ['retry', 'remove_record'],
   canceled: ['remove_record'],
   removed: []

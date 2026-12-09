@@ -32,6 +32,7 @@ export class SearchQueryHistoryRepository {
       return this.initializationPromises.get(key) as Promise<void>;
     }
     const promise = this.refresh(boundary)
+      .catch(() => this.refresh(boundary))
       .then(() => undefined)
       .catch((error: Error) => {
         this.initializationPromises.delete(key);

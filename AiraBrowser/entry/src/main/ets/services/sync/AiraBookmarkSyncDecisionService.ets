@@ -1,6 +1,7 @@
 import { AiraSyncSnapshot } from '../../common/models/AiraSyncModels';
 import { AiraBookmarkComputeExecutor } from './AiraBookmarkComputeExecutor';
 import {
+  AiraBookmarkMergeDeletionPolicy,
   AiraBookmarkMergeResult,
   AiraBookmarkMergeService
 } from './AiraBookmarkMergeService';
@@ -10,6 +11,7 @@ export type AiraBookmarkSyncIntent = 'cloud-over-local' | 'local-over-cloud' | '
 
 interface AiraBookmarkSyncDecisionInput {
   intent: AiraBookmarkSyncIntent;
+  deletionPolicy: AiraBookmarkMergeDeletionPolicy;
   baseline: AiraSyncSnapshot | null;
   local: AiraSyncSnapshot;
   remote: AiraSyncSnapshot | null;
@@ -55,7 +57,9 @@ export class AiraBookmarkSyncDecisionService {
         input.baseline,
         input.local,
         input.remote,
-        input.local.meta.deviceId
+        input.local.meta.deviceId,
+        undefined,
+        input.deletionPolicy
       );
     }
     throw new Error(`尚未实现的书签同步意图：${input.intent}`);
@@ -74,7 +78,9 @@ export class AiraBookmarkSyncDecisionService {
       input.local,
       input.remote,
       throttle,
-      input.local.meta.deviceId
+      input.local.meta.deviceId,
+      undefined,
+      input.deletionPolicy
     );
   }
 }

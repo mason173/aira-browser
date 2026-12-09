@@ -1,3 +1,4 @@
+import { clearBrowserImageCaches } from './BrowserImageFileCache';
 import { webview } from '@kit.ArkWeb';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BrowserFingerprintPrivacyPolicyService } from '../privacy/BrowserFingerprintPrivacyPolicyService';
@@ -66,6 +67,7 @@ export interface SitePermissionBoundarySummary {
 }
 
 export interface SiteDataClearResult {
+  clearedImageBytes?: number;
   hasError: boolean;
   message: string;
   failureMessages?: string[];
@@ -755,7 +757,7 @@ export class SiteDataControlService {
 
     if (plan.clearCache) {
       try {
-        this.clearCache(controllerAttached, controller);
+        await this.clearCache(controllerAttached, controller);
       } catch (error) {
         failureMessages.push(resolveAppResourceText($r('app.string.site_data_failure_cache', JSON.stringify(error))));
       }
@@ -802,6 +804,7 @@ export class SiteDataControlService {
       };
     }
     const failureMessages: string[] = [];
+    let clearedImageBytes: number | undefined = undefined;
     const normalizedProfileId = normalizeBrowserProfileId(profileId);
     const normalizedDataScope = context.dataScope;
     const isSessionEphemeral = context.isSessionEphemeral;
@@ -824,7 +827,7 @@ export class SiteDataControlService {
 
     if (!isSessionEphemeral && selection.clearCache) {
       try {
-        this.clearCache(controllerAttached, controller);
+        clearedImageBytes = await this.clearCache(controllerAttached, controller);
       } catch (error) {
         failureMessages.push(resolveAppResourceText($r('app.string.site_data_failure_cache', JSON.stringify(error))));
       }
@@ -849,6 +852,7 @@ export class SiteDataControlService {
     }
     return {
       hasError: false,
+      clearedImageBytes: clearedImageBytes,
       message: resolveAppResourceText($r('app.string.site_data_selected_cleared'))
     };
   }
@@ -986,12 +990,18 @@ export class SiteDataControlService {
     };
   }
 
-  private clearCache(controllerAttached: boolean, controller?: webview.WebviewController): void {
-    if (controllerAttached && controller !== undefined) {
-      controller.removeCache(true);
-      return;
+  private async clearCache(controllerAttached: boolean, controller?: webview.WebviewController): Promise<number> {
+    let clearedBytes = 0;
+    try {
+      if (controllerAttached && controller !== undefined) {
+        controller.removeCache(true);
+      } else {
+        webview.WebviewController.removeAllCache(true);
+      }
+    } finally {
+      clearedBytes = await clearBrowserImageCaches();
     }
-    webview.WebviewController.removeAllCache(true);
+    return clearedBytes;
   }
 
   private clearAllCookiesForContext(isSessionEphemeral: boolean): void {

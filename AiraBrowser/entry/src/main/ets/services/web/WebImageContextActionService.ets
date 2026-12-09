@@ -1,4 +1,6 @@
 import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
+import { util } from '@kit.ArkTS';
+import { imageActionFiles } from './BrowserImageFileCache';
 import { common } from '@kit.AbilityKit';
 import { uniformTypeDescriptor } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -12,7 +14,8 @@ import { WebCookieHeaderService } from './WebCookieHeaderService';
 import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
 import { resolveAppResourceText } from '../../core/resources/AppResourceText';
 
-const WEB_IMAGE_CONTEXT_CACHE_DIR_NAME: string = 'web-image-context-actions';
+// The receiving app may open the URI after the share panel has closed.
+const SHARE_URI_GRACE_MS: number = 10 * 60 * 1000;
 const WEB_IMAGE_CONTEXT_REQUEST_TIMEOUT_MS: number = 10000;
 const WEB_IMAGE_CONTEXT_MAX_BYTES: number = 30 * 1024 * 1024;
 const WEB_IMAGE_CONTEXT_COPY_CHUNK_BYTES: number = 512 * 1024;
@@ -67,8 +70,9 @@ export class WebImageContextActionService {
   }
 
   async saveToGallery(input: WebImageContextActionInput): Promise<WebImageContextActionResult> {
+    let file: WebImageContextCachedFile | undefined = undefined;
     try {
-      const file = await this.prepareImageFile(input);
+      file = await this.prepareImageFile(input);
       const helper = photoAccessHelper.getPhotoAccessHelper(AppRuntimeContext.getUIAbilityContext());
       const savedUris = await helper.showAssetsCreationDialog([file.uri], [{
         title: file.title,
@@ -99,6 +103,10 @@ export class WebImageContextActionService {
         ok: false,
         message: resolveAppResourceText($r('app.string.context_menu_image_save_failed'))
       };
+    } finally {
+      if (file !== undefined) {
+        await this.releaseImageFile(file.path);
+      }
     }
   }
 
@@ -134,8 +142,9 @@ export class WebImageContextActionService {
   }
 
   async shareImage(input: WebImageContextActionInput): Promise<WebImageContextActionResult> {
+    let file: WebImageContextCachedFile | undefined = undefined;
     try {
-      const file = await this.prepareImageFile(input);
+      file = await this.prepareImageFile(input);
       const data = new systemShare.SharedData({
         utd: this.resolveShareUtd(file.extension),
         uri: file.uri,
@@ -144,6 +153,12 @@ export class WebImageContextActionService {
         description: file.title
       });
       const controller = new systemShare.ShareController(data);
+      const sharedPath = file.path;
+      const onDismiss = (): void => {
+        setTimeout((): void => { void this.releaseImageFile(sharedPath); }, SHARE_URI_GRACE_MS);
+        controller.off('dismiss', onDismiss);
+      };
+      controller.on('dismiss', onDismiss);
       await controller.show(AppRuntimeContext.getUIAbilityContext(), {
         selectionMode: systemShare.SelectionMode.SINGLE,
         previewMode: systemShare.SharePreviewMode.DEFAULT
@@ -153,6 +168,9 @@ export class WebImageContextActionService {
         message: resolveAppResourceText($r('app.string.context_menu_share_opened'))
       };
     } catch (error) {
+      if (file !== undefined) {
+        await this.releaseImageFile(file.path);
+      }
       this.logActionFailure('share_image', error);
       return {
         ok: false,
@@ -162,6 +180,7 @@ export class WebImageContextActionService {
   }
 
   private async prepareImageFile(input: WebImageContextActionInput): Promise<WebImageContextCachedFile> {
+    const generation = imageActionFiles.generation;
     const imageUrl = input.imageUrl.trim();
     if (imageUrl.length === 0) {
       throw new Error('empty-image-url');
@@ -169,11 +188,16 @@ export class WebImageContextActionService {
     const bytes = await this.fetchImageBytes(input);
     const extension = this.resolveImageExtension(imageUrl, bytes);
     const title = this.resolveImageTitle(input.title ?? '', imageUrl);
-    const path = `${this.getCacheDir()}/${this.hashString(imageUrl)}-${Date.now()}.${extension}`;
-    await this.writeFile(path, bytes);
+    const path = imageActionFiles.pathFor(`${util.generateRandomUUID()}.${extension}`);
+    const uri = fileUri.getUriFromPath(path);
+    const stored = await imageActionFiles.store(path, bytes.byteLength, generation, true,
+      (temporaryPath: string) => this.writeFile(temporaryPath, bytes));
+    if (!stored) {
+      throw new Error('Image cache cleared');
+    }
     return {
       path: path,
-      uri: fileUri.getUriFromPath(path),
+      uri: uri,
       extension: extension,
       title: title,
       data: bytes
@@ -220,7 +244,6 @@ export class WebImageContextActionService {
 
   private async writeFile(path: string, data: ArrayBuffer): Promise<void> {
     this.assertImagePayload(data);
-    await this.ensureCacheDir();
     const file = await fileIo.open(path, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
     await this.writeAndCloseImageFile(file, data);
   }
@@ -445,28 +468,12 @@ export class WebImageContextActionService {
     return normalized.substring(0, 80).trim();
   }
 
-  private async ensureCacheDir(): Promise<void> {
-    const dir = this.getCacheDir();
+  private async releaseImageFile(path: string): Promise<void> {
     try {
-      if (await fileIo.access(dir)) {
-        return;
-      }
-    } catch (_error) {
+      await imageActionFiles.release(path);
+    } catch (error) {
+      this.logActionFailure('release_image_file', error);
     }
-    await fileIo.mkdir(dir, true);
-  }
-
-  private getCacheDir(): string {
-    return `${AppRuntimeContext.getApplicationContext().cacheDir}/${WEB_IMAGE_CONTEXT_CACHE_DIR_NAME}`;
-  }
-
-  private hashString(value: string): string {
-    let hash = 2166136261;
-    for (let index = 0; index < value.length; index += 1) {
-      hash ^= value.charCodeAt(index);
-      hash = Math.imul(hash, 16777619);
-    }
-    return (hash >>> 0).toString(16);
   }
 
   private arrayBufferPrefixToAscii(bytes: Uint8Array, maxLength: number): string {

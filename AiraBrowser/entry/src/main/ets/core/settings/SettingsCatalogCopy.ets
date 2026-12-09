@@ -284,6 +284,8 @@ export function localizeSettingsCatalogCopy(value: ResourceStr): ResourceStr {
       return $r('app.string.settings_privacy_protection_adblock_clear_stats');
     case '清除搜索历史':
       return $r('app.string.settings_search_engine_clear_history');
+    case '清理缓存':
+      return $r('app.string.settings_cache_cleanup_title');
     case '清除浏览数据':
       return $r('app.string.settings_catalog_clear_browsing_data');
     case '源代码仓库':

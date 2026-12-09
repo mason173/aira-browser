@@ -38,6 +38,7 @@ import { BookmarkRepository } from '../../data/repositories/BrowserRepositories'
 import { AiraBookmarkSnapshotService } from './AiraBookmarkSnapshotService';
 import { AiraBookmarkComputeExecutor } from './AiraBookmarkComputeExecutor';
 import {
+  AiraBookmarkMergeDeletionPolicy,
   AiraBookmarkMergeResult,
   AiraBookmarkMergeService
 } from './AiraBookmarkMergeService';
@@ -1098,12 +1099,14 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
       }
     );
     const completedPendingBookmarkSyncAt = settings.pendingBookmarkSyncAt ?? 0;
+    const deletionPolicy: AiraBookmarkMergeDeletionPolicy = conservativeMerge
+      ? 'preserve-live-on-provider-switch' : 'propagate';
     // A device joining an account it has never synced has no baseline and its own
     // installation-scoped IDs, so it would union the same bookmark twice. Adopt the
     // cloud's identity in local state before the snapshot is built; the cloud stays
     // unchanged and ordinary merges are untouched.
     if (baseline === undefined && remoteState.snapshot !== null) {
-      await this.adoptRemoteBookmarkIdentityOnFirstSync(remoteState.snapshot);
+      await this.adoptRemoteBookmarkIdentityOnFirstSync(remoteState.snapshot, deletionPolicy);
     }
     const localSnapshotStartedAt = Date.now();
     const localSnapshot = await this.runBookmarkStage(
@@ -1138,6 +1141,7 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
       () => this.bookmarkDecisionService.decideCooperatively({
         intent: intent,
         baseline: conservativeMerge ? null : historyPlan.baselineSnapshot,
+        deletionPolicy: deletionPolicy,
         local: decisionLocalSnapshot,
         remote: historyPlan.remoteSnapshot
       }, this.workThrottle)
@@ -1452,10 +1456,13 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
 
   // First-join only. Rewrites local originIds to the cloud's entity IDs so the same
   // bookmark stops being counted twice. Never creates, moves, or deletes a bookmark.
-  private async adoptRemoteBookmarkIdentityOnFirstSync(remoteSnapshot: AiraSyncSnapshot): Promise<void> {
+  private async adoptRemoteBookmarkIdentityOnFirstSync(
+    remoteSnapshot: AiraSyncSnapshot,
+    deletionPolicy: AiraBookmarkMergeDeletionPolicy
+  ): Promise<void> {
     try {
       const localSnapshot = await this.buildFreshAiraBookmarkSnapshot(false, null);
-      const adoption = this.bookmarkMergeService.planIdentityAdoption(localSnapshot, remoteSnapshot);
+      const adoption = this.bookmarkMergeService.planIdentityAdoption(localSnapshot, remoteSnapshot, deletionPolicy);
       if (adoption.size === 0) {
         return;
       }

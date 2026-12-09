@@ -54,7 +54,12 @@ export class SyncOperationProgressController {
     this.showResultDialog = showResultDialog;
   }
 
-  begin(title: ResourceStr, subtitle: ResourceStr, tipKind: string = ''): void {
+  begin(
+    title: ResourceStr,
+    subtitle: ResourceStr,
+    tipKind: string = '',
+    mode: 'estimated' | 'indeterminate' = 'estimated'
+  ): void {
     this.stopTimers();
     this.activeTipKind = tipKind;
     this.useResourceTips = tipKind.length > 0 || typeof title !== 'string' || typeof subtitle !== 'string';
@@ -63,13 +68,15 @@ export class SyncOperationProgressController {
     this.applyState({
       title: title,
       subtitle: subtitle,
-      progress: 0,
+      progress: mode === 'indeterminate' ? -1 : 0,
       inProgress: true,
       details: subtitle,
       detailOpacity: 1
     });
-    this.beginTips(title, subtitle);
-    this.startVisualTimer();
+    if (mode === 'estimated') {
+      this.beginTips(title, subtitle);
+      this.startVisualTimer();
+    }
     this.openProgressDialog();
   }
 
@@ -114,7 +121,7 @@ export class SyncOperationProgressController {
     });
     this.showTip(finishingTip);
     this.completionTimer = setInterval(() => {
-      const nextProgress = Math.min(100, this.state.progress + 4);
+      const nextProgress = this.state.progress < 0 ? 100 : Math.min(100, this.state.progress + 4);
       this.applyState({
         title: this.state.title,
         subtitle: this.state.subtitle,

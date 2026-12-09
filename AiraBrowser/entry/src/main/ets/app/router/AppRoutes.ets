@@ -54,6 +54,7 @@ export const BROWSER_TOOLBAR_SCROLL_BEHAVIOR_SETTINGS_ROUTE: string =
   'app/pages/BrowserToolbarScrollBehaviorSettingsPage';
 export const BROWSER_TABLET_INTERFACE_MODE_SETTINGS_ROUTE: string =
   'app/pages/BrowserTabletInterfaceModeSettingsPage';
+export const CACHE_CLEANUP_ROUTE: string = 'app/pages/CacheCleanupPage';
 export const BROWSER_TRACKING_PROTECTION_SETTINGS_ROUTE: string =
   'app/pages/BrowserTrackingProtectionSettingsPage';
 export const GENERAL_STARTUP_SETTINGS_ROUTE: string = 'app/pages/GeneralStartupSettingsPage';

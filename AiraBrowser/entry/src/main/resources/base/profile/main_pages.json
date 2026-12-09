@@ -52,6 +52,7 @@
     "app/pages/BrowserToolbarCustomizationPage",
     "app/pages/BrowserToolbarScrollBehaviorSettingsPage",
     "app/pages/BrowserTabletInterfaceModeSettingsPage",
+    "app/pages/CacheCleanupPage",
     "app/pages/BrowserTrackingProtectionSettingsPage",
     "app/pages/GeneralStartupSettingsPage",
     "app/pages/GeneralTabAutoCloseSettingsPage",

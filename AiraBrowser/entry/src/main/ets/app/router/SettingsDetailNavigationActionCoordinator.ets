@@ -231,6 +231,10 @@ export class SettingsDetailNavigationActionCoordinator {
       });
       return true;
     }
+    if (action === 'open_cache_cleanup') {
+      this.navigationCoordinator.openCacheCleanup(boundary, () => handlers.showToast($r('app.string.settings_center_05')));
+      return true;
+    }
     if (action === 'open_tracking_protection_settings') {
       this.navigationCoordinator.openBrowserTrackingProtectionSettings(boundary, () => {
         handlers.showToast($r('app.string.settings_tracking_protection_open_failed'));

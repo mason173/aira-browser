@@ -12,6 +12,7 @@ import {
 import { PreferencesRepository } from '../main/ets/data/preferences/PreferencesRepository';
 import { AiraSyncSnapshot } from '../main/ets/common/models/AiraSyncModels';
 import { AiraBookmarkSnapshotService } from '../main/ets/services/sync/AiraBookmarkSnapshotService';
+import { AiraBookmarkMergeService } from '../main/ets/services/sync/AiraBookmarkMergeService';
 import { HuaweiAccountAccessTokenProvider } from
   '../main/ets/services/sync/HuaweiAccountSyncAuthService';
 import {
@@ -315,6 +316,41 @@ export default function airaBookmarkSnapshotServiceTest(): void {
       const nextItemIds = nextSnapshot.bookmarkItems.map((item) => item.id).sort();
       expect(JSON.stringify(nextItemIds)).assertEqual(JSON.stringify(itemIds));
       expect(nextSnapshot.bookmarkItems.length).assertEqual(2);
+    });
+
+    it('keeps both trees when an incoming folder ID already names a different local row', 0, async () => {
+      const localFolder = createNode('old-folder', 'folder', '手机文件夹', BOOKMARK_TOOLBAR_ROOT_ID, 0);
+      localFolder.sync.originId = 'adopted-folder';
+      const repository = await createRepository([localFolder]);
+      const service = new AiraBookmarkSnapshotService(repository, new PreferencesRepository());
+      const local = await service.buildFreshBookmarkSnapshot('phone');
+      const remote = createBootstrapSnapshot();
+      const folder = remote.bookmarkFolders[0];
+      remote.bookmarkFolders.push({
+        id: 'old-folder', type: 'bookmark-folder', parentId: folder.id, title: '云端文件夹',
+        createdAt: T0, updatedAt: T0, updatedBy: 'cloud', revision: 1
+      }, {
+        id: 'nested', type: 'bookmark-folder', parentId: 'old-folder', title: '子文件夹',
+        createdAt: T0, updatedAt: T0, updatedBy: 'cloud', revision: 1
+      });
+      remote.bookmarkItems[0].parentId = 'nested';
+      remote.bookmarkOrders[1].ids = ['old-folder'];
+      remote.bookmarkOrders.push({
+        type: 'bookmark-order', parentId: 'old-folder', ids: ['nested'],
+        updatedAt: T0, updatedBy: 'cloud', revision: 1
+      }, {
+        type: 'bookmark-order', parentId: 'nested', ids: [remote.bookmarkItems[0].id],
+        updatedAt: T0, updatedBy: 'cloud', revision: 1
+      });
+      const merge = new AiraBookmarkMergeService();
+      const expected = merge.merge(null, local, remote, 'phone').snapshot;
+      expected.bookmarkFolders.reverse();
+      await service.applyBookmarkSnapshotToLocalDb(expected);
+      const actual = await service.buildFreshBookmarkSnapshot('phone');
+      expect(merge.sameLocalMaterializationContent(actual, expected)).assertTrue();
+      expect(repository.findNodeById('old-folder')?.sync.originId).assertEqual('adopted-folder');
+      const retry = await service.applyBookmarkSnapshotToLocalDb(expected);
+      expect(retry.upsertedFolderCount + retry.upsertedBookmarkCount).assertEqual(0);
     });
 
     it('keeps the server error code from a non-2xx JSON response', 0, () => {

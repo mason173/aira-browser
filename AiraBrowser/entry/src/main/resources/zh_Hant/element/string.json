@@ -14329,6 +14329,82 @@
       "value": "切換到 %1$s"
     },
     {
+      "name": "settings_cache_cleanup_title",
+      "value": "清理快取"
+    },
+    {
+      "name": "settings_cache_cleanup_composition",
+      "value": "快取組成"
+    },
+    {
+      "name": "settings_cache_cleanup_measured",
+      "value": "已統計快取"
+    },
+    {
+      "name": "settings_cache_cleanup_reader",
+      "value": "閱讀配圖"
+    },
+    {
+      "name": "settings_cache_cleanup_actions",
+      "value": "圖片暫存檔"
+    },
+    {
+      "name": "settings_cache_cleanup_details",
+      "value": "快取明細"
+    },
+    {
+      "name": "settings_cache_cleanup_web",
+      "value": "網頁快取"
+    },
+    {
+      "name": "settings_cache_cleanup_web_unknown",
+      "value": "大小未知 · 可清理"
+    },
+    {
+      "name": "settings_cache_cleanup_protected",
+      "value": "清理會保留書籤、歷史記錄、登入狀態、下載和離線網頁。"
+    },
+    {
+      "name": "settings_cache_cleanup_in_use",
+      "value": "其中 %1$s 正在使用，使用結束後會自動回收。"
+    },
+    {
+      "name": "settings_cache_cleanup_loading",
+      "value": "正在統計…"
+    },
+    {
+      "name": "settings_cache_cleanup_measure_error",
+      "value": "無法讀取快取大小"
+    },
+    {
+      "name": "settings_cache_cleanup_cleaning",
+      "value": "正在清理…"
+    },
+    {
+      "name": "settings_cache_cleanup_done",
+      "value": "已清理"
+    },
+    {
+      "name": "settings_cache_cleanup_released",
+      "value": "已清理網頁快取，另釋放圖片快取 %1$s。"
+    },
+    {
+      "name": "settings_cache_cleanup_web_done",
+      "value": "已清理網頁快取。"
+    },
+    {
+      "name": "settings_cache_cleanup_failed",
+      "value": "部分快取未能清理，請重試。"
+    },
+    {
+      "name": "settings_cache_cleanup_private",
+      "value": "請在一般瀏覽中管理應用程式快取。"
+    },
+    {
+      "name": "settings_cache_cleanup_refresh",
+      "value": "重新統計"
+    },
+    {
       "name": "settings_privacy_protection_title",
       "value": "隱私防護"
     },
@@ -14514,7 +14590,7 @@
     },
     {
       "name": "settings_privacy_protection_clear_dialog_message",
-      "value": "時間範圍適用於歷史記錄和最近關閉；Cookie、快取、站點儲存按系統 Web 能力清除全部。"
+      "value": "時間範圍適用於歷史記錄和最近關閉。Cookie、快取和網站儲存空間會按所選類別全部清除。"
     },
     {
       "name": "settings_privacy_protection_time_range",
@@ -14590,7 +14666,7 @@
     },
     {
       "name": "settings_privacy_protection_item_cache_summary",
-      "value": "網頁資源快取"
+      "value": "網頁資源、閱讀配圖和圖片分享暫存檔"
     },
     {
       "name": "settings_privacy_protection_item_site_storage",
@@ -20309,6 +20385,14 @@
       "value": "完成時間未知"
     },
     {
+      "name": "download_action_share_file",
+      "value": "分享檔案"
+    },
+    {
+      "name": "download_share_failed",
+      "value": "暫時無法分享此檔案。"
+    },
+    {
       "name": "download_action_save_system",
       "value": "儲存到系統下載"
     },
@@ -22258,7 +22342,7 @@
     },
     {
       "name": "site_data_failure_cache",
-      "value": "網頁快取：%1$s"
+      "value": "快取：%1$s"
     },
     {
       "name": "site_data_failure_permissions",

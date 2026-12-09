@@ -3,11 +3,10 @@ import { fileIo } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
 import { webview } from '@kit.ArkWeb';
 import urlUtils from '@ohos.url';
-import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
+import { readerImageFiles } from './BrowserImageFileCache';
 import { ReaderModeArticle, ReaderModeArticleDiagnostics, ReaderModeBlock } from '../../features/reader/ReaderModeModels';
 import { AIRA_COMPAT_MOBILE_USER_AGENT } from './BrowserUserAgentService';
 
-const READER_IMAGE_CACHE_DIR_NAME: string = 'reader-mode-images';
 const READER_IMAGE_REQUEST_TIMEOUT_MS: number = 7000;
 const READER_IMAGE_MAX_BYTES: number = 6 * 1024 * 1024;
 const READER_IMAGE_MAX_CACHE_COUNT: number = 18;
@@ -29,6 +28,7 @@ interface ReaderImageSourceCandidate {
 
 export class ReaderImageCacheService {
   async cacheArticleImages(article: ReaderModeArticle): Promise<ReaderModeArticle> {
+    const generation = readerImageFiles.generation;
     const attempts: ReaderImageCacheAttempt[] = [];
     let cachedCount = 0;
     for (let index = 0; index < article.blocks.length; index += 1) {
@@ -45,7 +45,10 @@ export class ReaderImageCacheService {
         });
         continue;
       }
-      const successfulAttempt = await this.resolveCachedCandidate(candidates, article.url);
+      const successfulAttempt = await this.resolveCachedCandidate(candidates, article.url, generation);
+      if (generation !== readerImageFiles.generation) {
+        return article;
+      }
       if (successfulAttempt.cachedUrl.length <= 0) {
         attempts.push({
           sourceUrl: candidates[0].url,
@@ -235,11 +238,12 @@ export class ReaderImageCacheService {
 
   private async resolveCachedCandidate(
     candidates: ReaderImageSourceCandidate[],
-    pageUrl: string
+    pageUrl: string,
+    generation: number
   ): Promise<ReaderImageCacheAttempt> {
     for (let index = 0; index < candidates.length; index += 1) {
       const sourceUrl = candidates[index].url;
-      const cachedUrl = await this.resolveCachedImage(sourceUrl, pageUrl);
+      const cachedUrl = await this.resolveCachedImage(sourceUrl, pageUrl, generation);
       if (cachedUrl.length > 0) {
         return {
           sourceUrl: sourceUrl,
@@ -281,7 +285,7 @@ export class ReaderImageCacheService {
   }
 
   buildCachePathForUrl(imageUrl: string): string {
-    return `${this.getCacheDir()}/${this.hashString(imageUrl)}.${this.resolveImageExtension(imageUrl)}`;
+    return readerImageFiles.pathFor(`${this.hashString(imageUrl)}.${this.resolveImageExtension(imageUrl)}`);
   }
 
   toImageUri(path: string): string {
@@ -291,17 +295,21 @@ export class ReaderImageCacheService {
     return `file://${path}`;
   }
 
-  private async resolveCachedImage(imageUrl: string, pageUrl: string): Promise<string> {
+  private async resolveCachedImage(imageUrl: string, pageUrl: string, generation: number): Promise<string> {
     const path = this.buildCachePathForUrl(imageUrl);
-    if (await this.isCachedImageUsable(path)) {
+    if (generation !== readerImageFiles.generation) {
+      return '';
+    }
+    if (await readerImageFiles.hasUsableFile(path, READER_IMAGE_MAX_BYTES)) {
       return this.toImageUri(path);
     }
     const data = await this.fetchImage(imageUrl, pageUrl);
     if (data.byteLength <= 0) {
       return '';
     }
-    await this.writeImage(path, data);
-    return this.toImageUri(path);
+    const stored = await readerImageFiles.store(path, data.byteLength, generation, false,
+      (temporaryPath: string) => this.writeImage(temporaryPath, data));
+    return stored ? this.toImageUri(path) : '';
   }
 
   private async fetchImage(imageUrl: string, pageUrl: string): Promise<ArrayBuffer> {
@@ -336,40 +344,14 @@ export class ReaderImageCacheService {
   }
 
   private async writeImage(path: string, data: ArrayBuffer): Promise<void> {
-    await this.ensureCacheDir();
     const file = await fileIo.open(path, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
     try {
-      await fileIo.write(file.fd, data);
+      if (await fileIo.write(file.fd, data) !== data.byteLength) {
+        throw new Error('Incomplete reader image');
+      }
     } finally {
       await fileIo.close(file);
     }
-  }
-
-  private async isCachedImageUsable(path: string): Promise<boolean> {
-    try {
-      const stat = await fileIo.stat(path);
-      return stat.size > 0 && stat.size <= READER_IMAGE_MAX_BYTES;
-    } catch (_error) {
-      return false;
-    }
-  }
-
-  private async ensureCacheDir(): Promise<void> {
-    const dir = this.getCacheDir();
-    try {
-      if (await fileIo.access(dir)) {
-        return;
-      }
-    } catch (_error) {
-    }
-    try {
-      await fileIo.mkdir(dir, true);
-    } catch (_error) {
-    }
-  }
-
-  private getCacheDir(): string {
-    return `${AppRuntimeContext.getApplicationContext().cacheDir}/${READER_IMAGE_CACHE_DIR_NAME}`;
   }
 
   private resolveCookieHeader(url: string): string {

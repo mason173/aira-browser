@@ -9,6 +9,7 @@ export type SettingsDestinationPanelKind =
   'app_icon' |
   'theme_palette' |
   'tablet_interface_mode' |
+  'cache_cleanup' |
   'tracking_protection' |
   'cookie_management' |
   'external_navigation' |
@@ -482,6 +483,8 @@ const ADVANCED_TARGETS: SettingsDestinationCatalogTarget[] = [
   target('local_backup', 'advanced_settings', 'advanced_settings', '本地备份', '高级 / 高级设置',
     'subpage', '', 'local_backup', ['导入', '导出'],
     ['书签', '历史记录', '常用设置', '用户脚本', '脚本数据']),
+  target('cache_cleanup', 'advanced_settings', 'advanced_settings', '清理缓存', '高级 / 高级设置',
+    'subpage', '', 'cache_cleanup', ['缓存清理'], ['空间占用', '阅读配图']),
   target('retention_runtime_policy', 'advanced_settings', 'advanced_settings', '后台标签页资源管理',
     '高级 / 高级设置 / 标签页运行策略', 'row', 'retention_runtime_policy', '', ['后台标签页'], ['资源管理']),
   target('app_service_mode', 'advanced_settings', 'advanced_settings', '应用服务模式',
@@ -566,6 +569,7 @@ const SETTINGS_DESTINATION_CATALOG_TARGETS: SettingsDestinationCatalogTarget[] =
   });
 
 const SETTINGS_DESTINATION_SUBPAGE_DESCRIPTORS: SettingsDestinationSubpageDescriptor[] = [
+  new SettingsDestinationSubpageDescriptor('cache_cleanup', 'cache_cleanup', 'advanced_settings', 'cache_cleanup'),
   new SettingsDestinationSubpageDescriptor('local_backup', 'local_backup', 'advanced_settings', 'local_backup'),
   new SettingsDestinationSubpageDescriptor(
     'keyboard_shortcuts', 'keyboard_shortcuts', 'general', 'keyboard_shortcuts'

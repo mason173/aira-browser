@@ -1365,6 +1365,12 @@ export struct BrowserDownloadManagementScreen {
       this.completeAsyncDownloadTaskAction(succeeded, resolveAppResourceText($r('app.string.browser_ui_browser_download_management_screen_042')), resolveAppResourceText($r('app.string.browser_ui_browser_download_management_screen_025')));
       return;
     }
+    if (action === 'share_file') {
+      const succeeded = await sharedDownloadRuntimeService.shareFileForBoundary(guid, boundary);
+      this.completeAsyncDownloadTaskAction(succeeded, resolveAppResourceText($r('app.string.context_menu_share_opened')),
+        resolveAppResourceText($r('app.string.download_share_failed')));
+      return;
+    }
     if (action === 'save_to_system') {
       const succeeded = await sharedDownloadRuntimeService.saveTaskToSystemDownloadsForBoundary(guid, boundary);
       this.completeAsyncDownloadTaskAction(succeeded, resolveAppResourceText($r('app.string.browser_ui_browser_download_management_screen_018')), resolveAppResourceText($r('app.string.browser_ui_browser_download_management_screen_022')));

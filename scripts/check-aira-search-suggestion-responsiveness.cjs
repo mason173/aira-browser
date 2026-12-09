@@ -15,7 +15,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 async function settle() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
-function environment() {
+function environment(databaseImports) {
   let now = 0, sequence = 0;
   const timers = new Map();
   const modules = new Map();
@@ -41,6 +41,9 @@ function environment() {
       setTimeout(fn, delay) { timers.set(++sequence, { fn, at: now + delay }); return sequence; },
       clearTimeout(id) { timers.delete(id); },
       require(name) {
+        if (databaseImports && relative === 'data/database/BrowserDatabase.ets') {
+          return databaseImports[name] ?? {};
+        }
         if (name.endsWith('/BrowserModels')) return { buildBrowserDataBoundary: input => ({
           profileId: 'profile-main', privacyMode: 'regular', dataScope: 'profile_persistent', ...input
         }) };
@@ -139,6 +142,59 @@ test('source hydration and remote completion never rerun unrelated local sources
 test('disabled or empty browsing-history source does not load its index', () => {
   for (const change of [f => { f.facts.preferences.browsingHistoryEnabled = false; }, f => { f.facts.query = ''; }]) {
     const f = fixture(); change(f); f.coordinator.beginSearchSession('test'); assert.equal(f.calls.loads, 0);
+  }
+});
+
+test('saved search terms return after a transient database or cursor read failure', async () => {
+  class Predicates {
+    equalTo() {}
+    orderByDesc() {}
+  }
+  const env = environment({
+    '@kit.ArkData': { relationalStore: { RdbPredicates: Predicates } },
+    '@kit.PerformanceAnalysisKit': { hilog: { error() {}, warn() {} } },
+    '../search/BookmarkSearchIndexRepository': { BookmarkSearchIndexRepository: class {} }
+  });
+  const { BrowserDatabase } = env.load('data/database/BrowserDatabase.ets');
+  const { SearchQueryHistoryRepository } = env.load('data/search/SearchQueryHistoryRepository.ets');
+  const { SearchQueryHistoryService } = env.load('services/search/SearchQueryHistoryService.ets');
+  const input = { query: '', profileId: 'profile-main', privacyMode: 'regular',
+    dataScope: 'profile_persistent', preferences: { historyEnabled: true } };
+  const row = { id: 'saved', query: '周末天气', normalized_query: '周末天气', compact_query: '周末天气',
+    search_engine_id: 'bing', use_count: 1, first_searched_at: 1, last_searched_at: 2,
+    profile_id: input.profileId, data_scope: input.dataScope };
+  for (const [failure, failures] of [['query', 1], ['cursor', 1], ['query', 2]]) {
+    const db = new BrowserDatabase();
+    let attempts = 0;
+    let closed = 0;
+    db.getStore = async () => ({
+      query(_predicates, columns) {
+        attempts++;
+        if (failure === 'query' && attempts <= failures) throw new Error('database unavailable');
+        let first = true;
+        return {
+          goToNextRow() {
+            if (failure === 'cursor' && attempts <= failures) throw new Error('cursor unavailable');
+            if (!first) return false;
+            first = false;
+            return true;
+          },
+          getColumnIndex: key => columns.indexOf(key),
+          getString: index => row[columns[index]], getLong: index => row[columns[index]],
+          close() { closed++; }
+        };
+      }
+    });
+    const service = new SearchQueryHistoryService(new SearchQueryHistoryRepository(db));
+    // A longer outage can still be retried when search opens again.
+    if (failures === 2) await assert.rejects(service.hydrateSuggestions(input));
+    await service.hydrateSuggestions(input);
+    for (const query of ['', '周末']) {
+      assert.deepEqual(Array.from(service.buildSuggestions({ ...input, query }), item => item.title), [row.query]);
+    }
+    await service.hydrateSuggestions(input);
+    assert.equal(attempts, failures + 1, 'a successful read is cached');
+    assert.equal(closed, failure === 'cursor' ? failures + 1 : 1);
   }
 });
 

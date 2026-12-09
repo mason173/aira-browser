@@ -14329,6 +14329,82 @@
       "value": "Switch to %1$s"
     },
     {
+      "name": "settings_cache_cleanup_title",
+      "value": "Clear cache"
+    },
+    {
+      "name": "settings_cache_cleanup_composition",
+      "value": "Cache breakdown"
+    },
+    {
+      "name": "settings_cache_cleanup_measured",
+      "value": "Measured cache"
+    },
+    {
+      "name": "settings_cache_cleanup_reader",
+      "value": "Reader images"
+    },
+    {
+      "name": "settings_cache_cleanup_actions",
+      "value": "Temporary images"
+    },
+    {
+      "name": "settings_cache_cleanup_details",
+      "value": "Cache details"
+    },
+    {
+      "name": "settings_cache_cleanup_web",
+      "value": "Web cache"
+    },
+    {
+      "name": "settings_cache_cleanup_web_unknown",
+      "value": "Size unknown · Clearable"
+    },
+    {
+      "name": "settings_cache_cleanup_protected",
+      "value": "Bookmarks, history, sign-ins, downloads, and offline pages are kept."
+    },
+    {
+      "name": "settings_cache_cleanup_in_use",
+      "value": "%1$s is in use and will be removed after use."
+    },
+    {
+      "name": "settings_cache_cleanup_loading",
+      "value": "Measuring…"
+    },
+    {
+      "name": "settings_cache_cleanup_measure_error",
+      "value": "Couldn’t measure the cache"
+    },
+    {
+      "name": "settings_cache_cleanup_cleaning",
+      "value": "Clearing…"
+    },
+    {
+      "name": "settings_cache_cleanup_done",
+      "value": "Cleared"
+    },
+    {
+      "name": "settings_cache_cleanup_released",
+      "value": "Web cache cleared. Freed %1$s of image cache."
+    },
+    {
+      "name": "settings_cache_cleanup_web_done",
+      "value": "Web cache cleared."
+    },
+    {
+      "name": "settings_cache_cleanup_failed",
+      "value": "Some cache could not be cleared. Try again."
+    },
+    {
+      "name": "settings_cache_cleanup_private",
+      "value": "Open settings in regular browsing to manage the app cache."
+    },
+    {
+      "name": "settings_cache_cleanup_refresh",
+      "value": "Measure again"
+    },
+    {
       "name": "settings_privacy_protection_title",
       "value": "Privacy protection"
     },
@@ -14514,7 +14590,7 @@
     },
     {
       "name": "settings_privacy_protection_clear_dialog_message",
-      "value": "The time range applies to history and recently closed tabs; cookies, cache, and site storage are cleared entirely through the system Web capability."
+      "value": "The time range applies to history and recently closed tabs. Selecting cookies, cache, or site storage clears that category for all time."
     },
     {
       "name": "settings_privacy_protection_time_range",
@@ -14590,7 +14666,7 @@
     },
     {
       "name": "settings_privacy_protection_item_cache_summary",
-      "value": "Web resource cache"
+      "value": "Web resources, reader images, and temporary image files used for sharing"
     },
     {
       "name": "settings_privacy_protection_item_site_storage",
@@ -20309,6 +20385,14 @@
       "value": "Completion time unknown"
     },
     {
+      "name": "download_action_share_file",
+      "value": "Share file"
+    },
+    {
+      "name": "download_share_failed",
+      "value": "Couldn't share this file."
+    },
+    {
       "name": "download_action_save_system",
       "value": "Save to system downloads"
     },
@@ -22258,7 +22342,7 @@
     },
     {
       "name": "site_data_failure_cache",
-      "value": "Web cache: %1$s"
+      "value": "Cache: %1$s"
     },
     {
       "name": "site_data_failure_permissions",

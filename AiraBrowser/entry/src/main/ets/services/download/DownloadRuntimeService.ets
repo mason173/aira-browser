@@ -16,6 +16,7 @@ import {
 import {
   DownloadQueryGroup,
   DownloadTaskBoundary,
+  canShowDownloadInFolder,
   matchesDownloadTaskBoundary
 } from '../../domain/download/DownloadTypes';
 import {
@@ -143,7 +144,7 @@ interface WebDownloadStartContext {
 
 const WEB_DOWNLOAD_START_MATCH_WINDOW_MS: number = 10000;
 const WEB_DOWNLOAD_START_CONTEXT_LIMIT: number = 8;
-export type DownloadTaskFollowupAction = 'open_file' | 'open_location';
+export type DownloadTaskFollowupAction = 'open_file' | 'open_location' | 'share_file';
 
 export class DownloadRuntimeService {
   private downloadBridge: PlatformDownloadAdapter;
@@ -353,33 +354,41 @@ export class DownloadRuntimeService {
   }
 
   openFileForBoundary(guid: string, boundary: DownloadTaskBoundary): Promise<boolean> {
-    if (!this.canExecuteTaskAction(guid, boundary, 'open_file')) {
-      return Promise.resolve(false);
-    }
-    const v2Task = this.resolveV2FollowupTask(guid, boundary, 'open_file');
-    if (v2Task !== undefined) {
-      return this.downloadFollowupService.openFile(v2Task)
-        .then((result: DownloadFollowupExecutionResult) => {
-          this.emitFollowupResult(result.success, result.userMessage);
-          return result.success;
-        });
-    }
-    return Promise.resolve(false);
+    return this.executeFileFollowupForBoundary(guid, boundary, 'open_file');
   }
 
   openLocationForBoundary(guid: string, boundary: DownloadTaskBoundary): Promise<boolean> {
-    if (!this.canExecuteTaskAction(guid, boundary, 'open_location')) {
-      return Promise.resolve(false);
+    return this.executeFileFollowupForBoundary(guid, boundary, 'open_location');
+  }
+
+  shareFileForBoundary(guid: string, boundary: DownloadTaskBoundary): Promise<boolean> {
+    return this.executeFileFollowupForBoundary(guid, boundary, 'share_file');
+  }
+
+  private async executeFileFollowupForBoundary(
+    guid: string, boundary: DownloadTaskBoundary, action: DownloadTaskFollowupAction
+  ): Promise<boolean> {
+    if (!this.downloadPolicyService.canReadSessionTasks(boundary)) {
+      return false;
     }
-    const v2Task = this.resolveV2FollowupTask(guid, boundary, 'open_location');
-    if (v2Task !== undefined) {
-      return this.downloadFollowupService.openLocation(v2Task)
-        .then((result: DownloadFollowupExecutionResult) => {
-          this.emitFollowupResult(result.success, result.userMessage);
-          return result.success;
-        });
+    const task = this.resolveV2FollowupTask(guid, boundary, action);
+    if (task === undefined) {
+      return false;
     }
-    return Promise.resolve(false);
+    let result: DownloadFollowupExecutionResult;
+    switch (action) {
+      case 'open_file':
+        result = await this.downloadFollowupService.openFile(task);
+        break;
+      case 'open_location':
+        result = await this.downloadFollowupService.openLocation(task);
+        break;
+      case 'share_file':
+        result = await this.downloadFollowupService.shareFile(task);
+        break;
+    }
+    this.emitFollowupResult(result.success, result.userMessage);
+    return result.success;
   }
 
   saveTaskToSystemDownloadsForBoundary(guid: string, boundary: DownloadTaskBoundary): Promise<boolean> {
@@ -1255,6 +1264,9 @@ export class DownloadRuntimeService {
     }
     if (task.status === 'completed' && !this.canSaveV2TaskToSystemDownloads(task)) {
       supportedActions = supportedActions.filter((action: DownloadV2ManagementAction) => action !== 'save_to_system');
+    }
+    if (task.status === 'completed' && !canShowDownloadInFolder(task.persistence.finalFileUri)) {
+      supportedActions = supportedActions.filter((action: DownloadV2ManagementAction) => action !== 'open_location');
     }
     if (task.status === 'failed' && task.persistence.downloadDriver === 'arkweb' &&
       task.failure.code === 'context_lost' && !task.failure.retriable) {

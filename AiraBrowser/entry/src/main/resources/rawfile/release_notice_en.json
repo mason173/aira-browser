@@ -1,14 +1,14 @@
 {
   "enabled": true,
-  "noticeId": "aira-3.9.9-1000595",
-  "title": "Aira 3.9.9 update",
-  "updatedAt": "2026-11-23",
-  "summary": "This update improves bookmark creation, app cloning, and web security controls.",
+  "noticeId": "aira-4.9.12-1000602",
+  "title": "Aira 4.9.12 update",
+  "updatedAt": "2026-12-07",
+  "summary": "This update improves site icon loading and browsing on large screens.",
   "items": [
-    "Add bookmarks by entering a URL in the bookmark manager.",
-    "Create up to five Aira app clones.",
-    "Fixed hard-to-read buttons in the site permission dialog in dark mode.",
-    "Fixed delayed updates to the Always prefer HTTPS and website safety warning switches."
+    "Site icons load in batches when you open several pages at once, reducing simultaneous network requests.",
+    "Export network diagnostics from Settings → About Aira → Show more to help investigate crashes.",
+    "In desktop mode, right-click a web image and choose Save as.",
+    "Fixed layout issues in the large-screen bookmarks bar and the Clear browsing data dialog."
   ],
   "actionLabel": "View changelog"
 }

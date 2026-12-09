@@ -478,6 +478,8 @@ export class DownloadManagerViewModel {
       case 'open_file':
         return resolveAppResourceText($r('app.string.ui_open'));
       case 'open_location':
+        return resolveAppResourceText($r('app.string.browser_ui_browser_large_screen_download_popover_001'));
+      case 'share_file':
         return resolveAppResourceText($r('app.string.ui_share'));
       case 'save_to_system':
         return resolveAppResourceText($r('app.string.download_action_save_system'));

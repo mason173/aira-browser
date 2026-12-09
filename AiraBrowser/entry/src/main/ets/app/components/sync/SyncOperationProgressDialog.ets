@@ -41,11 +41,13 @@ export struct SyncOperationProgressDialog {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ maxWidth: '78%' })
-        Text(`${this.resolveProgress()}%`)
-          .fontSize(20)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.storedPrimaryTextColor)
-          .margin({ left: 4 })
+        if (this.progress >= 0) {
+          Text(`${this.resolveProgress()}%`)
+            .fontSize(20)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.storedPrimaryTextColor)
+            .margin({ left: 4 })
+        }
       }
       .width('100%')
       .justifyContent(FlexAlign.Center)
