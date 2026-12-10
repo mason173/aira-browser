@@ -3,7 +3,6 @@ import {
   FeatureGateAction,
   FeatureGateRenewalBenefitState,
   FeatureGateRenewalPlanState,
-  FeatureGateRenewalState,
   FeatureGateSnapshot
 } from '../../../core/membership/FeatureGateCoordinator';
 import {
@@ -114,7 +113,7 @@ export struct FeatureGateSheet {
         this.buildMessage()
 
         if (this.state.renewal !== undefined) {
-          this.buildRenewalContent(this.state.renewal)
+          this.buildRenewalContent()
         }
       }
       .width('100%')
@@ -148,7 +147,7 @@ export struct FeatureGateSheet {
       this.buildMessage()
 
       if (this.state.renewal !== undefined) {
-        this.buildRenewalContent(this.state.renewal)
+        this.buildRenewalContent()
       }
 
       this.buildActions()
@@ -168,23 +167,23 @@ export struct FeatureGateSheet {
   }
 
   @Builder
-  private buildRenewalContent(renewal: FeatureGateRenewalState) {
+  private buildRenewalContent() {
     Column({ space: 16 }) {
       Column({ space: 2 }) {
-        ForEach(renewal.benefits, (benefit: FeatureGateRenewalBenefitState, index: number) => {
+        ForEach(this.state.renewal?.benefits ?? [], (benefit: FeatureGateRenewalBenefitState, index: number) => {
           this.buildBenefitRow(benefit, index)
         }, (benefit: FeatureGateRenewalBenefitState) => benefit.id)
       }
       .width('100%')
 
       Column({ space: 10 }) {
-        ForEach(renewal.plans, (plan: FeatureGateRenewalPlanState) => {
-          this.buildPlanOption(plan, renewal.selectedPlanId === plan.id)
-        }, (plan: FeatureGateRenewalPlanState) => plan.id)
+        ForEach(this.state.renewal?.plans ?? [], (plan: FeatureGateRenewalPlanState) => {
+          this.buildPlanOption(plan)
+        }, (plan: FeatureGateRenewalPlanState) => JSON.stringify(plan))
       }
       .width('100%')
 
-      Text(renewal.agreementText)
+      Text(this.state.renewal?.agreementText ?? '')
         .width('100%')
         .fontSize(12)
         .lineHeight(17)
@@ -274,7 +273,7 @@ export struct FeatureGateSheet {
    * accent border, not a checkmark. Long-term sits first and starts selected.
    */
   @Builder
-  private buildPlanOption(plan: FeatureGateRenewalPlanState, selected: boolean) {
+  private buildPlanOption(plan: FeatureGateRenewalPlanState) {
     Row({ space: 8 }) {
       Column({ space: 2 }) {
         Text(plan.title)
@@ -341,7 +340,7 @@ export struct FeatureGateSheet {
     .backgroundColor(this.storedControlBackgroundColor)
     .border({
       width: FEATURE_GATE_PLAN_BORDER_WIDTH,
-      color: selected ? this.storedAccentColor : this.storedDividerColor
+      color: this.state.renewal?.selectedPlanId === plan.id ? this.storedAccentColor : this.storedDividerColor
     })
     .onClick(() => {
       this.onSelectPlan(plan.id);

@@ -106,3 +106,62 @@ console.log('PASS SDK Aira host: one Official shell, current offer, lifetime/sub
   purchase.call(screen, 'one_time'); restore.call(screen, 'one_time'); assert.equal(starts, 1); assert.equal(restores, 1);
   console.log('PASS SDK host payment flight: checkout and restore block each other through completion, reset after success and reject disposed callbacks.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+// Re-run the mounted cards' emitted update callbacks after replacing the sheet snapshot.
+// Recreating the cards here would hide a stale @Builder argument.
+function checkRenewalSelection(layout) {
+  const sheetSource = source.replace('AiraProScreen.ets', 'FeatureGateSheet.ets');
+  const sheetEmitted = emitted.replace('AiraProScreen.ts', 'FeatureGateSheet.ts');
+  assert(fs.statSync(sheetEmitted).mtimeMs >= fs.statSync(sheetSource).mtimeMs, 'Rebuild the renewal sheet first');
+  const compilerOptions = { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS };
+  const gate = {};
+  const gateSource = path.join(project, 'entry/src/main/ets/core/membership/FeatureGateCoordinator.ets');
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(gateSource, 'utf8'), { compilerOptions }).outputText, {
+    exports: gate, $r: name => name, require: () => ({ resolveAppResourceText: value => value })
+  });
+  const clicks = [], borders = [], labels = [], updates = [];
+  const widget = handlers => new Proxy(handlers, { get: (target, key) => target[key] ?? (() => {}) });
+  const Row = widget({ border: options => borders.push(options.color), onClick: click => clicks.push(click) });
+  const Text = widget({ create: value => labels.push(value) });
+  const compiled = {};
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(sheetEmitted, 'utf8'), { compilerOptions }).outputText, {
+    exports: compiled, ViewPU, require: () => ({ browserSheetHeaderBlurModifier() {} }),
+    Column: noOp, Row, Text, ForEach: noOp, If: noOp, Span: noOp, Scroll: noOp,
+    HorizontalAlign: enums, FontWeight: enums, TextOverflow: enums, TextAlign: enums, TextDecorationType: enums,
+    BarState: enums, EdgeEffect: enums, Alignment: enums
+  });
+  const sheet = Object.create(compiled.FeatureGateSheet.prototype);
+  const plans = ['one_time', 'monthly', 'yearly'].map(id => ({
+    id, title: id, amountText: '¥1', periodText: '', discountBadgeText: '',
+    originalPriceText: '', badgeText: '', autoRenews: id !== 'one_time'
+  }));
+  const owner = new gate.FeatureGateCoordinator({}, {}, {}, snapshot => sheet.state = snapshot, 0, 0);
+  owner.snapshot = { visible: true, renewal: { plans, benefits: [], selectedPlanId: 'one_time',
+    agreementText: 'app.string.membership_gate_agree_membership' } };
+  Object.defineProperties(sheet, {
+    state: { value: owner.getSnapshot(), writable: true }, sheetHeaderBlurRadius: { value: 0 },
+    storedAccentColor: { value: 'accent' }, storedDividerColor: { value: 'divider' },
+    storedPrimaryTextColor: { value: '' }, storedSecondaryTextColor: { value: '' }, storedControlBackgroundColor: { value: '' }
+  });
+  sheet.onSelectPlan = id => owner.selectRenewalPlan(id);
+  sheet.observeComponentCreation2 = (render, component) => {
+    if (component === Row || component === Text) updates.push(render);
+    render(1, true);
+  };
+  sheet.forEachUpdateFunction = (_id, items, generate) => items.forEach(generate);
+  sheet.buildPhoneHeader = sheet.buildMessage = sheet.buildActions = () => {};
+  if (layout === 'phone') sheet.buildPhoneScrollContent();
+  else sheet.buildLargeScreenLayout();
+  assert.deepEqual(borders, ['accent', 'divider', 'divider']);
+  for (const id of ['monthly', 'yearly', 'one_time']) {
+    clicks[plans.findIndex(plan => plan.id === id)]();
+    assert.equal(owner.resolveSelectedRenewalPlanId(), id);
+    clicks.length = borders.length = labels.length = 0;
+    for (const render of updates) render(1, false);
+    assert.deepEqual(borders, plans.map(plan => plan.id === id ? 'accent' : 'divider'), 'selected border after tapping ' + id);
+    assert.ok(labels.includes(sheet.state.renewal.agreementText), 'mounted agreement follows the selected plan');
+  }
+  console.log('PASS ' + layout + ' renewal sheet: mounted selection, agreement and checkout plan agree across monthly, yearly and lifetime.');
+}
+checkRenewalSelection('phone');
+checkRenewalSelection('large_screen');
