@@ -1,14 +1,12 @@
 {
   "enabled": true,
-  "noticeId": "aira-4.9.12-1000602",
-  "title": "Aira 4.9.12 update",
-  "updatedAt": "2026-12-07",
-  "summary": "This update improves site icon loading and browsing on large screens.",
+  "noticeId": "aira-4.9.13-1000605",
+  "title": "Aira 4.9.13 update",
+  "updatedAt": "2026-12-10",
+  "summary": "This update improves browsing on complex pages and navigating back.",
   "items": [
-    "Site icons load in batches when you open several pages at once, reducing simultaneous network requests.",
-    "Export network diagnostics from Settings → About Aira → Show more to help investigate crashes.",
-    "In desktop mode, right-click a web image and choose Save as.",
-    "Fixed layout issues in the large-screen bookmarks bar and the Clear browsing data dialog."
+    "Pages with many images or videos do less work while loading.",
+    "If a site redirects you to the page you just left, press Back again to skip that redirect."
   ],
   "actionLabel": "View changelog"
 }

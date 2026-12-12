@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.9.13 (1000605)
+
+2026-12-10
+
+This update improves browsing on complex pages and navigating back.
+
+- Pages with many images or videos do less work while loading.
+- If a site redirects you to the page you just left, press Back again to skip that redirect.
+- Switching between monthly, yearly, and lifetime plans in the Aira Pro upgrade sheet now updates the selection highlight and agreement text.
+
 ## 4.9.12 (1000602)
 
 2026-12-07
