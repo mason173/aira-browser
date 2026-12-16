@@ -85,12 +85,14 @@ export struct SyncExperienceHost {
   private setupSelectionCommitted: boolean = false;
   @State private outcomeDialogTitle: ResourceStr = '';
   @State private outcomeDialogLines: ResourceStr[] = [];
+  @State private outcomeBookmarkDiagnostics: string = '';
   @State private outcomeDialogActionKind: string = 'confirm';
   private outcomeLinesDialogOpen: boolean = false;
   private outcomeLinesDialogController: CustomDialogController = new CustomDialogController({
     builder: SyncExperienceLinesDialog({
       title: $outcomeDialogTitle,
       lines: $outcomeDialogLines,
+      bookmarkDiagnostics: this.outcomeBookmarkDiagnostics,
       actionKind: $outcomeDialogActionKind,
       onRetry: () => {
         this.closeOutcomeLinesDialog();
@@ -823,14 +825,16 @@ export struct SyncExperienceHost {
   }
 
   private showMultipleOutcomeLines(outcome: SyncExperienceActionOutcome, actionKind: string): boolean {
-    if (!this.hasMultipleOutcomeLines(outcome)) {
+    const diagnostics = outcome.bookmarkDiagnostics ?? '';
+    if (!this.hasMultipleOutcomeLines(outcome) && diagnostics.length === 0) {
       return false;
     }
-    const lines = outcome.messageLines !== undefined ? outcome.messageLines : [];
+    const lines = this.hasMultipleOutcomeLines(outcome) ? outcome.messageLines ?? [] : [outcome.message];
     this.outcomeDialogTitle = this.hasVisibleOutcomeTitle(outcome.title)
       ? outcome.title
       : $r('app.string.settings_sync_result_fallback');
     this.outcomeDialogLines = lines;
+    this.outcomeBookmarkDiagnostics = diagnostics;
     this.outcomeDialogActionKind = actionKind;
     if (!this.outcomeLinesDialogOpen) {
       this.outcomeLinesDialogOpen = true;

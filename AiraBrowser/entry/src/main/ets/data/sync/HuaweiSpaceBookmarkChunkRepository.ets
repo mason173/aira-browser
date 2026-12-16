@@ -342,7 +342,8 @@ export class HuaweiSpaceBookmarkChunkRepository {
         } catch (_rollbackError) {
         }
       }
-      throw this.normalizeError(error as Object);
+      // The provider boundary keeps the numeric RDB code and discards raw row details.
+      throw error as Error;
     }
   }
 
@@ -1000,12 +1001,5 @@ export class HuaweiSpaceBookmarkChunkRepository {
     return [this.uid, 'g8', 'head', this.blockCodec.requireHash(slotId, 'slotId'),
       this.blockCodec.requireString(commitId, 'commitId')]
       .map((value: string): string => `${value.length}:${value}`).join('|');
-  }
-
-  private normalizeError(error: Object): Error {
-    const candidate = error as Error;
-    return new Error(candidate.message !== undefined && candidate.message.length > 0
-      ? candidate.message
-      : JSON.stringify(error));
   }
 }

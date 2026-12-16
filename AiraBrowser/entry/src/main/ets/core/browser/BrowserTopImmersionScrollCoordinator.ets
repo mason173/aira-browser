@@ -46,13 +46,21 @@ interface BrowserTopImmersionScrollState {
   lastVisibilitySwitchAt: number;
 }
 
-const DEFAULT_SCROLL_CONFIG: BrowserTopImmersionScrollConfig = {
+const TOP_ROW_SCROLL_CONFIG: BrowserTopImmersionScrollConfig = {
   hideDeltaPx: 24,
   revealDeltaPx: 32,
+  visibilitySwitchCooldownMs: 0
+};
+
+const DEFAULT_SCROLL_CONFIG: BrowserTopImmersionScrollConfig = {
+  hideDeltaPx: TOP_ROW_SCROLL_CONFIG.hideDeltaPx,
+  revealDeltaPx: TOP_ROW_SCROLL_CONFIG.revealDeltaPx,
   visibilitySwitchCooldownMs: 360
 };
 
-export class BrowserTopImmersionScrollCoordinator {
+/** The system bar and the split address row follow the same motion, but only the system bar
+ * needs a cooldown between window operations. Keep independent baselines for their visibility. */
+export class BrowserTopChromeScrollTracker {
   private state: BrowserTopImmersionScrollState = {
     tabId: '',
     lastScrollOffsetY: 0,
@@ -60,27 +68,19 @@ export class BrowserTopImmersionScrollCoordinator {
     upwardDelta: 0,
     lastVisibilitySwitchAt: 0
   };
-  private config: BrowserTopImmersionScrollConfig;
+  private readonly config: BrowserTopImmersionScrollConfig;
 
-  constructor(config: BrowserTopImmersionScrollConfig = DEFAULT_SCROLL_CONFIG) {
+  constructor(config: BrowserTopImmersionScrollConfig = TOP_ROW_SCROLL_CONFIG) {
     this.config = config;
   }
 
-  handleScroll(input: BrowserTopImmersionScrollInput, now: number = Date.now()): BrowserTopImmersionScrollDecision {
-    const normalizedY = Math.max(0, Math.floor(input.scrollOffsetY));
-    if (this.shouldForceVisible(input)) {
-      this.rememberBaseline(input.tabId, normalizedY);
-      return {
-        statusBarVisible: true,
-        changed: !input.currentStatusBarVisible
-      };
-    }
-    if (this.state.tabId !== input.tabId) {
-      this.rememberBaseline(input.tabId, normalizedY);
-      return {
-        statusBarVisible: input.currentStatusBarVisible,
-        changed: false
-      };
+  resolveVisible(tabId: string, scrollOffsetY: number, visible: boolean, track: boolean,
+    now: number = Date.now()): boolean {
+    const normalizedY = Math.max(0, Math.floor(scrollOffsetY));
+    const tabChanged = this.state.tabId !== tabId;
+    if (tabChanged || !track) {
+      this.reset(tabId, normalizedY);
+      return tabChanged || visible;
     }
     const delta = normalizedY - this.state.lastScrollOffsetY;
     this.state.lastScrollOffsetY = normalizedY;
@@ -91,36 +91,63 @@ export class BrowserTopImmersionScrollCoordinator {
       this.state.upwardDelta += Math.abs(delta);
       this.state.downwardDelta = 0;
     }
-    if (this.isVisibilitySwitchCoolingDown(now)) {
-      return {
-        statusBarVisible: input.currentStatusBarVisible,
-        changed: false
-      };
+    // A short page can run out of scroll range before the normal reveal threshold. A correction
+    // to zero takes the untracked branch above and never counts as a gesture back to the top.
+    const returnedToTop = !visible && normalizedY === 0 && delta < 0;
+    if (!returnedToTop && this.isVisibilitySwitchCoolingDown(now)) {
+      return visible;
     }
-    if (input.currentStatusBarVisible && normalizedY > 0 && this.state.downwardDelta >= this.config.hideDeltaPx) {
+    if (visible && normalizedY > 0 && this.state.downwardDelta >= this.config.hideDeltaPx) {
       this.state.downwardDelta = 0;
       this.state.lastVisibilitySwitchAt = Math.max(0, Math.floor(now));
-      return {
-        statusBarVisible: false,
-        changed: true
-      };
+      return false;
     }
-    if (!input.currentStatusBarVisible && this.state.upwardDelta >= this.config.revealDeltaPx) {
+    if (returnedToTop || (!visible && this.state.upwardDelta >= this.config.revealDeltaPx)) {
       this.state.upwardDelta = 0;
       this.state.lastVisibilitySwitchAt = Math.max(0, Math.floor(now));
-      return {
-        statusBarVisible: true,
-        changed: true
-      };
+      return true;
     }
+    return visible;
+  }
+
+  private isVisibilitySwitchCoolingDown(now: number): boolean {
+    const cooldownMs = Math.max(0, Math.floor(this.config.visibilitySwitchCooldownMs));
+    if (cooldownMs <= 0 || this.state.lastVisibilitySwitchAt <= 0) {
+      return false;
+    }
+    return Math.max(0, Math.floor(now)) - this.state.lastVisibilitySwitchAt < cooldownMs;
+  }
+
+  reset(tabId: string = '', scrollOffsetY: number = 0): void {
+    this.state = {
+      tabId: tabId,
+      lastScrollOffsetY: Math.max(0, Math.floor(scrollOffsetY)),
+      downwardDelta: 0,
+      upwardDelta: 0,
+      lastVisibilitySwitchAt: tabId === this.state.tabId ? this.state.lastVisibilitySwitchAt : 0
+    };
+  }
+}
+
+export class BrowserTopImmersionScrollCoordinator {
+  private readonly tracker: BrowserTopChromeScrollTracker;
+
+  constructor(config: BrowserTopImmersionScrollConfig = DEFAULT_SCROLL_CONFIG) {
+    this.tracker = new BrowserTopChromeScrollTracker(config);
+  }
+
+  handleScroll(input: BrowserTopImmersionScrollInput, now: number = Date.now()): BrowserTopImmersionScrollDecision {
+    const forceVisible = this.shouldForceVisible(input);
+    const visible = this.tracker.resolveVisible(input.tabId, input.scrollOffsetY,
+      forceVisible || input.currentStatusBarVisible, !forceVisible, now);
     return {
-      statusBarVisible: input.currentStatusBarVisible,
-      changed: false
+      statusBarVisible: visible,
+      changed: visible !== input.currentStatusBarVisible
     };
   }
 
   reset(tabId: string = '', scrollOffsetY: number = 0): void {
-    this.rememberBaseline(tabId, scrollOffsetY);
+    this.tracker.reset(tabId, scrollOffsetY);
   }
 
   private shouldForceVisible(input: BrowserTopImmersionScrollInput): boolean {
@@ -135,23 +162,5 @@ export class BrowserTopImmersionScrollCoordinator {
       input.addressFocused ||
       input.bottomPanelInteractive ||
       input.bottomChromeRestoredByScroll === true;
-  }
-
-  private isVisibilitySwitchCoolingDown(now: number): boolean {
-    const cooldownMs = Math.max(0, Math.floor(this.config.visibilitySwitchCooldownMs));
-    if (cooldownMs <= 0 || this.state.lastVisibilitySwitchAt <= 0) {
-      return false;
-    }
-    return Math.max(0, Math.floor(now)) - this.state.lastVisibilitySwitchAt < cooldownMs;
-  }
-
-  private rememberBaseline(tabId: string, scrollOffsetY: number): void {
-    this.state = {
-      tabId: tabId,
-      lastScrollOffsetY: Math.max(0, Math.floor(scrollOffsetY)),
-      downwardDelta: 0,
-      upwardDelta: 0,
-      lastVisibilitySwitchAt: this.state.lastVisibilitySwitchAt
-    };
   }
 }

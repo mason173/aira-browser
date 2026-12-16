@@ -65,9 +65,8 @@ export function alignDesktopSubmenuTop(
   availableHeightVp: number
 ): number {
   const aligned = rowTopVp > 0 ? rowTopVp : 0;
-  if (submenuHeightVp <= 0 || availableHeightVp <= submenuHeightVp) {
+  if (submenuHeightVp <= 0) {
     return aligned;
   }
-  const maxTop = availableHeightVp - submenuHeightVp;
-  return aligned < maxTop ? aligned : maxTop;
+  return Math.min(aligned, Math.max(0, availableHeightVp - submenuHeightVp));
 }

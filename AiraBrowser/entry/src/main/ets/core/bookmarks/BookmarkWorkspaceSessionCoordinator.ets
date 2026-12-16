@@ -1,5 +1,6 @@
 import { resolveAppResourceText } from '../resources/AppResourceText';
 import { sharedBookmarkBrowseSessionStore } from './BookmarkBrowseSessionStore';
+import { BookmarkWorkspaceDropTarget, planDesktopBookmarkReorder } from './DesktopBookmarkDrag';
 import {
   BookmarkNode,
   BookmarkStorageScope
@@ -73,6 +74,7 @@ export class BookmarkWorkspaceSessionCoordinator {
   private expandedFolderIds: Set<string> = new Set<string>();
   private initialized: boolean = false;
   private pendingBrowseScrollOffset?: number;
+  private pendingDrop?: Promise<BookmarkWorkspaceSnapshot>;
 
   constructor(
     bookmarkManagementFeature: BookmarkManagementFeature,
@@ -133,7 +135,8 @@ export class BookmarkWorkspaceSessionCoordinator {
       this.applyEntryRoute(normalizedRoute, scope);
       this.rebuildPresentation();
     }
-    return this.refresh();
+    // The tab can remount before the drop has finished saving. Return its settled state.
+    return this.pendingDrop ?? this.refresh();
   }
 
   rememberBrowseLocation(offset: number): void {
@@ -208,7 +211,7 @@ export class BookmarkWorkspaceSessionCoordinator {
     return this.getSnapshot();
   }
 
-  refreshSort(): BookmarkWorkspaceSnapshot {
+  refreshPresentation(): BookmarkWorkspaceSnapshot {
     if (!this.snapshotState.loading) {
       this.rebuildPresentation();
       this.publish();
@@ -355,33 +358,152 @@ export class BookmarkWorkspaceSessionCoordinator {
     });
   }
 
-  async moveSelectionToFolder(targetFolderId: string, targetIndex: number = 2147483647): Promise<BookmarkWorkspaceSnapshot> {
-    const canReorder = this.snapshotState.query.trim().length === 0 &&
-      sharedBookmarkSortPreferencesRepository.getMode(this.snapshotState.scope) === 'manual';
-    if (targetIndex !== 2147483647 && !canReorder) {
+  async dropSelection(nodeIds: string[], target: BookmarkWorkspaceDropTarget): Promise<BookmarkWorkspaceSnapshot> {
+    const state = this.snapshotState;
+    if (state.loading || state.busy || nodeIds.length === 0 || nodeIds.length !== state.selectedNodeIds.length ||
+      !nodeIds.every((id: string, index: number): boolean => id === state.selectedNodeIds[index])) {
       return this.getSnapshot();
     }
-    const target = this.bookmarkManagementFeature.findNodeById(targetFolderId);
-    const movingIds = this.normalizeMovableNodeIds(this.snapshotState.selectedNodeIds)
-      .filter((id: string): boolean => canReorder ||
-        this.bookmarkManagementFeature.findNodeById(id)?.parentId !== targetFolderId);
-    if (target === undefined || target.type !== 'folder' || movingIds.length <= 0 ||
-      !this.canMoveNodesToFolder(movingIds, target.id) || this.snapshotState.busy) {
+    return this.trackDrop(target.placement === 'inside'
+      ? this.moveSelectionToFolder(target.anchorId)
+      : this.reorderNodes(state.currentFolderId, nodeIds, target.anchorId, target.placement));
+  }
+
+  canDropFolder(folderId: string, target: BookmarkWorkspaceDropTarget): boolean {
+    return this.resolveFolderDropParent(folderId, target) !== undefined;
+  }
+
+  async dropFolder(folderId: string, target: BookmarkWorkspaceDropTarget): Promise<BookmarkWorkspaceSnapshot> {
+    const parentId = this.resolveFolderDropParent(folderId, target);
+    if (parentId === undefined) {
       return this.getSnapshot();
     }
+    return this.trackDrop(target.placement === 'inside'
+      ? this.moveNodesToFolder([folderId], parentId, false)
+      : this.reorderNodes(parentId, [folderId], target.anchorId, target.placement));
+  }
+
+  // The tree's source may itself be open in the record pane. Never use that pane's selection or parent.
+  private resolveFolderDropParent(folderId: string, target: BookmarkWorkspaceDropTarget): string | undefined {
+    const state = this.snapshotState;
+    if (state.loading || state.busy || folderId === target.anchorId || isBookmarkRootNodeId(folderId)) {
+      return undefined;
+    }
+    const source = this.findNode(folderId);
+    if (source?.type !== 'folder' || (source.scope ?? 'regular') !== state.scope || !source.parentId) {
+      return undefined;
+    }
+    if (target.placement === 'inside') {
+      return this.canMoveNodesToFolder([folderId], target.anchorId) ? target.anchorId : undefined;
+    }
+    if (!this.canReorder() || isBookmarkRootNodeId(target.anchorId)) {
+      return undefined;
+    }
+    // Adjacent folders in the tree can have hidden links between them. Leave a visually unchanged drop alone.
+    const folders = this.bookmarkManagementFeature.listDisplayChildren(source.parentId, 'workspace')
+      .filter((node: BookmarkNode): boolean => node.type === 'folder');
+    const from = folders.findIndex((node: BookmarkNode): boolean => node.id === folderId);
+    const anchor = folders.findIndex((node: BookmarkNode): boolean => node.id === target.anchorId);
+    if (from < 0 || anchor < 0 || from === anchor + (target.placement === 'before' ? -1 : 1)) {
+      return undefined;
+    }
+    return source.parentId;
+  }
+
+  private async trackDrop(pending: Promise<BookmarkWorkspaceSnapshot>): Promise<BookmarkWorkspaceSnapshot> {
+    this.pendingDrop = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.pendingDrop === pending) {
+        this.pendingDrop = undefined;
+      }
+    }
+  }
+
+  private canReorder(): boolean {
+    const state = this.snapshotState;
+    return state.query.trim().length === 0 && sharedBookmarkSortPreferencesRepository.getMode(state.scope) === 'manual';
+  }
+
+  private async reorderNodes(
+    parentId: string, nodeIds: string[], anchorId: string, placement: 'before' | 'after'
+  ): Promise<BookmarkWorkspaceSnapshot> {
+    if (parentId.length === 0 || !this.canReorder() || isBookmarkRootNodeId(anchorId) ||
+      nodeIds.some((id: string): boolean => isBookmarkRootNodeId(id))) {
+      return this.getSnapshot();
+    }
+    const siblings = this.bookmarkManagementFeature.listDisplayChildren(parentId, 'workspace');
+    const childIds = planDesktopBookmarkReorder(siblings, nodeIds, anchorId, placement);
+    if (childIds === undefined) {
+      return this.getSnapshot();
+    }
+    return this.runMutation($r('app.string.bookmark_sort_failed'), async (): Promise<void> => {
+      await this.bookmarkManagementFeature.reorderChildren({ parentId: parentId, childIds: childIds });
+    });
+  }
+
+  private async moveSelectionToFolder(targetFolderId: string): Promise<BookmarkWorkspaceSnapshot> {
+    if (!this.canMoveSelectionToFolder(targetFolderId)) {
+      return this.getSnapshot();
+    }
+    const selected = new Set<string>(this.snapshotState.selectedNodeIds);
+    const movingIds = this.snapshotState.rows.filter((row: BookmarkNode): boolean =>
+      selected.has(row.id) && this.bookmarkManagementFeature.findNodeById(row.id)?.parentId !== targetFolderId)
+      .map((row: BookmarkNode): string => row.id);
+    if (movingIds.length === 0) {
+      return this.getSnapshot();
+    }
+    return this.moveNodesToFolder(movingIds, targetFolderId, true);
+  }
+
+  private async moveNodesToFolder(
+    movingIds: string[], targetFolderId: string, clearSelection: boolean
+  ): Promise<BookmarkWorkspaceSnapshot> {
     return this.runMutation($r('app.string.bookmark_move_failed'), async (): Promise<void> => {
       await this.bookmarkManagementFeature.moveSubtrees({
         nodeIds: movingIds,
-        parentId: target.id,
-        targetIndex: Math.max(0, Math.floor(targetIndex))
+        parentId: targetFolderId,
+        targetIndex: 2147483647
       });
-      this.expandedFolderIds.add(target.id);
-      this.clearSelection();
+      this.expandedFolderIds.add(targetFolderId);
+      if (clearSelection) {
+        this.clearSelection();
+      }
     });
   }
 
   canMoveSelectionToFolder(targetFolderId: string): boolean {
-    return this.canMoveNodesToFolder(this.normalizeMovableNodeIds(this.snapshotState.selectedNodeIds), targetFolderId);
+    return this.canMoveNodesToFolder(this.snapshotState.selectedNodeIds, targetFolderId);
+  }
+
+  private canMoveNodesToFolder(ids: string[], targetFolderId: string): boolean {
+    if (this.snapshotState.busy || ids.length === 0 || targetFolderId.length === 0) {
+      return false;
+    }
+    // A folder cannot move into itself or a descendant. Only visit the destination's ancestors on hover.
+    const excluded = new Set<string>(ids);
+    let currentId = targetFolderId;
+    while (currentId.length > 0) {
+      if (excluded.has(currentId)) {
+        return false;
+      }
+      excluded.add(currentId);
+      const folder = this.bookmarkManagementFeature.findNodeById(currentId);
+      if (folder === undefined || folder.type !== 'folder' || (folder.scope ?? 'regular') !== this.snapshotState.scope) {
+        return false;
+      }
+      currentId = folder.parentId ?? '';
+    }
+    let changesFolder = false;
+    for (const id of ids) {
+      const node = this.bookmarkManagementFeature.findNodeById(id);
+      if (node === undefined || isBookmarkRootNodeId(id) || (node.scope ?? 'regular') !== this.snapshotState.scope) {
+        return false;
+      }
+      changesFolder = changesFolder || node.parentId !== targetFolderId;
+    }
+    return changesFolder;
   }
 
   private async runMutation(
@@ -420,7 +542,7 @@ export class BookmarkWorkspaceSessionCoordinator {
     this.snapshotState.rows = query.length > 0
       ? this.bookmarkManagementFeature.searchBookmarks(query, 500)
       : this.bookmarkManagementFeature.listDisplayChildren(
-        this.snapshotState.currentFolderId.length > 0 ? this.snapshotState.currentFolderId : undefined
+        this.snapshotState.currentFolderId.length > 0 ? this.snapshotState.currentFolderId : undefined, 'workspace'
       );
     const visibleIds = new Set<string>(this.snapshotState.rows.map((node: BookmarkNode): string => node.id));
     this.snapshotState.selectedNodeIds = this.snapshotState.selectedNodeIds.filter((id: string): boolean =>
@@ -541,24 +663,6 @@ export class BookmarkWorkspaceSessionCoordinator {
       result.push(id);
     });
     return result;
-  }
-
-  private canMoveNodesToFolder(nodeIds: string[], targetFolderId: string): boolean {
-    if (nodeIds.length <= 0 || targetFolderId.length <= 0 || nodeIds.includes(targetFolderId)) {
-      return false;
-    }
-    const target = this.bookmarkManagementFeature.findNodeById(targetFolderId);
-    if (target === undefined || target.type !== 'folder') {
-      return false;
-    }
-    return !nodeIds.some((nodeId: string): boolean => {
-      const node = this.bookmarkManagementFeature.findNodeById(nodeId);
-      if (node?.type !== 'folder') {
-        return false;
-      }
-      return this.bookmarkManagementFeature.listSubtree(node.id)
-        .some((descendant: BookmarkNode): boolean => descendant.id === targetFolderId);
-    });
   }
 
   private parseAuthorizedRoute(routeUrl: string, scope: BookmarkStorageScope): BookmarkNativeTabRouteState {

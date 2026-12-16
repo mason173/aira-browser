@@ -3006,11 +3006,7 @@
     },
     {
       "name": "settings_sync_bookmark_fail_huawei_remote_commit",
-      "value": "Bookmark sync did not finish (source: Huawei Cloud Space; stage: Uploading the snapshot; code: %1$s). The bookmarks did not finish uploading. Local bookmarks and the pending sync state were kept."
-    },
-    {
-      "name": "settings_sync_bookmark_fail_huawei_remote_commit_raw",
-      "value": "Bookmark sync did not finish (source: Huawei Cloud Space; stage: Uploading the snapshot; code: %1$s). %2$s"
+      "value": "We couldn’t confirm that Huawei Cloud Space saved your bookmarks. Try again later. If it keeps failing, copy the error details for support."
     },
     {
       "name": "settings_sync_bookmark_fail_huawei_remote_confirm",
@@ -4806,7 +4802,139 @@
     },
     {
       "name": "settings_sync_fail_huawei_denied",
-      "value": "Huawei Cloud Space structured sync rejected this request. Confirm that you are signed in to a Huawei account, system Cloud Space sync is on, the cloud container and record types are deployed, and cloud storage has space."
+      "value": "Huawei Cloud Space denied the sync request. Check your Huawei account and Aira’s Cloud Space permissions."
+    },
+    {
+      "name": "settings_sync_fail_huawei_unavailable",
+      "value": "Huawei Cloud Space is unavailable (progress code 3). Try again later. If the issue persists, check your Huawei account and the sync settings for Aira in Cloud Space."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_pending",
+      "value": "We couldn’t verify that all your bookmarks are in Huawei Cloud Space. Try again later."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_changed",
+      "value": "Cloud bookmarks have changed. Sync again to get the latest version."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_progress_network",
+      "value": "A network problem interrupted bookmark sync. Check your connection and try again."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_busy",
+      "value": "Another device is syncing with Huawei Cloud Space. Try again when it finishes."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_limit",
+      "value": "Your bookmarks exceed the Huawei Cloud Space size or record limit. Copy the error details for support."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_quota",
+      "value": "Huawei Cloud Space doesn’t have enough storage for your bookmarks. Free up space and try again."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_policy",
+      "value": "Your network settings block Huawei Cloud Space sync. Switch networks or adjust your settings and try again."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_timeout",
+      "value": "Huawei Cloud Space took too long to confirm bookmark sync. Stay connected and try again later."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_unsupported",
+      "value": "This configuration doesn’t support Huawei Cloud Space bookmark sync. Check for system and Aira updates."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_native",
+      "value": "Huawei Cloud Space couldn’t finish syncing bookmarks. Try again later. If it keeps failing, copy the error details for support."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_prepare",
+      "value": "This device couldn’t prepare your bookmarks for upload. Try again. If it keeps failing, copy the error details for support."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_denied",
+      "value": "Huawei Cloud Space denied bookmark sync. Check your HUAWEI ID and Aira’s access to Cloud Space."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_waiting",
+      "value": "We couldn’t read your cloud bookmarks yet. To protect them, nothing was uploaded. Try again later."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_check_blocks",
+      "value": "We couldn’t verify all the uploaded bookmarks, so the cloud version wasn’t updated. Try again later."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_check_head",
+      "value": "We couldn’t confirm that Huawei Cloud Space has the latest bookmark version. Try again later."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_title",
+      "value": "Bookmark sync incomplete"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_retained",
+      "value": "Your bookmarks and pending changes are saved on this device."
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_details",
+      "value": "Error details"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_hide",
+      "value": "Hide details"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_diagnostic",
+      "value": "Huawei Cloud Space · %1$s\nError code %2$s"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_progress",
+      "value": "Progress code %1$s"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_read",
+      "value": "Read cloud bookmarks"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_prepare",
+      "value": "Prepare local bookmarks"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_blocks",
+      "value": "Upload bookmarks"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_verify",
+      "value": "Verify uploaded data"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_save",
+      "value": "Save bookmark version"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_head",
+      "value": "Update bookmark version"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_version",
+      "value": "Check bookmark version"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_complete",
+      "value": "Verify bookmark integrity"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_write",
+      "value": "Save cloud bookmarks"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_sync",
+      "value": "Sync bookmarks"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_unavailable",
+      "value": "Huawei Cloud Space is temporarily unavailable. Try again later. If it keeps failing, check your HUAWEI ID and Aira’s sync settings in Cloud Space."
     },
     {
       "name": "settings_sync_fail_cloud_denied",

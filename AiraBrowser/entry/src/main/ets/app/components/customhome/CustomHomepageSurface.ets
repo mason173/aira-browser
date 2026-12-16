@@ -43,6 +43,7 @@ export struct CustomHomepageSurface {
   @Prop themeBackgroundColor: ResourceColor | undefined = undefined;
   @Prop privateModeVisible: boolean = false;
   @Prop contentPresentation: BrowserHomeSurfaceContentPresentationState;
+  @Prop addressRowHeightVp: number = 0;
   @Prop errorBottomInsetVp: number = 0;
   @Prop systemEntryButtonVisible: boolean = false;
   @Prop viewportWidth: number = 0;
@@ -112,7 +113,12 @@ export struct CustomHomepageSurface {
   @Builder
   private buildHostedWebSurface() {
     Stack({ alignContent: Alignment.Top }) {
-      this.buildHostedWebNode()
+      Column() {
+        this.buildHostedWebNode()
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ top: this.addressRowHeightVp })
       // The system entry button waits for the document to commit so it never floats over
       // a homepage that has not loaded yet.
       if (this.runtimeState.documentCommitted && this.systemEntryButtonVisible) {

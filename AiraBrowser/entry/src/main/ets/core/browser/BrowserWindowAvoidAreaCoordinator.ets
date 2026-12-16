@@ -73,6 +73,7 @@ export const BROWSER_WINDOW_SAFE_CUTOUT_TOP_INSET_STORAGE_KEY: string = 'browser
 export const BROWSER_WINDOW_SAFE_BOTTOM_INSET_STORAGE_KEY: string = 'browser_window_safe_bottom_inset_vp';
 export const BROWSER_WINDOW_SAFE_LEFT_INSET_STORAGE_KEY: string = 'browser_window_safe_left_inset_vp';
 export const BROWSER_WINDOW_SAFE_RIGHT_INSET_STORAGE_KEY: string = 'browser_window_safe_right_inset_vp';
+export const BROWSER_WINDOW_SAFE_INSETS_REVISION_STORAGE_KEY: string = 'browser_window_safe_insets_revision';
 export const BROWSER_WINDOW_KEYBOARD_INSET_STORAGE_KEY: string = 'browser_window_keyboard_inset_vp';
 
 export interface BrowserWindowAvoidAreaInsets {
@@ -122,6 +123,11 @@ export interface BrowserWindowFullscreenInsetRestoreHost {
   applyRestoredInsets: (insets: BrowserWindowAvoidAreaInsets) => void;
 }
 
+interface BrowserWindowFullscreenRestoreInsets {
+  edges: BrowserWindowAvoidAreaInsets;
+  top: BrowserWindowWebTopGeometryInsets;
+}
+
 interface BrowserWindowKeyboardInsetSessionResolution {
   insetVp: number;
   shouldApplyInset: boolean;
@@ -138,7 +144,7 @@ export class BrowserWindowAvoidAreaCoordinator {
   private safeInsetSettleSyncGeneration: number = 0;
   private fullscreenInsetRestoreTimer: number = -1;
   private fullscreenInsetRestoreGeneration: number = 0;
-  private fullscreenRestoreInsets?: BrowserWindowAvoidAreaInsets = undefined;
+  private fullscreenRestoreInsets?: BrowserWindowFullscreenRestoreInsets = undefined;
   private keyboardInsetSyncTimers: number[] = [];
   private keyboardInsetSyncGeneration: number = 0;
   private keyboardInsetMonitorTimer: number = -1;
@@ -148,7 +154,14 @@ export class BrowserWindowAvoidAreaCoordinator {
   private keyboardInsetSessionActive: boolean = false;
 
   syncStorage(mainWindow: window.Window, storage: LocalStorage | undefined): BrowserWindowAvoidAreaInsets {
-    const webTopGeometryInsets = this.readWebTopGeometryInsets(mainWindow);
+    return this.syncMeasuredInsets(mainWindow, storage, this.readWebTopGeometryInsets(mainWindow));
+  }
+
+  private syncMeasuredInsets(
+    mainWindow: window.Window,
+    storage: LocalStorage | undefined,
+    webTopGeometryInsets: BrowserWindowWebTopGeometryInsets
+  ): BrowserWindowAvoidAreaInsets {
     const nextInsets = this.resolveInsets(mainWindow, webTopGeometryInsets);
     this.writeInset(storage, BROWSER_WINDOW_SAFE_TOP_INSET_STORAGE_KEY, nextInsets.topInsetVp);
     this.writeInset(storage, BROWSER_WINDOW_SAFE_SYSTEM_TOP_INSET_STORAGE_KEY,
@@ -170,21 +183,27 @@ export class BrowserWindowAvoidAreaCoordinator {
 
   syncStorageWithResult(mainWindow: window.Window, storage: LocalStorage | undefined): BrowserWindowAvoidAreaSyncResult {
     const previousInsets = this.readStorage(storage);
-    const nextInsets = this.syncStorage(mainWindow, storage);
+    const previousTop = this.readStoredWebTopGeometryInsets(storage);
+    const nextTop = this.readWebTopGeometryInsets(mainWindow);
+    const nextInsets = this.syncMeasuredInsets(mainWindow, storage, nextTop);
     return {
       previousInsets: previousInsets,
       nextInsets: nextInsets,
-      changed: !this.areInsetsEqual(previousInsets, nextInsets)
+      // The web view uses these separately even if their maximum is unchanged.
+      changed: !this.areInsetsEqual(previousInsets, nextInsets) ||
+        previousTop.systemTopInsetVp !== nextTop.systemTopInsetVp ||
+        previousTop.cutoutTopInsetVp !== nextTop.cutoutTopInsetVp
     };
   }
 
-  syncStorageWithMinimum(
+  private syncStorageWithMinimum(
     mainWindow: window.Window,
     storage: LocalStorage | undefined,
-    minimumInsets: BrowserWindowAvoidAreaInsets
+    minimum: BrowserWindowFullscreenRestoreInsets
   ): BrowserWindowAvoidAreaInsets {
     const webTopGeometryInsets = this.readWebTopGeometryInsets(mainWindow);
     const currentInsets = this.resolveInsets(mainWindow, webTopGeometryInsets);
+    const minimumInsets = minimum.edges;
     const nextInsets: BrowserWindowAvoidAreaInsets = {
       topInsetVp: Math.max(currentInsets.topInsetVp, minimumInsets.topInsetVp),
       bottomInsetVp: Math.max(currentInsets.bottomInsetVp, minimumInsets.bottomInsetVp),
@@ -193,9 +212,9 @@ export class BrowserWindowAvoidAreaCoordinator {
     };
     this.writeInset(storage, BROWSER_WINDOW_SAFE_TOP_INSET_STORAGE_KEY, nextInsets.topInsetVp);
     this.writeInset(storage, BROWSER_WINDOW_SAFE_SYSTEM_TOP_INSET_STORAGE_KEY,
-      Math.max(webTopGeometryInsets.systemTopInsetVp, minimumInsets.topInsetVp));
+      Math.max(webTopGeometryInsets.systemTopInsetVp, minimum.top.systemTopInsetVp));
     this.writeInset(storage, BROWSER_WINDOW_SAFE_CUTOUT_TOP_INSET_STORAGE_KEY,
-      webTopGeometryInsets.cutoutTopInsetVp);
+      Math.max(webTopGeometryInsets.cutoutTopInsetVp, minimum.top.cutoutTopInsetVp));
     this.writeInset(storage, BROWSER_WINDOW_SAFE_BOTTOM_INSET_STORAGE_KEY, nextInsets.bottomInsetVp);
     this.writeInset(storage, BROWSER_WINDOW_SAFE_LEFT_INSET_STORAGE_KEY, nextInsets.leftInsetVp);
     this.writeInset(storage, BROWSER_WINDOW_SAFE_RIGHT_INSET_STORAGE_KEY, nextInsets.rightInsetVp);
@@ -217,9 +236,15 @@ export class BrowserWindowAvoidAreaCoordinator {
     }
     try {
       mainWindow.on('avoidAreaChange', (options: window.AvoidAreaOptions) => {
-        this.syncStorage(mainWindow, storage);
         if (options.type === window.AvoidAreaType.TYPE_KEYBOARD) {
           this.writeStableKeyboardInset(storage, this.resolveKeyboardInsetVpFromArea(options.area));
+          return;
+        }
+        // Notify once after all edges are stored. A read requested by the shell
+        // itself must never schedule another read through this notification.
+        if (this.syncStorageWithResult(mainWindow, storage).changed) {
+          const revision = this.readInset(storage, BROWSER_WINDOW_SAFE_INSETS_REVISION_STORAGE_KEY);
+          this.writeInset(storage, BROWSER_WINDOW_SAFE_INSETS_REVISION_STORAGE_KEY, revision + 1);
         }
       });
     } catch (_error) {
@@ -273,7 +298,11 @@ export class BrowserWindowAvoidAreaCoordinator {
   }
 
   captureFullscreenRestoreInsets(storage: LocalStorage | undefined): void {
-    this.fullscreenRestoreInsets = this.readStorage(storage);
+    this.cancelFullscreenInsetRestore();
+    this.fullscreenRestoreInsets = {
+      edges: this.readStorage(storage),
+      top: this.readStoredWebTopGeometryInsets(storage)
+    };
   }
 
   scheduleFullscreenInsetRestore(host: BrowserWindowFullscreenInsetRestoreHost): void {
@@ -290,13 +319,18 @@ export class BrowserWindowAvoidAreaCoordinator {
       this.fullscreenInsetRestoreTimer = -1;
       host.resolveWindow()
         .then((mainWindow: window.Window) => {
+          if (generation !== this.fullscreenInsetRestoreGeneration) {
+            return;
+          }
+          this.fullscreenRestoreInsets = undefined;
           const restoredInsets = this.syncStorageWithMinimum(
             mainWindow,
             host.resolveStorage(),
             restoreInsets
           );
-          host.applyRestoredInsets(restoredInsets);
-          this.fullscreenRestoreInsets = undefined;
+          if (generation === this.fullscreenInsetRestoreGeneration) {
+            host.applyRestoredInsets(restoredInsets);
+          }
         })
         .catch((_error: Error) => {
         });

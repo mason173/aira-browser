@@ -41,11 +41,7 @@ interface BrowserWebTopImmersionVisibilityRequest {
 }
 
 export interface BrowserWebTopImmersionSessionHost {
-  resolveVisibleTopInsetPx: () => number;
-  /** System-bar immersion can leave app-owned top chrome on screen. */
-  resolveHiddenTopInsetPx?: () => number;
-  applyPresentation: (visible: boolean, targetTopInsetPx: number, source: string,
-    animationDurationMs: number) => void;
+  applyPresentation: (visible: boolean, source: string, animationDurationMs: number) => void;
   applyWindowVisibility: (
     visible: boolean,
     source: string,
@@ -63,6 +59,10 @@ interface BrowserWebTopImmersionPendingHide {
   tabId: string;
   runtimeGeneration: number;
   source: string;
+}
+
+interface BrowserWebTopImmersionDeferredHide extends BrowserWebTopImmersionPendingHide {
+  animate: boolean;
 }
 
 interface BrowserWebTopImmersionVisibilityOverride {
@@ -85,7 +85,7 @@ export class BrowserWebTopImmersionSessionCoordinator {
   private visibilityRequestGeneration: number = 0;
   private pendingWindowOperationCount: number = 0;
   private coveredPagePendingRestore: boolean = false;
-  private coveredStatusBarHoldUntilMs: number = 0;
+  private coveredPageHide?: BrowserWebTopImmersionDeferredHide = undefined;
   private coveredStatusBarHoldTimer: number = -1;
   private visibilityTask: Promise<void> = Promise.resolve();
 
@@ -111,24 +111,23 @@ export class BrowserWebTopImmersionSessionCoordinator {
   }
 
   syncPolicy(source: string): void {
-    const facts = this.dependencies.resolveFacts();
-    const host = this.dependencies.host;
+    this.applyCurrentPolicy(source, this.dependencies.resolveFacts());
+  }
+
+  /** Returns false only when the current page leaves visibility to scrolling. */
+  private applyCurrentPolicy(source: string, facts: BrowserWebTopImmersionFacts): boolean {
     this.syncActiveSurface(facts);
     const forcedReason = this.resolveForcedReason(facts);
-    if (forcedReason !== 'none') {
-      this.requestVisibility(false, facts, source, host, {
-        respectForcedImmersion: true,
-        activeSurfaceReady: forcedReason === 'assistant',
-        resetScrollBaseline: true
-      });
-      return;
+    if (forcedReason === 'none' && this.visibilityOverride === undefined &&
+      this.isEligibleWebSurface(facts) && facts.scrollTopImmersionEnabled) {
+      return false;
     }
-    if (!this.isEligibleWebSurface(facts) || !facts.scrollTopImmersionEnabled) {
-      this.requestVisibility(true, facts, source, host, {
-        respectForcedImmersion: true,
-        resetScrollBaseline: true
-      });
-    }
+    this.requestVisibility(true, facts, source, this.dependencies.host, {
+      respectForcedImmersion: true,
+      activeSurfaceReady: forcedReason === 'assistant',
+      resetScrollBaseline: true
+    });
+    return true;
   }
 
   handleBeforeWebBuild(tabId: string): void {
@@ -138,6 +137,7 @@ export class BrowserWebTopImmersionSessionCoordinator {
       return;
     }
     this.activeRuntimeGeneration += 1;
+    this.coveredPageHide = undefined;
     this.attachedRuntimeGeneration = -1;
     this.activeWebSurfaceReady = false;
     this.syncPolicy('before-web-build');
@@ -174,7 +174,7 @@ export class BrowserWebTopImmersionSessionCoordinator {
     const facts = this.dependencies.resolveFacts();
     const host = this.dependencies.host;
     this.syncActiveSurface(facts);
-    if (!facts.browserShellVisible) {
+    if (!facts.browserShellVisible || tabId !== facts.activeTabId) {
       return;
     }
     const forcedReason = this.resolveForcedReason(facts);
@@ -202,7 +202,9 @@ export class BrowserWebTopImmersionSessionCoordinator {
       bottomChromeRestoredByScroll: bottomChromeRestoredByScroll,
       showTabsSheet: facts.tabsSheetVisible,
       scrollImmersionEnabled: facts.scrollTopImmersionEnabled,
-      currentStatusBarVisible: facts.statusBarVisible
+      // Let a reverse swipe cancel a deferred hide even while the window
+      // and the web viewport are still showing the status bar.
+      currentStatusBarVisible: facts.statusBarVisible && this.coveredPageHide === undefined
     });
     if (!decision.changed) {
       return;
@@ -233,7 +235,9 @@ export class BrowserWebTopImmersionSessionCoordinator {
     }
     this.pendingHide = undefined;
     const requestGeneration = ++this.visibilityRequestGeneration;
-    this.enqueueWindowVisibility(true, source, host, requestGeneration, true);
+    // The pending safe-area measurement requested this refresh. Scheduling a
+    // new settle here would cancel that measurement before it can run.
+    this.enqueueWindowVisibility(true, source, host, requestGeneration, true, true);
     return this.visibilityTask;
   }
 
@@ -245,6 +249,8 @@ export class BrowserWebTopImmersionSessionCoordinator {
   }
 
   releaseVisible(source: string): void {
+    this.clearCoveredStatusBarHold();
+    this.coveredPagePendingRestore = false;
     const facts = this.dependencies.resolveFacts();
     this.requestVisibility(true, facts, source, this.dependencies.host, {
       respectForcedImmersion: false,
@@ -258,6 +264,7 @@ export class BrowserWebTopImmersionSessionCoordinator {
    * the animation.
    */
   releaseCoveredPage(source: string): void {
+    this.clearCoveredStatusBarHold();
     const facts = this.dependencies.resolveFacts();
     this.scrollCoordinator.reset(facts.activeTabId, facts.scrollOffsetY);
     this.pendingHide = undefined;
@@ -277,16 +284,24 @@ export class BrowserWebTopImmersionSessionCoordinator {
     }
     this.coveredPagePendingRestore = false;
     this.clearCoveredStatusBarHold();
-    this.coveredStatusBarHoldUntilMs = Date.now() + COVERED_PAGE_STATUS_BAR_HOLD_MS;
     this.coveredStatusBarHoldTimer = setTimeout((): void => {
       this.coveredStatusBarHoldTimer = -1;
-      this.coveredStatusBarHoldUntilMs = 0;
+      const deferred = this.coveredPageHide;
+      this.coveredPageHide = undefined;
       const facts = this.dependencies.resolveFacts();
-      if (!facts.browserShellVisible) {
+      if (!facts.browserShellVisible || this.applyCurrentPolicy('page-show', facts)) {
         return;
       }
-      this.restoreCoveredPage('page-show');
-      this.syncPolicy('page-show');
+      if (deferred !== undefined && deferred.tabId === facts.activeTabId &&
+        deferred.runtimeGeneration === this.activeRuntimeGeneration &&
+        this.activeWebSurfaceReady && !facts.addressFocused &&
+        (!facts.bottomPanelInteractive || facts.bottomToolbarPinnedBySafeArea === true)) {
+        this.requestVisibility(false, facts, deferred.source, this.dependencies.host, {
+          animate: deferred.animate
+        });
+      } else {
+        this.restoreCoveredPage('page-show');
+      }
     }, COVERED_PAGE_STATUS_BAR_HOLD_MS);
   }
 
@@ -299,11 +314,7 @@ export class BrowserWebTopImmersionSessionCoordinator {
       clearTimeout(this.coveredStatusBarHoldTimer);
       this.coveredStatusBarHoldTimer = -1;
     }
-    this.coveredStatusBarHoldUntilMs = 0;
-  }
-
-  private isCoveredStatusBarHeld(): boolean {
-    return Date.now() < this.coveredStatusBarHoldUntilMs;
+    this.coveredPageHide = undefined;
   }
 
   /**
@@ -312,7 +323,8 @@ export class BrowserWebTopImmersionSessionCoordinator {
    */
   restoreCoveredPage(source: string): void {
     const facts = this.dependencies.resolveFacts();
-    if (this.desiredVisible === facts.statusBarVisible) {
+    if (this.desiredVisible === facts.statusBarVisible &&
+      this.appliedVisibilityInitialized && this.appliedVisible === facts.statusBarVisible) {
       return;
     }
     this.desiredVisible = facts.statusBarVisible;
@@ -371,8 +383,7 @@ export class BrowserWebTopImmersionSessionCoordinator {
     if (!this.desiredVisible || !facts.statusBarVisible || this.resolveForcedReason(facts) !== 'none') {
       return;
     }
-    const targetTopInsetPx = Math.max(0, Math.ceil(this.dependencies.host.resolveVisibleTopInsetPx()));
-    this.dependencies.host.applyPresentation(true, targetTopInsetPx, source, 0);
+    this.dependencies.host.applyPresentation(true, source, 0);
   }
 
   private requestVisibility(
@@ -395,6 +406,21 @@ export class BrowserWebTopImmersionSessionCoordinator {
     const nextVisible = forcedReason !== 'none'
       ? false
       : (overrideVisible !== undefined ? overrideVisible : requestedVisible);
+    this.coveredPageHide = undefined;
+    // A protected return must keep both the clearance and the native bar.
+    // Leave the previous page's in-flight show intact until the hold expires.
+    if (!nextVisible && this.coveredStatusBarHoldTimer >= 0) {
+      // Forced modes and reader overrides are read afresh on return.
+      if (forcedReason === 'none' && overrideVisible === undefined) {
+        this.coveredPageHide = {
+          tabId: this.activeTabId,
+          runtimeGeneration: this.activeRuntimeGeneration,
+          source: source,
+          animate: options.animate === true
+        };
+      }
+      return;
+    }
     this.desiredVisible = nextVisible;
     const requestGeneration = ++this.visibilityRequestGeneration;
     if (!nextVisible && !this.canApplyHidden(facts, forcedReason)) {
@@ -408,7 +434,10 @@ export class BrowserWebTopImmersionSessionCoordinator {
     this.pendingHide = undefined;
     const animationDurationMs = options.animate === true && forcedReason === 'none' &&
       overrideVisible === undefined ? TOP_IMMERSION_SCROLL_TRANSITION_MS : 0;
-    this.applyDesiredVisibility(nextVisible, source, host, requestGeneration, animationDurationMs);
+    if (facts.statusBarVisible !== nextVisible) {
+      host.applyPresentation(nextVisible, source, animationDurationMs);
+    }
+    this.enqueueWindowVisibility(nextVisible, source, host, requestGeneration, false);
   }
 
   private resolveForcedReason(facts: BrowserWebTopImmersionFacts): BrowserWebTopImmersionForcedReason {
@@ -456,10 +485,12 @@ export class BrowserWebTopImmersionSessionCoordinator {
       this.attachedRuntimeGeneration = -1;
       this.activeWebSurfaceReady = false;
       this.pendingHide = undefined;
+      this.coveredPageHide = undefined;
     }
     if (facts.homePageVisible || nextActiveTabId.length <= 0) {
       this.activeWebSurfaceReady = false;
       this.pendingHide = undefined;
+      this.coveredPageHide = undefined;
     }
   }
 
@@ -470,23 +501,6 @@ export class BrowserWebTopImmersionSessionCoordinator {
       return 'page-visible';
     }
     return pendingHide.source;
-  }
-
-  private applyDesiredVisibility(
-    visible: boolean,
-    source: string,
-    host: BrowserWebTopImmersionSessionHost,
-    requestGeneration: number,
-    animationDurationMs: number
-  ): void {
-    const facts = this.dependencies.resolveFacts();
-    if (facts.statusBarVisible !== visible) {
-      const targetTopInsetPx = Math.max(0, Math.ceil(visible
-        ? host.resolveVisibleTopInsetPx()
-        : (host.resolveHiddenTopInsetPx?.() ?? 0)));
-      host.applyPresentation(visible, targetTopInsetPx, source, animationDurationMs);
-    }
-    this.enqueueWindowVisibility(visible, source, host, requestGeneration, false);
   }
 
   private enqueueWindowVisibility(
@@ -501,53 +515,57 @@ export class BrowserWebTopImmersionSessionCoordinator {
       this.appliedVisibilityInitialized && this.appliedVisible === visible) {
       return;
     }
+    const isCurrent = (): boolean => {
+      return requestGeneration === this.visibilityRequestGeneration && this.desiredVisible === visible;
+    };
+    const apply = async (): Promise<void> => {
+      const applied = await host.applyWindowVisibility(visible, source, isCurrent);
+      if (!applied && isCurrent()) {
+        throw new Error('Window did not apply status bar visibility.');
+      }
+    };
     this.pendingWindowOperationCount += 1;
     this.visibilityTask = this.visibilityTask
       .catch((_error: Error) => {
       })
       .then(() => {
-        if (requestGeneration !== this.visibilityRequestGeneration || this.desiredVisible !== visible) {
+        if (!isCurrent()) {
           return;
         }
-        if (!visible && this.isCoveredStatusBarHeld()) {
-          return;
-        }
-        return host.applyWindowVisibility(visible, source, (): boolean => {
-          return requestGeneration === this.visibilityRequestGeneration && this.desiredVisible === visible;
-        })
-          .then((applied: boolean) => {
-            if (!applied) {
+        return apply()
+          .catch((error: Error): Promise<void> => {
+            // Showing is the safe fallback. Retry it once, within the same
+            // serialized operation, never by scheduling a fresh settle cycle.
+            if (visible && isCurrent()) {
+              return apply();
+            }
+            throw error;
+          })
+          .then(() => {
+            if (!isCurrent()) {
+              this.appliedVisibilityInitialized = false;
               return;
             }
             this.appliedVisible = visible;
             this.appliedVisibilityInitialized = true;
-            if (!skipSafeInsetSettle &&
-              requestGeneration === this.visibilityRequestGeneration && this.desiredVisible === visible) {
+            if (!skipSafeInsetSettle) {
               host.scheduleSafeInsetSettle(source);
             }
           });
       })
       .catch((error: Error) => {
-        if (requestGeneration !== this.visibilityRequestGeneration) {
+        this.appliedVisibilityInitialized = false;
+        if (!isCurrent()) {
           return;
         }
-        this.appliedVisibilityInitialized = false;
-        const fallbackVisible = !visible && this.desiredVisible === visible;
-        if (fallbackVisible) {
+        if (!visible) {
           this.desiredVisible = true;
           this.pendingHide = {
             tabId: this.activeTabId,
             runtimeGeneration: this.activeRuntimeGeneration,
             source: source
           };
-        }
-        if (fallbackVisible) {
-          host.applyPresentation(
-            true,
-            host.resolveVisibleTopInsetPx(),
-            `${source}-fallback`,
-            0
-          );
+          host.applyPresentation(true, `${source}-fallback`, 0);
         }
         hilog.warn(
           TOP_IMMERSION_LOG_DOMAIN,

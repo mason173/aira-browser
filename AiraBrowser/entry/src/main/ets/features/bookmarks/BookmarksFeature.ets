@@ -67,6 +67,10 @@ export class BookmarksFeature {
     return this.treeQueryService.listDisplayChildren(parentId);
   }
 
+  listStoredChildren(parentId: string): BookmarkNode[] {
+    return this.repository.listChildren(parentId, this.scope);
+  }
+
   searchBookmarks(query: string, limit: number): BookmarkNode[] {
     return this.repository.listSearchCandidates(query, limit, this.scope);
   }

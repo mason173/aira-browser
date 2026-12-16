@@ -132,8 +132,9 @@ import {
   createBrowserLargeScreenWebZoomSnapshot
 } from '../../../core/browser/BrowserLargeScreenWebZoomCoordinator';
 import {
-  BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_GAP_VP,
-  BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_WIDTH_VP,
+  DesktopMenuHover,
+  DesktopOverflowMenuLayout,
+  resolveDesktopOverflowLayout,
   BrowserLargeScreenOverflowBookmarkItem,
   BrowserLargeScreenOverflowHistoryItem
 } from '../../../core/browser/BrowserLargeScreenOverflowFlyoutViewModel';
@@ -149,6 +150,7 @@ import { CrossDeviceTabsEmptyAction } from '../../../core/deviceTabs/CrossDevice
 import { AppWindowModalLayoutService } from '../../../services/layout/AppWindowModalLayoutService';
 
 const LARGE_SCREEN_NAVIGATION_TOOLBAR_HEIGHT_VP: number = 48;
+const LARGE_SCREEN_NAVIGATION_GAP_VP: number = 4;
 const LARGE_SCREEN_NAVIGATION_BUTTON_SIZE_VP: number = 34;
 const LARGE_SCREEN_NAVIGATION_ICON_SIZE_VP: number = 17;
 const LARGE_SCREEN_OMNIBOX_HEIGHT_VP: number = 36;
@@ -158,7 +160,6 @@ const LARGE_SCREEN_OMNIBOX_FOCUS_DELAY_MS: number = 24;
 const LARGE_SCREEN_OMNIBOX_SELECTION_DELAY_MS: number = 0;
 const LARGE_SCREEN_OMNIBOX_BLUR_COLLAPSE_DELAY_MS: number = 120;
 const LARGE_SCREEN_OVERFLOW_MENU_WIDTH_VP: number = 320;
-const LARGE_SCREEN_OVERFLOW_FLYOUT_CLOSE_DELAY_MS: number = 200;
 const LARGE_SCREEN_OVERFLOW_ZOOM_BUTTON_SIZE_VP: number = 28;
 const LARGE_SCREEN_OVERFLOW_MENU_WINDOW_MARGIN_VP: number = 8;
 const LARGE_SCREEN_SITE_INFO_BUTTON_SIZE_VP: number = 28;
@@ -277,8 +278,9 @@ export struct BrowserLargeScreenNavigationToolbarSurface {
   @State private hoveredOverflowActionId: string = '';
   @State private overflowMenuVisible: boolean = false;
   @State private overflowFlyoutKind: string = '';
-  @State private overflowFlyoutColumnCount: number = 0;
-  private overflowFlyoutCloseTimer: number = -1;
+  private readonly overflowHover: DesktopMenuHover = new DesktopMenuHover();
+  private readonly overflowScroller: Scroller = new Scroller();
+  private insideOverflowFlyout: boolean = false;
   private toolbarMenuViewModel: BrowserLargeScreenToolbarMenuViewModel =
     new BrowserLargeScreenToolbarMenuViewModel();
   private readonly modalLayoutService: AppWindowModalLayoutService = new AppWindowModalLayoutService();
@@ -291,7 +293,7 @@ export struct BrowserLargeScreenNavigationToolbarSurface {
     this.clearFocusRequest();
     this.clearSelectionRequest();
     this.clearOmniboxBlurCollapse();
-    this.clearOverflowFlyoutTimer();
+    this.closeOverflowMenu();
     this.onIntent({ kind: 'set_omnibox_editing', text: '', omniboxEditing: false });
   }
 
@@ -308,7 +310,7 @@ export struct BrowserLargeScreenNavigationToolbarSurface {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      Row({ space: 4 }) {
+      Row({ space: LARGE_SCREEN_NAVIGATION_GAP_VP }) {
         this.buildNavigationButton('back')
         this.buildNavigationButton('forward')
         this.buildNavigationButton('reload_or_stop')
@@ -878,7 +880,7 @@ export struct BrowserLargeScreenNavigationToolbarSurface {
       autoCancel: true,
       mask: false,
       targetSpace: BROWSER_DESKTOP_MENU_VERTICAL_INSET_VP,
-      width: this.resolveOverflowPopupWidth(),
+      width: this.overflowLayout().popupWidth,
       radius: 0,
       borderWidth: 0,
       outlineWidth: 0,
@@ -893,6 +895,7 @@ export struct BrowserLargeScreenNavigationToolbarSurface {
       onStateChange: (event: PopupStateChangeParam): void => {
         this.overflowMenuVisible = event.isVisible;
         if (!event.isVisible) {
+          this.hoveredOverflowActionId = '';
           this.closeOverflowFlyout();
         }
       }
@@ -952,22 +955,20 @@ export struct BrowserLargeScreenNavigationToolbarSurface {
   @Builder
   private buildPointerOverflowPopup() {
     Row() {
+      Blank()
+        .layoutWeight(1)
+        .height('100%')
+        .onClick((): void => this.closeOverflowMenu())
       if (this.overflowFlyoutKind.length > 0) {
         BrowserLargeScreenOverflowFlyoutHost({
           kind: this.overflowFlyoutKind,
           privateMode: this.activeTabChrome.privateMode,
           canAddBookmark: this.activeTabChrome.scene === 'web',
           maxHeightVp: this.resolvePointerOverflowMenuHeight().heightVp,
-          onColumnCountChange: (count: number): void => {
-            this.overflowFlyoutColumnCount = count;
-          },
-          onHoverChange: (hovered: boolean): void => {
-            if (hovered) {
-              this.clearOverflowFlyoutTimer();
-              return;
-            }
-            this.scheduleOverflowFlyoutClose();
-          },
+          columnWidthVp: this.overflowLayout().columnWidth,
+          columnLimit: this.overflowLayout().columnLimit,
+          triggerTopVp: this.overflowTriggerTop(),
+          onHoverChange: (hovered: boolean): void => this.handleOverflowFlyoutHover(hovered),
           onOpenHistory: (item: BrowserLargeScreenOverflowHistoryItem): void => {
             this.closeOverflowMenu();
             this.onIntent({
@@ -1002,7 +1003,8 @@ export struct BrowserLargeScreenNavigationToolbarSurface {
       }
       this.buildPointerOverflowMenuColumn()
     }
-    .width(this.resolveOverflowPopupWidth())
+    .width(this.overflowLayout().popupWidth)
+    .height(this.resolvePointerOverflowMenuHeight().heightVp + BROWSER_DESKTOP_MENU_SHADOW_BLEED_VP)
     // Bleed only on the sides away from the anchor. Top or right padding, or a
     // negative offset, makes the system slide this tall popup up to the window edge.
     .padding({
@@ -1016,7 +1018,7 @@ export struct BrowserLargeScreenNavigationToolbarSurface {
   @Builder
   private buildPointerOverflowMenuColumn() {
     Column() {
-      Scroll() {
+      Scroll(this.overflowScroller) {
         Column() {
           ForEach(this.resolvePointerMenu().sections, (section: BrowserLargeScreenToolbarMenuSection, index: number) => {
             if (index > 0) {
@@ -1033,8 +1035,13 @@ export struct BrowserLargeScreenNavigationToolbarSurface {
           bottom: BROWSER_DESKTOP_MENU_VERTICAL_INSET_VP
         })
       }
-      .width(LARGE_SCREEN_OVERFLOW_MENU_WIDTH_VP)
+      .width(this.overflowLayout().menuWidth)
       .height(this.resolvePointerOverflowMenuHeight().heightVp)
+      .onDidScroll((_x: number, y: number): void => {
+        if (y !== 0) {
+          this.closeOverflowFlyout();
+        }
+      })
       .scrollable(ScrollDirection.Vertical)
       .scrollBar(this.resolvePointerOverflowMenuHeight().scrollable ? BarState.Auto : BarState.Off)
       .edgeEffect(EdgeEffect.None)
@@ -1042,7 +1049,7 @@ export struct BrowserLargeScreenNavigationToolbarSurface {
       .clip(true)
       .borderRadius(BROWSER_DESKTOP_MENU_CORNER_RADIUS_VP)
     }
-    .width(LARGE_SCREEN_OVERFLOW_MENU_WIDTH_VP)
+    .width(this.overflowLayout().menuWidth)
     .backgroundColor(this.storedSurfaceBackgroundColor)
     .borderRadius(BROWSER_DESKTOP_MENU_CORNER_RADIUS_VP)
     .clip(false)
@@ -1187,7 +1194,7 @@ export struct BrowserLargeScreenNavigationToolbarSurface {
     .alignItems(VerticalAlign.Center)
     .onHover((hovered: boolean): void => {
       if (hovered) {
-        this.closeOverflowFlyout();
+        this.scheduleOverflowFlyoutClose();
       }
     })
   }
@@ -1299,7 +1306,7 @@ export struct BrowserLargeScreenNavigationToolbarSurface {
           .fontColor([this.storedAccentColor])
       }
       if (this.inputProfile !== 'touch' && this.isOverflowSubmenuAction(item.id)) {
-        SymbolGlyph($r('sys.symbol.chevron_right'))
+        SymbolGlyph($r('sys.symbol.chevron_left'))
           .fontSize(12)
           .fontColor([this.storedSecondaryTextColor])
       }
@@ -1452,69 +1459,73 @@ export struct BrowserLargeScreenNavigationToolbarSurface {
     return actionId === 'history' || actionId === 'openBookmarks';
   }
 
-  private resolveOverflowPopupWidth(): number {
-    const flyoutSpan = this.overflowFlyoutColumnCount *
-      (BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_WIDTH_VP + BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_GAP_VP);
-    return LARGE_SCREEN_OVERFLOW_MENU_WIDTH_VP + flyoutSpan + BROWSER_DESKTOP_MENU_SHADOW_BLEED_VP;
+  private overflowLayout(): DesktopOverflowMenuLayout {
+    const dragWidth = this.windowMoveEnabled
+      ? BROWSER_LARGE_SCREEN_TITLE_BAR_MIN_DRAG_WIDTH_VP + LARGE_SCREEN_NAVIGATION_GAP_VP : 0;
+    return resolveDesktopOverflowLayout(this.viewportWidthVp - this.titleButtonReserveVp - dragWidth -
+      2 * LARGE_SCREEN_OVERFLOW_MENU_WINDOW_MARGIN_VP);
+  }
+
+  private overflowTriggerTop(): number {
+    const action = this.overflowFlyoutKind === 'history' ? 'history' : 'openBookmarks';
+    const destinations = this.resolvePointerMenu().sections[0];
+    const row = destinations?.items.findIndex((item: BrowserLargeScreenToolbarMenuEntry): boolean =>
+      item.action.id === action) ?? -1;
+    return Math.max(0, row * BROWSER_DESKTOP_MENU_ITEM_HEIGHT_VP - (this.overflowScroller.offset()?.yOffset ?? 0));
   }
 
   private handlePointerOverflowHover(actionId: string, hovered: boolean): void {
-    this.hoveredOverflowActionId = hovered
-      ? actionId
-      : (this.hoveredOverflowActionId === actionId ? '' : this.hoveredOverflowActionId);
     if (!hovered) {
-      if (this.isOverflowSubmenuAction(actionId)) {
+      if (this.hoveredOverflowActionId === actionId) {
+        this.hoveredOverflowActionId = '';
         this.scheduleOverflowFlyoutClose();
       }
       return;
     }
-    if (actionId === 'history') {
-      this.showOverflowFlyout('history');
+    this.hoveredOverflowActionId = actionId;
+    if (!this.isOverflowSubmenuAction(actionId)) {
+      this.scheduleOverflowFlyoutClose();
       return;
     }
-    if (actionId === 'openBookmarks') {
-      this.showOverflowFlyout('bookmarks');
+    const kind = actionId === 'history' ? 'history' : 'bookmarks';
+    this.overflowHover.cancel();
+    if (this.overflowFlyoutKind === kind) {
       return;
     }
-    this.closeOverflowFlyout();
+    this.overflowHover.schedule((): void => {
+      if (this.overflowMenuVisible && this.hoveredOverflowActionId === actionId && !this.insideOverflowFlyout) {
+        this.overflowFlyoutKind = kind;
+      }
+    }, this.overflowFlyoutKind.length > 0);
   }
 
-  private showOverflowFlyout(kind: string): void {
-    this.clearOverflowFlyoutTimer();
-    if (this.overflowFlyoutKind !== kind) {
-      this.overflowFlyoutColumnCount = 1;
-    } else if (this.overflowFlyoutColumnCount < 1) {
-      this.overflowFlyoutColumnCount = 1;
+  private handleOverflowFlyoutHover(hovered: boolean): void {
+    this.insideOverflowFlyout = hovered;
+    if (hovered) {
+      this.overflowHover.cancel();
+    } else if (!this.isOverflowSubmenuAction(this.hoveredOverflowActionId)) {
+      // A neighboring main-menu row can receive enter before this panel receives leave.
+      this.scheduleOverflowFlyoutClose();
     }
-    this.overflowFlyoutKind = kind;
   }
 
   private scheduleOverflowFlyoutClose(): void {
-    this.clearOverflowFlyoutTimer();
-    this.overflowFlyoutCloseTimer = setTimeout((): void => {
-      this.overflowFlyoutCloseTimer = -1;
-      this.overflowFlyoutKind = '';
-      this.overflowFlyoutColumnCount = 0;
-    }, LARGE_SCREEN_OVERFLOW_FLYOUT_CLOSE_DELAY_MS);
+    this.overflowHover.cancel();
+    if (this.overflowFlyoutKind.length > 0 && !this.insideOverflowFlyout) {
+      this.overflowHover.schedule((): void => this.closeOverflowFlyout(), true);
+    }
   }
 
   private closeOverflowFlyout(): void {
-    this.clearOverflowFlyoutTimer();
+    this.overflowHover.cancel();
+    this.insideOverflowFlyout = false;
     this.overflowFlyoutKind = '';
-    this.overflowFlyoutColumnCount = 0;
   }
 
   private closeOverflowMenu(): void {
     this.closeOverflowFlyout();
+    this.hoveredOverflowActionId = '';
     this.overflowMenuVisible = false;
-  }
-
-  private clearOverflowFlyoutTimer(): void {
-    if (this.overflowFlyoutCloseTimer < 0) {
-      return;
-    }
-    clearTimeout(this.overflowFlyoutCloseTimer);
-    this.overflowFlyoutCloseTimer = -1;
   }
 
   private applyOverflowZoom(action: BrowserLargeScreenWebZoomAction): void {

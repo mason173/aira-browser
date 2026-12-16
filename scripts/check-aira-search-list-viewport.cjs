@@ -6,8 +6,25 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('./lib/deveco-typescript.cjs');
 
-const filename = path.resolve(__dirname, '../AiraBrowser/entry/src/main/ets/app/components/browser/BrowserSearchSuggestionsPanel.ets');
-const source = fs.readFileSync(filename, 'utf8');
+const sourceRoot = path.resolve(__dirname, '../AiraBrowser/entry/src/main/ets');
+const read = relative => fs.readFileSync(path.join(sourceRoot, relative), 'utf8');
+const source = read('app/components/browser/BrowserSearchSuggestionsPanel.ets');
+const layoutExports = {};
+vm.runInNewContext(ts.transpileModule(read('core/browser/BrowserSearchListSurfaceLayoutViewModel.ets'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+}).outputText, { exports: layoutExports });
+const layoutModel = new layoutExports.BrowserSearchListSurfaceLayoutViewModel();
+const layouts = [
+  { surfaceWidth: 288, widthBreakpoint: 'xs', contentHorizontalPadding: 0 },
+  { surfaceWidth: 334, widthBreakpoint: 'sm', contentHorizontalPadding: 0 },
+  { surfaceWidth: 550, widthBreakpoint: 'md', contentHorizontalPadding: 12 },
+  { surfaceWidth: 790, widthBreakpoint: 'lg', contentHorizontalPadding: 16 }
+].map(host => layoutModel.buildState({ ...host, heightBreakpoint: 'regular', aspectBreakpoint: 'tall' }));
+assert.deepEqual(layouts.map(layout => layout.columns), [1, 1, 2, 3]);
+assert.deepEqual(layouts.map(layout => layout.contentHorizontalPadding), [12, 12, 12, 16]);
+assert.deepEqual(layouts.map(layout => layout.rowHeight), [48, 48, 54, 54]);
+assert.deepEqual(layouts.map(layout => layout.rowGap), [0, 0, 8, 8]);
+assert.equal(layouts[1].externalPageSize, 5);
 function method(name) {
   const match = source.match(new RegExp(`  private ${name}\\([^]*?\\n  }`));
   assert.ok(match, `Missing production method ${name}`);
@@ -81,17 +98,16 @@ const history = count => Array.from({ length: count }, (_, index) => ({
   id: `history-${index}`, source: 'search_history', title: `record ${index}`, target: `query ${index}`
 }));
 const panel = Object.assign(new Panel(), {
-  layoutMode: 'bottomUp', columns: 1, rowGap: 0, regularRowHeight: 54, horizontalPadding: 0,
-  currentTabSuggestionRefId: '', currentPageSuggestion: undefined,
-  recordRows: groups => { component('rows')().height(groups.length * 54); }
+  horizontalPadding: 0, currentTabSuggestionRefId: '',
+  recordRows: groups => { component('rows')().height(groups.length * panel.regularRowHeight); }
 });
 let frames = 0;
 for (const layoutMode of ['bottomUp', 'topDown']) {
-  for (const columns of [1, 2, 3]) {
-    for (const viewportHeight of [96, 162, 270, 540]) {
-      for (const count of [0, 1, 3, 8, 12]) {
+  for (const { columns, rowHeight, rowGap } of layouts) {
+    for (const viewportHeight of [96, 162, 270, 288, 540]) {
+      for (const count of [0, 1, 3, 6, 8, 12]) {
         for (const pinned of [false, true]) {
-          Object.assign(panel, { layoutMode, columns, suggestions: history(count),
+          Object.assign(panel, { layoutMode, columns, regularRowHeight: rowHeight, rowGap, suggestions: history(count),
             currentPageSuggestion: pinned ? { id: 'current' } : undefined });
           const bottomPadding = panel.resolvePinnedCurrentSuggestionBottomPadding();
           panel.buildScrollableSuggestionList('100%', bottomPadding);
@@ -108,7 +124,7 @@ for (const layoutMode of ['bottomUp', 'topDown']) {
             if (count > 0) {
               const newestIndex = groups.findIndex(group =>
                 group.rows.some(row => row.suggestion.id === 'history-0'));
-              const newestBottom = (newestIndex + 1) * panel.regularRowHeight - initialOffset;
+              const newestBottom = (newestIndex + 1) * rowHeight + newestIndex * rowGap - initialOffset;
               assert.ok(newestBottom <= viewportHeight - bottomPadding,
                 `Newest history hidden: count=${count}, columns=${columns}, viewport=${viewportHeight}`);
               assert.ok(newestBottom > 0 || bottomPadding >= viewportHeight,

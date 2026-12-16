@@ -587,10 +587,7 @@ export class BrowserShellLifecycleCoordinator {
 
   private refreshAppearanceState(): void {
     const appearance = sharedPreferencesRepository.getPreferences().appearance;
-    this.dependencies.webScrollInteractionCoordinator.applyBottomToolbarScrollBehavior(
-      appearance.bottomToolbarScrollBehavior,
-      this.shell.readFacts().activeTabId
-    );
+    // The shell applies the effective behavior once, after selecting the active toolbar style.
     this.shell.applyAppearanceState({
       globalImmersionEnabled: appearance.globalImmersionEnabled,
       alwaysTopImmersionEnabled: appearance.alwaysTopImmersionEnabled

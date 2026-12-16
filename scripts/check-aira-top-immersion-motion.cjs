@@ -56,9 +56,8 @@ function fixture() {
   const coordinator = new BrowserWebTopImmersionSessionCoordinator({
     resolveFacts: () => facts,
     host: {
-      resolveVisibleTopInsetPx: () => 40,
-      applyPresentation(visible, inset, source, durationMs = 0) {
-        updates.push({ visible, inset, source, durationMs });
+      applyPresentation(visible, source, durationMs = 0) {
+        updates.push({ visible, source, durationMs });
         facts.statusBarVisible = visible;
       },
       applyWindowVisibility: async () => true,
@@ -78,7 +77,7 @@ function fixture() {
 const normal = fixture();
 normal.hide();
 normal.scroll(0);
-assert.deepEqual(normal.updates.map(update => update.inset), [0, 40]);
+assert.deepEqual(normal.updates.map(update => update.visible), [false, true]);
 for (const update of normal.updates) {
   assert.ok(update.durationMs > 0 && update.durationMs <= 240,
     `Scroll ${update.visible ? 'reveal' : 'hide'} must animate instead of snapping; duration=${update.durationMs}`);
@@ -121,7 +120,7 @@ for (const behavior of ['compact', 'hidden']) {
     interaction.handleScroll(item.facts.activeTabId, y);
   }
   assert.equal(bottomPresentation, 'resting');
-  assert.deepEqual(item.updates.map(update => update.inset), [0, 40]);
+  assert.deepEqual(item.updates.map(update => update.visible), [false, true]);
   assert.ok(item.updates.at(-1).durationMs > 0,
     `Top inset must animate when ${behavior} bottom chrome restores during the same scroll event`);
 }
@@ -231,20 +230,21 @@ for (const bottomInset of [0, 101]) {
   let animationDuration = 0;
   const writes = [];
   const shell = {
-    webViewportVisualTopInsetInitialized: true, webViewportVisualTopInset: 40, webStatusBarVisible: true,
+    browserPageForeground: true, webStatusBarVisible: true,
     webViewportPresentation: BrowserWebViewportCoordinator.resolvePresentation(geometryInput),
     getUIContext: () => ({ animateTo(options, apply) {
       animationDuration = options.duration; apply(); animationDuration = 0;
     } }),
-    refreshWebViewportPresentation(topInset) {
+    refreshWebViewportPresentation() {
       const previous = this.webViewportPresentation;
       this.webViewportPresentation = BrowserWebViewportCoordinator.resolvePresentation({ ...geometryInput,
-        visualTopInsetPx: topInset });
+        visualTopInsetPx: this.webStatusBarVisible ? 40 : 0 });
       writes.push({ previous, next: this.webViewportPresentation, animationDuration });
     }
   };
-  callbackModule.exports.apply.call(shell, false, 0, 'web-scroll', 180);
-  callbackModule.exports.apply.call(shell, true, 40, 'web-scroll', 180);
+  callbackModule.exports.apply.call(shell, false, 'web-scroll', 180);
+  callbackModule.exports.apply.call(shell, true, 'web-scroll', 180);
+  assert.deepEqual(writes.map(write => write.next.contentTopPx), [0, 40]);
   for (const write of writes) {
     assert.equal(write.next.contentTopPx + write.next.contentHeightPx, 844 - bottomInset,
       'The final native bottom edge stays fixed');
@@ -290,20 +290,20 @@ for (const bottomInset of [0, 101]) {
     let bottomPresentation = 'resting';
     let interaction;
     const shell = {
-      webViewportVisualTopInsetInitialized: true, webViewportVisualTopInset: 40, webStatusBarVisible: true,
+      browserPageForeground: true, webStatusBarVisible: true,
       webViewportPresentation: BrowserWebViewportCoordinator.resolvePresentation(geometryInput),
       getUIContext: () => ({ animateTo(_options, apply) { apply(); } }),
-      refreshWebViewportPresentation(topInset) {
+      refreshWebViewportPresentation() {
         const previous = this.webViewportPresentation;
         this.webViewportPresentation = BrowserWebViewportCoordinator.resolvePresentation({ ...geometryInput,
-          visualTopInsetPx: topInset });
+          visualTopInsetPx: this.webStatusBarVisible ? 40 : 0 });
         interaction.handleViewportChanged(facts.activeTabId, previous, this.webViewportPresentation);
       }
     };
     const top = new BrowserWebTopImmersionSessionCoordinator({ resolveFacts: () => facts,
-      host: { resolveVisibleTopInsetPx: () => 40,
-        applyPresentation(visible, inset, source, duration) {
-          callbackModule.exports.apply.call(shell, visible, inset, source, duration);
+      host: {
+        applyPresentation(visible, source, duration) {
+          callbackModule.exports.apply.call(shell, visible, source, duration);
           facts.statusBarVisible = visible;
           transitions.push(visible);
           durations.push(duration);

@@ -785,9 +785,15 @@ forbid_regex "${HOSTED_WEB_NODE}" \
 require_literal "${WEB_VIEWPORT_SURFACE_HOST}" \
   ".height(this.presentation.fillParentHeight ? '100%' : Math.max(1, this.presentation.hostHeightPx))" \
   'must inherit both parent axes in Large-Screen and video-takeover layout instead of mixing current parent width with full-root/stale numeric height.'
+require_literal_count "${SHELL_PAGE}" \
+  'this.webViewportPresentation = BrowserWebViewportCoordinator.resolvePresentationUpdate({' 1 \
+  'must publish Web layout from one synchronous presentation owner.'
 require_literal "${SHELL_PAGE}" \
-  'this.webViewportVisualTopInset = targetTopInsetPx;' \
-  'must settle the visual top inset synchronously in the history-navigation layout pass.'
+  'next: this.resolveWebViewportPresentationState()' \
+  'must settle the current frame synchronously in the history-navigation layout pass.'
+forbid_regex "${SHELL_PAGE}" \
+  'webViewportVisualTopInset|splitAddressBarCollapsedByImmersion' \
+  'must not cache a second copy of Web visual geometry or the address-row scroll state.'
 forbid_regex "${SHELL_PAGE}" \
   'animateTo\(\{ duration: 180, curve: Curve\.EaseOut \}, \(\) => \{' \
   'must not animate the BrowserShell visual top inset while ArkWeb restores native history.'

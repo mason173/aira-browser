@@ -27,6 +27,60 @@ import {
   resolveAiraHuaweiAccountIdentity,
   resolveAiraPersonalServerConfig
 } from '../../common/models/AiraSyncModels';
+import { HUAWEI_SPACE_UNAVAILABLE_MESSAGE, HuaweiBookmarkFailureMessage } from './HuaweiCloudSyncErrorMessageService';
+
+const LEGACY_HUAWEI_SPACE_BOOKMARK_UNAVAILABLE: string =
+  '华为云空间书签同步不可用：系统返回 CLOUD_DISABLED（进度码 3）。请确认系统云空间同步已开启后再试。';
+const LEGACY_HUAWEI_SPACE_EMPTY_ROOT: string =
+  '华为云空间尚未返回可确认的书签远端状态，已阻止空快照上传。本机书签未被覆盖，请稍后重试。';
+const LEGACY_HUAWEI_SPACE_UNCONFIRMED: string =
+  '华为云空间同步状态暂时不可确认，已保留本机书签和待同步变更。请确认华为账号与系统云空间同步可用后再试。';
+
+// Old clients kept a generic failureDetail but sometimes retained the exact cause in lastError.
+// Only recognize fixed app messages. Never forward arbitrary database error text to the UI.
+function restoreHuaweiBookmarkWriteDetail(state: AiraSyncDomainRuntimeState): void {
+  if (state.failureCode !== 'BKM-REMOTE-WRITE-001' || state.failureStage !== 'remote_commit') {
+    return;
+  }
+  switch (state.lastError) {
+    case '华为云空间书签同步未完成（进度码 1）。':
+      state.failureDetail = HuaweiBookmarkFailureMessage.Unknown;
+      break;
+    case '华为云空间书签同步网络不可用（进度码 2）。':
+      state.failureDetail = HuaweiBookmarkFailureMessage.Network;
+      break;
+    case '华为云空间书签同步正在被其他任务占用（进度码 4），请稍后重试。':
+      state.failureDetail = HuaweiBookmarkFailureMessage.Busy;
+      break;
+    case '华为云空间书签同步记录数量超过平台限制（进度码 5）。':
+      state.failureDetail = HuaweiBookmarkFailureMessage.Limit;
+      break;
+    case '华为云空间容量不足（进度码 6）。':
+      state.failureDetail = HuaweiBookmarkFailureMessage.Quota;
+      break;
+    case '华为云空间书签同步被系统网络策略阻止（进度码 7）。':
+      state.failureDetail = HuaweiBookmarkFailureMessage.Policy;
+      break;
+    case '华为云空间 G8 书签同步确认超时，请稍后重试。':
+      state.failureDetail = HuaweiBookmarkFailureMessage.Timeout;
+      break;
+    case LEGACY_HUAWEI_SPACE_EMPTY_ROOT:
+      state.failureCode += '-READ-HEAD';
+      break;
+    case '华为云空间未确认完整的 G8 书签 Blocks，请稍后重试。':
+      state.failureCode += '-CHECK-BLOCKS';
+      state.failureDetail = HuaweiBookmarkFailureMessage.Pending;
+      break;
+    case '华为云空间未确认完整的 G8 书签 Head，请稍后重试。':
+      state.failureCode += '-CHECK-HEAD';
+      state.failureDetail = HuaweiBookmarkFailureMessage.Pending;
+      break;
+    case '华为云空间未确认完整的 G8 书签 Head/Blocks，请稍后重试。':
+      state.failureCode += '-CHECK-SNAPSHOT';
+      state.failureDetail = HuaweiBookmarkFailureMessage.Pending;
+      break;
+  }
+}
 
 const DEFAULT_PROVIDER_ID = 'aira-webdav';
 const AIRA_SYNC_SOURCE_ID_PREFIX = 'aira-sync-source';
@@ -1313,6 +1367,17 @@ export class AiraSyncConfigStore {
           'bookmark'
         )
       );
+      // Reopen only known transient failures retained for this identity. Never infer
+      // retryability from a stage code shared with quota, conflict and validation failures.
+      restoreHuaweiBookmarkWriteDetail(normalized.bookmark);
+      const lastError = normalized.bookmark.lastError;
+      if (normalized.bookmark.health === 'unavailable' && (lastError === LEGACY_HUAWEI_SPACE_BOOKMARK_UNAVAILABLE ||
+        lastError === LEGACY_HUAWEI_SPACE_EMPTY_ROOT || lastError === LEGACY_HUAWEI_SPACE_UNCONFIRMED)) {
+        normalized.bookmark.lastError = lastError === LEGACY_HUAWEI_SPACE_BOOKMARK_UNAVAILABLE
+          ? HUAWEI_SPACE_UNAVAILABLE_MESSAGE : HuaweiBookmarkFailureMessage.Pending;
+        normalized.bookmark.failureDetail = normalized.bookmark.lastError;
+        normalized.bookmark.blocked = false;
+      }
       normalized.bookmarkBackup = this.retainDomainRuntimeStateForIdentity(
         normalized.bookmarkBackup,
         this.buildHuaweiSpaceRuntimeIdentity(

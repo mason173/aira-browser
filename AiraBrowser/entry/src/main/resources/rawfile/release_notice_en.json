@@ -1,12 +1,12 @@
 {
   "enabled": true,
-  "noticeId": "aira-4.9.13-1000605",
-  "title": "Aira 4.9.13 update",
-  "updatedAt": "2026-12-10",
-  "summary": "This update improves browsing on complex pages and navigating back.",
+  "noticeId": "aira-4.9.14-1000606",
+  "title": "Aira 4.9.14 update",
+  "updatedAt": "2026-12-16",
+  "summary": "This update improves the layout of search suggestions and window dragging on desktop.",
   "items": [
-    "Pages with many images or videos do less work while loading.",
-    "If a site redirects you to the page you just left, press Back again to skip that redirect."
+    "On phones, search suggestions have more space above and on both sides, with less space between rows.",
+    "In desktop mode, maximized windows follow the pointer more closely when you drag down from an empty area of the tab bar."
   ],
   "actionLabel": "View changelog"
 }

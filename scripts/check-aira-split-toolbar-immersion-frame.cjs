@@ -5,9 +5,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { test } = require('node:test');
 const ts = require('./lib/deveco-typescript.cjs');
 const root = path.resolve(__dirname, '../AiraBrowser/entry/src/main/ets');
 const cache = new Map();
+const timers = new Map();
+let nextTimer = 0;
 function evaluate(source, globals = {}) {
   const module = { exports: {} };
   vm.runInNewContext(ts.transpileModule(source, {
@@ -29,8 +32,15 @@ function load(relative) {
   vm.runInNewContext(ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS }
   }).outputText, {
-    module, exports: module.exports, setTimeout: () => 1, clearTimeout() {},
+    module, exports: module.exports,
+    setTimeout(fn) { timers.set(++nextTimer, fn); return nextTimer; },
+    clearTimeout(id) { timers.delete(id); },
     require(specifier) {
+      if (specifier === '@kit.ArkUI') return {
+        display: { getDefaultDisplaySync: () => ({ densityPixels: 2 }) },
+        window: { AvoidAreaType: { TYPE_SYSTEM: 'system', TYPE_CUTOUT: 'cutout',
+          TYPE_NAVIGATION_INDICATOR: 'navigation', TYPE_FLOAT_NAVIGATION: 'float', TYPE_KEYBOARD: 'keyboard' } }
+      };
       if (specifier === '@kit.PerformanceAnalysisKit') return { hilog: { warn() {} } };
       assert.ok(specifier.startsWith('.'), `Unexpected dependency: ${specifier}`);
       return load(path.relative(root, path.resolve(root, path.dirname(relative), specifier)));
@@ -41,6 +51,7 @@ function load(relative) {
 }
 const policy = load('core/browser/BrowserToolbarChromeStylePolicy');
 const { BrowserWebViewportCoordinator } = load('core/browser/BrowserWebViewportCoordinator');
+const { BrowserWindowAvoidAreaCoordinator } = load('core/browser/BrowserWindowAvoidAreaCoordinator');
 const { BrowserWebTopImmersionSessionCoordinator } = load('core/browser/BrowserWebTopImmersionSessionCoordinator');
 const source = fs.readFileSync(path.join(root, 'app/pages/BrowserShellPage.ets'), 'utf8');
 const tokens = fs.readFileSync(path.join(root,
@@ -56,55 +67,95 @@ function method(name) {
 }
 const host = source.match(/^  private browserWebTopImmersionSessionHost:[\s\S]*?= (\{[\s\S]*?^  });/m);
 assert.ok(host, 'Missing shell top-immersion host');
+const reveal = source.match(/^    applyOpenResolvedUrlState: ([\s\S]*?^    }),/m);
+assert.ok(reveal, 'Missing direct web-surface reveal');
+const immersion = source.match(/new BrowserWebTopImmersionSessionCoordinator\((\{[\s\S]*?^    \})\);/m);
+assert.ok(immersion, 'Missing immersion session bindings');
 const { Shell } = evaluate(`export class Shell {
-${['getWebTopChromeStableInsetPx', 'resolveChromeRowTopReservePx', 'isSplitToolbarChromeActiveHere',
-  'resolveTargetWebViewportVisualTopInsetPx', 'getWebViewportVisualTopInsetPx',
-  'noteSplitAddressBarScroll', 'syncSplitToolbarScrollViewport'].map(method).join('\n')}
-  createHost() { return ${host[1]}; }
-}`, { ...policy, WEB_TOP_CHROME_CONTENT_GAP_VP: Number(gap[1]), Curve: { EaseOut: 'easeOut' } });
-function fixture(style = 'split', safeInset = 39, quickSearchHeight = 0) {
-  const shell = new Shell();
-  const updates = [];
-  Object.assign(shell, {
-    browserPageForeground: true, showHomePage: false, showTabsSheet: false,
-    webStatusBarVisible: true, webViewportVisualTopInsetInitialized: true,
-    homeTopSafeInsetVp: safeInset, homeBottomSafeInsetVp: 12,
-    quickSearchSwitchingPresentation: { occupiedHeightPx: quickSearchHeight },
-    splitAddressBarCollapsedByImmersion: false,
-    splitAddressBarImmersionScrollCoordinator: new policy.SplitAddressBarImmersionScrollCoordinator(),
-    shouldUseSplitToolbarChrome: () => style !== 'floating',
-    usesDockToolbarChrome: () => style === 'dock',
-    shouldCollapseSplitToolbarBars: () => false,
-    canCollapseSplitAddressBarForTopImmersion: () => style === 'split',
-    isWebAppSurfaceActive: () => false, isLargeScreenShellFamilyActive: () => false,
-    resolveStatusBarStripInsetPx: () => safeInset,
-    resolveBottomChromeBlockVp: () => policy.SPLIT_TOOLBAR_BOTTOM_BAR_VP,
-    browserStatusBarStyleService: { applyVisibility: async () => true },
-    getAbilityContext: () => ({}), scheduleWebSafeInsetSettleSync() {},
-    getUIContext: () => ({ animateTo(_options, apply) { apply(); } }),
-    refreshWebViewportPresentation(inset) {
-      this.webViewportPresentation = BrowserWebViewportCoordinator.resolvePresentation({
-        hostHeightPx: 760, visualTopInsetPx: inset, fullViewport: false,
-        largeScreenShellActive: false, nativeVideoTakeoverActive: false
-      });
-      updates.push({ visible: this.webStatusBarVisible, inset,
-        contentTop: this.webViewportPresentation.contentTopPx,
-        rowPainted: !this.splitAddressBarCollapsedByImmersion && style === 'split' });
+${['resolveWebViewportPresentationState', 'refreshWebViewportPresentation',
+  'resolveWebViewportSystemBottomInsetVp', 'resolveWebAppTopSafeAreaReservePx',
+  'reconcileShellTabPresentation', 'handleShellPresentationRevisionChange',
+  'scheduleWebSafeInsetSettleSync', 'shouldUseSplitToolbarChrome', 'usesDockToolbarChrome',
+  'canCollapseSplitAddressBarForTopImmersion', 'isAlwaysTopImmersionEnabled',
+  'shouldCollapseSplitToolbarBars', 'resolveBottomChromeBlockVp',
+  'isSplitToolbarChromeActiveHere', 'noteSplitAddressBarScroll'].map(method).join('\n')}
+  applyOpenResolvedUrlState = ${reveal[1]};
+  createImmersionSession() {
+    this.browserWebTopImmersionSessionHost = ${host[1]};
+    return new BrowserWebTopImmersionSessionCoordinator(${immersion[1]});
+  }
+}`, { ...policy, ...load('core/browser/BrowserTopImmersionScrollCoordinator'),
+  ...load('core/webapps/WebAppTopSafeAreaPolicy'), BrowserWebTopImmersionSessionCoordinator,
+  BrowserWebViewportCoordinator, WEB_TOP_CHROME_CONTENT_GAP_VP: Number(gap[1]),
+  AiraScrollOscProbe: { markViewport() {} }, hilog: { info() {} }, LOG_DOMAIN: 0, LOG_TAG: 'test',
+  WEB_SAFE_INSET_SETTLE_SYNC_DELAY_MS: 180, WEB_SAFE_INSET_SYSTEM_BAR_REFRESH_SETTLE_DELAY_MS: 120,
+  Curve: { EaseOut: 'easeOut' } });
+
+// Dispatch the listener declared in the shell. No synthetic layout or window revision
+// should be necessary to repair the frame after any of these assignments.
+function watch(shell, key) {
+  const match = source.match(new RegExp(`@Watch\\('([^']+)'\\)\\s+(?:private )?${key}:`));
+  assert.ok(match, `Missing watcher for ${key}`);
+  let value = shell[key];
+  Object.defineProperty(shell, key, {
+    get: () => value,
+    set(next) {
+      if (value === next) return;
+      value = next;
+      shell[match[1]](key);
     }
   });
-  shell.webViewportVisualTopInset = shell.resolveTargetWebViewportVisualTopInsetPx();
-  shell.refreshWebViewportPresentation(shell.webViewportVisualTopInset);
-  const coordinator = new BrowserWebTopImmersionSessionCoordinator({
-    resolveFacts: () => ({
-      activeTabId: 'new-tab', browserShellVisible: true, webPageVisible: true,
-      homePageVisible: shell.showHomePage, tabsSheetVisible: shell.showTabsSheet,
-      scrollTopImmersionEnabled: true, alwaysTopImmersionEnabled: false,
-      fullScreenModeEnabled: false, webAppTopSafeAreaHidden: false,
-      assistantVideoTakeoverActive: false, scrollOffsetY: 0,
-      addressFocused: false, bottomPanelInteractive: false,
-      statusBarVisible: shell.webStatusBarVisible
-    }), host: shell.createHost()
+}
+
+function fixture(style = 'split', safeInset = 39, quickSearchHeight = 0, home = false, ShellType = Shell) {
+  const shell = new ShellType();
+  const updates = [];
+  Object.assign(shell, {
+    browserPageForeground: true, isBrowserShellVisible: true, showHomePage: home, showTabsSheet: false,
+    webStatusBarVisible: true, toolbarChromeStyle: style, viewportTabId: '', activeTabId: 'new-tab',
+    tabs: [{ id: 'new-tab' }], currentWindowId: 'phone', webScrollGlobalImmersionEnabled: true,
+    webScrollAlwaysTopImmersionEnabled: false, webBottomAddressFocused: false, rootKeyboardInsetVp: 0,
+    rootBottomAddressPanelDetent: 'low', rootBottomPanelPresentationSnapshot: { scrollPresentation: 'resting' },
+    readerModeSessionSnapshot: { state: { visible: false } }, novelReaderSnapshot: { visible: false },
+    browserFullscreenSessionPresentation: { fullScreenModeEnabled: false },
+    homeTopSafeInsetVp: safeInset, homeBottomSafeInsetVp: 12,
+    rootBottomPanelLayoutState: { webHostHeight: 760 },
+    webScrollExperimentSettings: { webBottomSafeAreaEnabled: false },
+    webViewportPresentation: BrowserWebViewportCoordinator.resolvePresentation({
+      hostHeightPx: 760, visualTopInsetPx: 0, fullViewport: false,
+      largeScreenShellActive: false, nativeVideoTakeoverActive: false
+    }),
+    quickSearchSwitchingPresentation: { occupiedHeightPx: quickSearchHeight },
+    splitAddressBarImmersionScrollCoordinator: new policy.SplitAddressBarImmersionScrollCoordinator(),
+    isWebAppSurfaceActive: () => false, isLargeScreenShellFamilyActive: () => false,
+    isAssistantVideoTakeoverActive: () => false, shouldHideWebAppTopSafeArea: () => false,
+    shouldHideRootBottomChromeForImmersion() {
+      return this.browserFullscreenSessionPresentation.fullScreenModeEnabled ||
+        this.isAssistantVideoTakeoverActive() || this.isWebAppSurfaceActive();
+    },
+    buildCurrentDocumentViewerChromeContext: () => ({ policy: { active: false, fullViewport: false } }),
+    resolveStatusBarStripInsetPx: () => safeInset,
+    isWebPageVisible() { return !this.showHomePage; },
+    browserWebScrollInteractionCoordinator: {
+      getLastScrollY: () => 0,
+      handleViewportChanged(_tabId, _previous, next) {
+        updates.push({ contentTop: next.contentTopPx, rowPainted: !next.addressBarCollapsed && style === 'split' });
+      }
+    },
+    browserAddressBarTabSwipeCoordinator: { reconcile() {} },
+    browserWebBottomSafeAreaCoordinator: { retainTabs() {}, reconcile() {} },
+    browserWebToolbarClearanceCoordinator: { retainTabs() {} },
+    browserShellRouteCoordinator: { reconcilePhoneNativeTabHandoff() {} },
+    browserWebPageLifecycleApplicationCoordinator: { handleWebSurfaceVisibilityChanged() {} },
+    refreshTabPreviewStates() {}, connectBrowserSearchInvocationSurfaceIfReady() {}, publishCustomHomepageTabCount() {},
+    browserStatusBarStyleService: { applyVisibility: async () => true },
+    getAbilityContext: () => ({}), scheduleWebSafeInsetSettleSync() {},
+    getUIContext: () => ({ animateTo(_options, apply) { apply(); } })
   });
+  const coordinator = shell.createImmersionSession();
+  shell.browserWebTopImmersionSessionCoordinator = coordinator;
+  shell.refreshWebViewportPresentation();
+  for (const key of ['showHomePage', 'activeTabId', 'tabs']) watch(shell, key);
   return { shell, coordinator, updates };
 }
 
@@ -116,13 +167,17 @@ function firstNavigationScroll(item, offset = 40) {
   item.shell.noteSplitAddressBarScroll('new-tab', offset, true);
 }
 
+// Transition tests add production event adapters to this shell without running this suite twice.
+module.exports = { source, method, load, evaluate, policy, Shell, fixture, watch };
+if (require.main !== module) return;
+
 for (const safeInset of [0, 16, 39, 60]) {
   for (const quickSearchHeight of [0, 48]) {
     for (const firstOffset of [24, 40, 72]) {
       const item = fixture('split', safeInset, quickSearchHeight);
       firstNavigationScroll(item, firstOffset);
       const beforeOverview = item.shell.webViewportPresentation.contentTopPx;
-      const addressRowPainted = !item.shell.splitAddressBarCollapsedByImmersion;
+      const addressRowPainted = !item.shell.webViewportPresentation.addressBarCollapsed;
       // This is why the user can recover by opening tabs and returning: that entry
       // requests visible chrome, even though an address row was already painted.
       item.shell.showTabsSheet = true;
@@ -148,11 +203,11 @@ const collapsed = fixture();
 firstNavigationScroll(collapsed);
 collapsed.coordinator.handleScroll('new-tab', 80);
 collapsed.shell.noteSplitAddressBarScroll('new-tab', 80, true);
-assert.equal(collapsed.shell.splitAddressBarCollapsedByImmersion, true);
+assert.equal(collapsed.shell.webViewportPresentation.addressBarCollapsed, true);
 assert.equal(collapsed.shell.webViewportPresentation.contentTopPx, 0);
 collapsed.coordinator.handleScroll('new-tab', 0);
 collapsed.shell.noteSplitAddressBarScroll('new-tab', 0, true);
-assert.equal(collapsed.shell.splitAddressBarCollapsedByImmersion, false);
+assert.equal(collapsed.shell.webViewportPresentation.addressBarCollapsed, false);
 assert.equal(collapsed.shell.webViewportPresentation.contentTopPx, policy.resolveSplitToolbarTopRowHeightVp(39));
 for (const update of collapsed.updates) {
   if (update.rowPainted) assert.ok(update.contentTop >= policy.resolveSplitToolbarTopRowHeightVp(39));
@@ -168,4 +223,53 @@ for (const style of ['floating', 'dock']) {
 const dockQuickSearch = fixture('dock', 39, 48);
 firstNavigationScroll(dockQuickSearch);
 assert.equal(dockQuickSearch.shell.webViewportPresentation.contentTopPx, 48);
+
+test('direct web reveal clears the split address bar before any window or scroll callback', () => {
+  for (const safeInset of [39, 0, 60]) {
+    for (const quickSearch of [0, 48]) {
+      const { shell } = fixture('split', safeInset, quickSearch, true);
+      shell.applyOpenResolvedUrlState({ revealWebSurface: true });
+      const top = policy.resolveSplitToolbarTopRowHeightVp(safeInset) + quickSearch;
+      const bottom = policy.resolveSplitToolbarBottomReserveVp(12);
+      assert.equal(shell.webViewportPresentation.contentTopPx, top,
+        'The first web frame must clear the painted address row');
+      assert.equal(shell.webViewportPresentation.contentHeightPx, 760 - top - bottom);
+    }
+  }
+});
+
+test('restored tab snapshots retain the right frame when Home is already gone', () => {
+  for (const style of ['split', 'floating', 'dock']) {
+    const { shell } = fixture(style, 39, 0, true);
+    shell.showHomePage = false;
+    shell.tabs = [{ id: 'restored' }];
+    shell.activeTabId = 'restored';
+    const expected = style === 'split' ? policy.resolveSplitToolbarTopRowHeightVp(39) : 39 + Number(gap[1]);
+    assert.equal(shell.webViewportPresentation.contentTopPx, expected);
+  }
+});
+
+test('a successful status bar refresh lets the pending safe-area measurement finish once', async () => {
+  const { shell, coordinator } = fixture();
+  const calls = [];
+  delete shell.scheduleWebSafeInsetSettleSync;
+  Object.assign(shell, {
+    browserWebTopImmersionSessionCoordinator: coordinator,
+    browserWindowAvoidAreaCoordinator: new BrowserWindowAvoidAreaCoordinator(),
+    browserFullscreenSessionPresentation: { fullScreenModeEnabled: false },
+    browserStatusBarStyleService: { async applyVisibility() { calls.push('refresh'); return true; } },
+    isWebPageVisible: () => true,
+    syncWindowSafeInsetsForShell() { calls.push('measure'); }
+  });
+  shell.scheduleWebSafeInsetSettleSync('web-surface-enter');
+  for (let i = 0; i < 2; i++) {
+    assert.equal(timers.size, 1);
+    const [id, run] = timers.entries().next().value;
+    timers.delete(id);
+    run();
+    await new Promise(setImmediate);
+  }
+  assert.deepEqual(calls, ['refresh', 'measure']);
+  assert.equal(timers.size, 0, 'settling must not restart itself');
+});
 console.log('Split toolbar immersion frame: first navigation scroll clears the painted search row without a tabs round trip.');

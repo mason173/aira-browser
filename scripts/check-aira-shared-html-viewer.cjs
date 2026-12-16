@@ -117,7 +117,7 @@ function checkHtmlBrowserChrome(url) {
       toolbarChromeStyle: style, activeTabId: 'shared-html', currentUrl: url,
       pendingWebUrl: '', currentTitle: 'Shared report', documentViewerService: viewer,
       tabManager: { getTab: () => ({ url, pendingUrl: '', lastGoodUrl: '' }) },
-      isLargeScreenShellFamilyActive: () => false,
+      isLargeScreenShellFamilyActive: () => false, isWebAppSurfaceActive: () => false,
       shouldHideRootBottomChromeForImmersion: () => false,
       readerModeSessionSnapshot: { state: { visible: false } }, novelReaderSnapshot: { visible: false }
     });

@@ -14,8 +14,9 @@ the same semantic Back command as system Back through `BrowserMainBackCoordinato
 own hit targets. The Search List Surface is the one module that owns the shared visual relationships among suggestion
 rows, the scroll clipping safety region, external-app search targets, the horizontal rail, and blank interaction space.
 Its interface exposes Search presentation and intent rather than row, gap, alignment, or strip implementation details.
-All visible content within a regular suggestion row shares one projected content frame and therefore one centerline:
-the 54vp touch row bottom-aligns a 36vp visible frame containing title, history/trailing icon, and delete action. This
+The floating search list respects the top safe inset. In a single column it adds 12vp inside each side of the panel
+and stacks 48vp touch rows without gaps. Multi-column layouts retain 54vp rows with 8vp gaps. Both layouts
+bottom-align the title and trailing icon in a shared 36vp visible frame. This
 resting-content frame is independent from the positive scroll clipping safety region above external-app targets, so
 resting suggestions can sit lower without letting scrolled content clip against the target icons. External targets keep
 the shared leading rail even when only a small number of targets is visible. `BrowserDetentBottomPanel` remains

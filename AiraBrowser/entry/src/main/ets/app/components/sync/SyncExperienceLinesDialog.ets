@@ -4,6 +4,7 @@ import {
 } from '../../../core/theme/BrowserThemeStorageKeys';
 import { BrowserSheetActionButton } from '../browser/BrowserModalBottomSheet';
 import { CENTERED_DIALOG_SYSTEM_SURFACE_MODIFIER } from '../common/CenteredDialogSurface';
+import { SyncBookmarkFailureDetails } from './SyncBookmarkFailureDetails';
 
 @CustomDialog
 export struct SyncExperienceLinesDialog {
@@ -13,6 +14,7 @@ export struct SyncExperienceLinesDialog {
   @Link title: ResourceStr;
   @Link lines: ResourceStr[];
   @Link actionKind: string;
+  @Prop bookmarkDiagnostics: string = '';
   onRetry: () => void = () => {};
   onChangeMethod: () => void = () => {};
   onDismiss: () => void = () => {};
@@ -39,6 +41,9 @@ export struct SyncExperienceLinesDialog {
               .fontColor(this.storedPrimaryTextColor)
               .textAlign(TextAlign.Start)
           }, (index: number) => `${index}`)
+          if (this.bookmarkDiagnostics.length > 0) {
+            SyncBookmarkFailureDetails({ diagnostics: this.bookmarkDiagnostics })
+          }
         }
         .width('100%')
       }

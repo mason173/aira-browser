@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.9.14 (1000606)
+
+2026-12-16
+
+This update improves Huawei Cloud Space sync, search suggestions, and window dragging on desktop.
+
+- When Huawei Cloud Space is temporarily unavailable, Aira keeps your pending bookmark changes and retries automatically.
+- If bookmark sync fails, you can see what to do next and copy the error details.
+- On phones, search suggestions have more space above and on both sides, with less space between rows.
+- In desktop mode, maximized windows follow the pointer more closely when you drag down from an empty area of the tab bar.
+
 ## 4.9.13 (1000605)
 
 2026-12-10

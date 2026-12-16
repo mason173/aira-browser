@@ -14,6 +14,8 @@ export struct BrowserWebViewportSurfaceHost {
     topSafeOverlayHeightPx: 0,
     contentTopPx: 0,
     contentHeightPx: 1,
+    barsCollapsed: false,
+    addressBarCollapsed: false,
     fillParentHeight: false
   };
   @Prop backdropSnapshotId: string = '';

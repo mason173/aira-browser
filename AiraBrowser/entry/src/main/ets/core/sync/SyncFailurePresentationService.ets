@@ -1,14 +1,23 @@
-import { HuaweiCloudSyncErrorMessageService } from '../../services/sync/HuaweiCloudSyncErrorMessageService';
+import {
+  HUAWEI_SPACE_PERMISSION_DENIED_MESSAGE,
+  HUAWEI_SPACE_UNAVAILABLE_MESSAGE,
+  HuaweiBookmarkFailureMessage,
+  HuaweiCloudSyncErrorMessageService
+} from '../../services/sync/HuaweiCloudSyncErrorMessageService';
 import {
   AiraBookmarkSyncFailure,
   AiraBookmarkSyncFailureStage,
   AiraSyncRemoteKind
 } from '../../common/models/AiraSyncModels';
+import { resolveAppResourceText } from '../resources/AppResourceText';
 
 const HUAWEI_SPACE_PERSONALIZATION_PROGRESS_CODE_ONE: string =
   '华为云空间个性化同步未完成（进度码 1）';
 const HUAWEI_SPACE_PERSONALIZATION_SYSTEM_UPDATE_GUIDANCE: string =
   '请先将系统更新到最新版本并重启，然后再次同步。';
+const HUAWEI_BOOKMARK_WRITE_CODE: RegExp =
+  /^BKM-REMOTE-WRITE-001(?:-(?:PREPARE|READ-HEAD|SAVE-BLOCKS|BLOCKS|CHECK-BLOCKS|SAVE-HEAD|HEAD|CHECK-HEAD|CHECK-SNAPSHOT))?(?:-E-?[0-9]{1,16})?$/;
+const HUAWEI_BOOKMARK_OTHER_CODE: RegExp = /^BKM-(?:REMOTE-READ|REMOTE-CONFIRM|UNKNOWN)-001(?:-E-?[0-9]{1,16})?$/;
 
 export interface SyncFailurePresentationInput {
   serviceName: string;
@@ -34,6 +43,11 @@ export interface SyncBookmarkFailurePresentationInput {
   failure?: AiraBookmarkSyncFailure;
 }
 
+export interface SyncBookmarkFailurePresentation {
+  summary: ResourceStr;
+  diagnostics: string;
+}
+
 interface SyncHttpFailure {
   provider: string;
   action: string;
@@ -45,6 +59,10 @@ export class SyncFailurePresentationService {
   private huaweiCloudErrorMessageService: HuaweiCloudSyncErrorMessageService = new HuaweiCloudSyncErrorMessageService();
 
   buildBookmarkFailureMessage(input: SyncBookmarkFailurePresentationInput): string {
+    const notice = this.huaweiBookmarkNotice(input);
+    if (notice !== undefined) {
+      return `${resolveAppResourceText(notice.summary)}\n\n${notice.diagnostics}`;
+    }
     const failure = input.failure ?? {
       code: 'BKM-UNKNOWN-001',
       stage: 'unknown' as AiraBookmarkSyncFailureStage,
@@ -56,7 +74,15 @@ export class SyncFailurePresentationService {
       `错误码：${failure.code}）。${failure.safeDetail}`;
   }
 
+  buildBookmarkFailurePresentation(input: SyncBookmarkFailurePresentationInput): SyncBookmarkFailurePresentation {
+    return this.huaweiBookmarkNotice(input) ?? { summary: this.defaultBookmarkFailure(input), diagnostics: '' };
+  }
+
   buildBookmarkFailureResource(input: SyncBookmarkFailurePresentationInput): ResourceStr {
+    return this.buildBookmarkFailurePresentation(input).summary;
+  }
+
+  private defaultBookmarkFailure(input: SyncBookmarkFailurePresentationInput): ResourceStr {
     const failure = input.failure;
     const code = failure !== undefined && failure.code.trim().length > 0 ? failure.code.trim() : 'BKM-UNKNOWN-001';
     const detail = failure !== undefined ? failure.safeDetail.trim() : '';
@@ -140,6 +166,129 @@ export class SyncFailurePresentationService {
     return $r('app.string.settings_sync_bookmark_fail_cloud_unknown_raw', code, detail);
   }
 
+  private huaweiBookmarkNotice(input: SyncBookmarkFailurePresentationInput):
+    SyncBookmarkFailurePresentation | undefined {
+    const failure = input.failure;
+    if (input.remoteKind !== 'huawei_space' || failure === undefined) {
+      return undefined;
+    }
+    // Never put a raw platform message, record id or account identifier on the clipboard.
+    const code = HUAWEI_BOOKMARK_WRITE_CODE.test(failure.code) || HUAWEI_BOOKMARK_OTHER_CODE.test(failure.code)
+      ? failure.code : 'BKM-UNKNOWN-001';
+    const step = code.replace(/-E-?[0-9]+$/, '').replace(/^BKM-REMOTE-WRITE-001-?/, '');
+    let summary: ResourceStr;
+    let progress: number = -1;
+    switch (failure.safeDetail) {
+      case HUAWEI_SPACE_UNAVAILABLE_MESSAGE:
+        summary = $r('app.string.settings_sync_bookmark_fail_huawei_unavailable');
+        progress = 3;
+        break;
+      case HuaweiBookmarkFailureMessage.Pending:
+        summary = this.pendingHuaweiBookmarkMessage(step);
+        break;
+      case HuaweiBookmarkFailureMessage.Changed:
+        summary = $r('app.string.settings_sync_bookmark_fail_huawei_changed');
+        break;
+      case HuaweiBookmarkFailureMessage.Unknown:
+        summary = $r('app.string.settings_sync_bookmark_fail_huawei_native');
+        progress = 1;
+        break;
+      case HuaweiBookmarkFailureMessage.Network:
+        summary = $r('app.string.settings_sync_bookmark_fail_huawei_progress_network');
+        progress = 2;
+        break;
+      case HuaweiBookmarkFailureMessage.Busy:
+        summary = $r('app.string.settings_sync_bookmark_fail_huawei_busy');
+        progress = 4;
+        break;
+      case HuaweiBookmarkFailureMessage.Limit:
+        summary = $r('app.string.settings_sync_bookmark_fail_huawei_limit');
+        progress = 5;
+        break;
+      case HuaweiBookmarkFailureMessage.Quota:
+        summary = $r('app.string.settings_sync_bookmark_fail_huawei_quota');
+        progress = 6;
+        break;
+      case HuaweiBookmarkFailureMessage.Policy:
+        summary = $r('app.string.settings_sync_bookmark_fail_huawei_policy');
+        progress = 7;
+        break;
+      case HuaweiBookmarkFailureMessage.Timeout:
+        summary = $r('app.string.settings_sync_bookmark_fail_huawei_timeout');
+        break;
+      case HuaweiBookmarkFailureMessage.Unsupported:
+        summary = $r('app.string.settings_sync_bookmark_fail_huawei_unsupported');
+        break;
+      case HuaweiBookmarkFailureMessage.Native:
+        summary = $r('app.string.settings_sync_bookmark_fail_huawei_native');
+        break;
+      case HuaweiBookmarkFailureMessage.Prepare:
+        summary = $r('app.string.settings_sync_bookmark_fail_huawei_prepare');
+        break;
+      case HUAWEI_SPACE_PERMISSION_DENIED_MESSAGE:
+        summary = $r('app.string.settings_sync_bookmark_fail_huawei_denied');
+        break;
+      default:
+        const otherProgress = /^华为云空间书签同步未完成（进度码 (\d{1,6})）。$/.exec(failure.safeDetail);
+        if (otherProgress !== null) {
+          progress = Number(otherProgress[1]);
+          summary = $r('app.string.settings_sync_bookmark_fail_huawei_native');
+        } else if (failure.stage === 'remote_commit') {
+          summary = $r('app.string.settings_sync_bookmark_fail_huawei_remote_commit');
+        } else {
+          return undefined;
+        }
+        break;
+    }
+    const label = resolveAppResourceText(this.huaweiBookmarkStep(step, failure.stage));
+    let diagnostics = resolveAppResourceText($r('app.string.settings_sync_bookmark_fail_huawei_diagnostic', label, code));
+    if (progress >= 0) {
+      diagnostics += ' · ' + resolveAppResourceText($r('app.string.settings_sync_bookmark_fail_huawei_progress',
+        String(progress)));
+    }
+    return { summary, diagnostics };
+  }
+
+  private pendingHuaweiBookmarkMessage(step: string): ResourceStr {
+    if (step === 'READ-HEAD') {
+      return $r('app.string.settings_sync_bookmark_fail_huawei_waiting');
+    }
+    if (step === 'CHECK-BLOCKS') {
+      return $r('app.string.settings_sync_bookmark_fail_huawei_check_blocks');
+    }
+    if (step === 'CHECK-HEAD') {
+      return $r('app.string.settings_sync_bookmark_fail_huawei_check_head');
+    }
+    return $r('app.string.settings_sync_bookmark_fail_huawei_pending');
+  }
+
+  private huaweiBookmarkStep(step: string, stage: AiraBookmarkSyncFailureStage): ResourceStr {
+    if (stage === 'remote_read_validation' || step === 'READ-HEAD') {
+      return $r('app.string.settings_sync_bookmark_fail_huawei_step_read');
+    }
+    if (stage === 'remote_confirmation' || step === 'CHECK-HEAD') {
+      return $r('app.string.settings_sync_bookmark_fail_huawei_step_version');
+    }
+    switch (step) {
+      case 'PREPARE':
+      case 'SAVE-BLOCKS':
+        return $r('app.string.settings_sync_bookmark_fail_huawei_step_prepare');
+      case 'BLOCKS':
+        return $r('app.string.settings_sync_bookmark_fail_huawei_step_blocks');
+      case 'CHECK-BLOCKS':
+        return $r('app.string.settings_sync_bookmark_fail_huawei_step_verify');
+      case 'SAVE-HEAD':
+        return $r('app.string.settings_sync_bookmark_fail_huawei_step_save');
+      case 'HEAD':
+        return $r('app.string.settings_sync_bookmark_fail_huawei_step_head');
+      case 'CHECK-SNAPSHOT':
+        return $r('app.string.settings_sync_bookmark_fail_huawei_step_complete');
+      default:
+        return stage === 'remote_commit' ? $r('app.string.settings_sync_bookmark_fail_huawei_step_write')
+          : $r('app.string.settings_sync_bookmark_fail_huawei_step_sync');
+    }
+  }
+
   private bookmarkFailureHuawei(stage: string, detail: string, code: string): ResourceStr {
     if (stage === 'authentication') {
       if (detail.length === 0 || detail === '同步账号或同步源配置尚未通过校验，请重新确认账号状态和同步设置。') {
@@ -170,12 +319,6 @@ export class SyncFailurePresentationService {
         return $r('app.string.settings_sync_bookmark_fail_huawei_merge', code);
       }
       return $r('app.string.settings_sync_bookmark_fail_huawei_merge_raw', code, detail);
-    }
-    if (stage === 'remote_commit') {
-      if (detail.length === 0 || detail === '书签提交到同步源时未完成，本机内容和待同步状态已保留。') {
-        return $r('app.string.settings_sync_bookmark_fail_huawei_remote_commit', code);
-      }
-      return $r('app.string.settings_sync_bookmark_fail_huawei_remote_commit_raw', code, detail);
     }
     if (stage === 'remote_confirmation') {
       if (detail.length === 0 || detail === '同步源未能确认完整提交，本次同步不会标记为成功。') {
@@ -374,6 +517,9 @@ export class SyncFailurePresentationService {
 
 
   localizeKnownProviderMessage(message: string): ResourceStr {
+    if (message === HUAWEI_SPACE_UNAVAILABLE_MESSAGE || message === HUAWEI_SPACE_PERMISSION_DENIED_MESSAGE) {
+      return this.localizeKnownFailureSummary(message);
+    }
     if (message === '请先完成同步方式配置。') {
       return $r('app.string.settings_sync_provider_configure_first');
     }
@@ -843,7 +989,10 @@ export class SyncFailurePresentationService {
     if (message === '请先选择同步来源。') {
       return $r('app.string.settings_sync_fail_choose_source');
     }
-    if (message === '华为云空间结构化同步拒绝了这次请求。请确认已登录华为账号、系统云空间同步已开启、云侧容器和记录类型已部署，并且云空间容量可用。') {
+    if (message === HUAWEI_SPACE_UNAVAILABLE_MESSAGE) {
+      return $r('app.string.settings_sync_fail_huawei_unavailable');
+    }
+    if (message === HUAWEI_SPACE_PERMISSION_DENIED_MESSAGE) {
       return $r('app.string.settings_sync_fail_huawei_denied');
     }
     if (message === 'Aira 云同步拒绝了这次请求。请确认华为账号仍有效，并稍后重试。') {

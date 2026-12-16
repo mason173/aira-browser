@@ -688,6 +688,7 @@ read_numeric_constant() {
 
 check_search_list_geometry_invariants() {
   local row_height
+  local single_column_row_height
   local content_frame_height
   local clip_gap
   local external_strip_height
@@ -695,6 +696,7 @@ check_search_list_geometry_invariants() {
   local external_action_size
   local external_item_center_pitch
   row_height="$(read_numeric_constant "${SEARCH_LIST_LAYOUT_VIEW_MODEL}" "BROWSER_SEARCH_LIST_DEFAULT_ROW_HEIGHT")"
+  single_column_row_height="$(read_numeric_constant "${SEARCH_LIST_LAYOUT_VIEW_MODEL}" "BROWSER_SEARCH_LIST_SINGLE_COLUMN_ROW_HEIGHT")"
   content_frame_height="$(read_numeric_constant "${SEARCH_LIST_LAYOUT_VIEW_MODEL}" "BROWSER_SEARCH_LIST_ROW_CONTENT_FRAME_HEIGHT")"
   clip_gap="$(read_numeric_constant "${SEARCH_LIST_LAYOUT_VIEW_MODEL}" "BROWSER_SEARCH_LIST_SCROLL_CLIP_SAFETY_GAP")"
   external_strip_height="$(read_numeric_constant "${SEARCH_LIST_LAYOUT_VIEW_MODEL}" "BROWSER_SEARCH_LIST_EXTERNAL_STRIP_HEIGHT")"
@@ -703,16 +705,16 @@ check_search_list_geometry_invariants() {
   external_item_center_pitch="$(read_numeric_constant "${SEARCH_LIST_LAYOUT_VIEW_MODEL}" \
     "BROWSER_SEARCH_LIST_EXTERNAL_ITEM_CENTER_PITCH")"
 
-  if [ -z "${row_height}" ] || [ -z "${content_frame_height}" ] || [ -z "${clip_gap}" ] || \
+  if [ -z "${row_height}" ] || [ -z "${single_column_row_height}" ] || [ -z "${content_frame_height}" ] || [ -z "${clip_gap}" ] || \
     [ -z "${external_strip_height}" ] || [ -z "${external_item_width}" ] || \
     [ -z "${external_action_size}" ] || [ -z "${external_item_center_pitch}" ]; then
     report_failure "${SEARCH_LIST_LAYOUT_VIEW_MODEL_REL} must declare numeric row, content-frame, clip-gap, and external-strip invariants."
     return
   fi
-  if [ "${row_height}" -ne 54 ] || [ "${content_frame_height}" -ne 36 ]; then
-    report_failure "${SEARCH_LIST_LAYOUT_VIEW_MODEL_REL} regular rows must keep a 54vp touch frame with one 36vp visible-content frame."
+  if [ "${single_column_row_height}" -ne 48 ] || [ "${row_height}" -ne 54 ] || [ "${content_frame_height}" -ne 36 ]; then
+    report_failure "${SEARCH_LIST_LAYOUT_VIEW_MODEL_REL} floating search rows need a 48vp single-column or 54vp multi-column touch frame with 36vp visible content."
   fi
-  if [ "${content_frame_height}" -ge "${row_height}" ]; then
+  if [ "${content_frame_height}" -ge "${row_height}" ] || [ "${content_frame_height}" -ge "${single_column_row_height}" ]; then
     report_failure "${SEARCH_LIST_LAYOUT_VIEW_MODEL_REL} visible content must retain bottom-placement headroom inside the touch row."
   fi
   if [ "${clip_gap}" -le 0 ]; then
@@ -755,7 +757,7 @@ check_file_contains_rule "${WEB_VIEWPORT_COORDINATOR}" "${WEB_VIEWPORT_COORDINAT
   'resolveLayerLayout' \
   "Web viewport layer geometry must stay centralized in BrowserWebViewportCoordinator."
 check_file_contains_rule "${WEB_VIEWPORT_COORDINATOR}" "${WEB_VIEWPORT_COORDINATOR_REL}" \
-  'resolveVisibleTopChromeInset' \
+  'resolveSplitToolbarWebReserve\(' \
   "Web viewport conditional occupied top-chrome height must stay centralized in BrowserWebViewportCoordinator."
 check_file_contains_rule "${SHELL_PAGE}" "${SHELL_PAGE_REL}" \
   '@State webViewportPresentation: BrowserWebViewportPresentationState' \
@@ -1316,7 +1318,7 @@ if ! awk '
 fi
 check_file_contains_rule "${SEARCH_SUGGESTIONS_PANEL}" "${SEARCH_SUGGESTIONS_PANEL_REL}" \
   '\.alignItems\(VerticalAlign\.Bottom\)' \
-  "the shared visible-content frame must stay bottom-aligned inside the 54vp touch row."
+  "the shared visible-content frame must stay bottom-aligned inside each touch row."
 check_file_not_contains_rule "${SEARCH_SUGGESTIONS_PANEL}" "${SEARCH_SUGGESTIONS_PANEL_REL}" \
   'BrowserSearchListRowContentAlignment|regularRowContentAlignment|rowContentAlignment' \
   "the legacy split alignment path must not return."
@@ -2981,8 +2983,8 @@ check_file_contains_rule "${WEB_TOP_IMMERSION_SESSION_COORDINATOR}" \
   "Web Top Immersion must read current status-bar visibility in its facts snapshot."
 check_file_contains_rule "${WEB_TOP_IMMERSION_SESSION_COORDINATOR}" \
   "${WEB_TOP_IMMERSION_SESSION_COORDINATOR_REL}" \
-  'resolveVisibleTopInsetPx: \(\) => number;' \
-  "Web Top Immersion must resolve the stable visible inset lazily outside the scroll facts path."
+  'applyPresentation: \(visible: boolean, source: string, animationDurationMs: number\) => void;' \
+  "Web Top Immersion must only project visibility and motion. Web viewport owns the geometry."
 check_file_contains_rule "${WEB_TOP_IMMERSION_SESSION_COORDINATOR}" \
   "${WEB_TOP_IMMERSION_SESSION_COORDINATOR_REL}" \
   'refreshVisibleInset\(source: string\): void' \

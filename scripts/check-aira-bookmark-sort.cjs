@@ -36,7 +36,10 @@ function createRuntime() {
       BrowserProfileBoundaryService: class { buildBoundary(boundary) { return boundary; } }
     },
     'core/browser/BrowserNativeTabSceneService': {
-      browserNativeTabSceneService: { buildBookmarkRoute: () => 'aira://bookmarks' }
+      browserNativeTabSceneService: {
+        parseBookmarkRoute: () => ({ folderId: '', query: '' }),
+        buildBookmarkRoute: () => 'aira://bookmarks'
+      }
     }
   };
   function load(relative) {
@@ -187,45 +190,243 @@ test('the header places five exclusive sort choices between creating a folder an
   assert.equal(model.buildActions({ ...context, isSearchMode: true }, handlers).length, 0);
 });
 
-test('desktop positional drops are ignored in sorted views and searches before any mutation', async () => {
+async function desktopFixture() {
   const runtime = createRuntime();
   const prefs = runtime.load('data/bookmarks/BookmarkSortPreferencesRepository').sharedBookmarkSortPreferencesRepository;
+  const { InMemoryBookmarkRepository, BOOKMARK_TOOLBAR_ROOT_ID: rootId, PRIVATE_BOOKMARK_TOOLBAR_ROOT_ID: privateId } =
+    runtime.load('data/repositories/BookmarkRepositoryCore');
+  const { BookmarksFeature } = runtime.load('features/bookmarks/BookmarksFeature');
+  const { BookmarkMutationService } = runtime.load('services/bookmarks/BookmarkMutationService');
+  const { BookmarkManagementFeature, BookmarkManagementBoundary } = runtime.load('features/bookmarks/BookmarkManagementFeature');
   const { BookmarkWorkspaceSessionCoordinator } = runtime.load('core/bookmarks/BookmarkWorkspaceSessionCoordinator');
-  const coordinator = new BookmarkWorkspaceSessionCoordinator({}, {});
+  const { BookmarkWorkspaceDrag } = runtime.load('core/bookmarks/DesktopBookmarkDrag');
+  const repository = new InMemoryBookmarkRepository();
+  const folder = (id, parentId, position = 0) => ({ ...node(id, id, position, 1, 'folder'), parentId });
+  const link = (id, position, parentId = rootId) => ({
+    ...node(id, id, position, position + 1), parentId, url: 'https://example.com/' + id
+  });
+  await repository.replaceAllScopes({
+    roots: [], nodes: [folder(rootId), link('a', 0), folder('dir', rootId, 1), link('b', 2), link('c', 3),
+      link('child', 0, 'dir'), folder('nested', 'dir', 1)]
+  }, { roots: [], nodes: [{ ...folder(privateId), scope: 'private' }] });
+  const feature = new BookmarkManagementFeature(new BookmarksFeature(repository), new BookmarkMutationService(repository));
+  const coordinator = new BookmarkWorkspaceSessionCoordinator(feature,
+    new BookmarkManagementBoundary('profile_persistent', 'regular'));
+  const initial = await coordinator.activate('regular');
+  assert.equal(initial.message, '');
+  function drag(first, ...more) {
+    coordinator.selectNode(first);
+    for (const id of more) coordinator.selectNode(id, 'toggle');
+    const selection = coordinator.getSnapshot().selectedNodeIds;
+    assert.deepEqual(Array.from(selection), [first, ...more]);
+    return selection;
+  }
+  function hitTest(selection, canReorder = true) {
+    const session = new BookmarkWorkspaceDrag(coordinator.getSnapshot().rows, selection, canReorder);
+    return y => session.resolveTarget(y, 52, 2);
+  }
+  const drop = (selection, anchorId, placement) => coordinator.dropSelection(selection, { anchorId, placement });
+  const stored = (parent = rootId) => ids(repository.listChildren(parent));
+  return { prefs, repository, rootId, privateId, feature, coordinator, drag, hitTest, drop, stored };
+}
+
+test('desktop pointer distinguishes bookmark halves, folder edges, centers and row gaps', async () => {
+  const { drag, hitTest } = await desktopFixture();
+  const at = hitTest(drag('c'));
+  assert.deepEqual({ ...at(25) }, { anchorId: 'a', placement: 'before', indicatorTop: 0 });
+  assert.deepEqual({ ...at(26) }, { anchorId: 'a', placement: 'after', indicatorTop: 52 });
+  assert.deepEqual(at(53), at(26), 'the gap shares the insertion line');
+  assert.deepEqual({ ...at(54 + 12) }, { anchorId: 'dir', placement: 'before', indicatorTop: 52 });
+  assert.deepEqual({ ...at(54 + 26) }, { anchorId: 'dir', placement: 'inside' });
+  assert.deepEqual({ ...at(54 + 39) }, { anchorId: 'dir', placement: 'after', indicatorTop: 106 });
+  assert.equal(at(108 + 40), undefined, 'already after b');
+  assert.equal(at(162 + 26), undefined, 'over the selection itself');
+  const sorted = hitTest(drag('c'), false);
+  assert.deepEqual({ ...sorted(54 + 1) }, { anchorId: 'dir', placement: 'inside' });
+  assert.equal(sorted(25), undefined);
+  assert.equal(sorted(300), undefined);
+});
+
+test('empty space below the list appends a split selection even if it contains the last row', async () => {
+  const { coordinator, drag, hitTest, stored } = await desktopFixture();
+  assert.equal(hitTest(drag('b', 'c'))(300), undefined, 'already at the end');
+  const selection = drag('c', 'a');
+  const target = hitTest(selection)(300);
+  assert.deepEqual({ ...target }, { anchorId: 'b', placement: 'after', indicatorTop: 214 });
+  await coordinator.dropSelection(selection, target);
+  assert.deepEqual(stored(), ['dir', 'b', 'a', 'c']);
+});
+
+test('a desktop tab remounted during a drop receives the settled order', async () => {
+  const { coordinator, drag, drop } = await desktopFixture();
+  const saving = drop(drag('a'), 'c', 'after');
+  assert.equal(coordinator.getSnapshot().busy, true);
+  const [saved, resumed] = await Promise.all([saving, coordinator.activate('regular')]);
+  assert.equal(resumed.busy, false);
+  assert.deepEqual(ids(resumed.rows), ['dir', 'b', 'c', 'a']);
+  assert.deepEqual(ids(resumed.rows), ids(saved.rows));
+});
+
+test('desktop manual order matches the bar and drops above or below mixed rows persist in both directions', async () => {
+  const { coordinator, feature, rootId, drag, drop, stored } = await desktopFixture();
+  assert.deepEqual(ids(coordinator.getSnapshot().rows), ['a', 'dir', 'b', 'c']);
+  assert.deepEqual(ids(feature.listDisplayChildren(rootId)), ['dir', 'a', 'b', 'c'], 'phone stays folders first');
+  const down = await drop(drag('a'), 'b', 'after');
+  assert.deepEqual(ids(down.rows), ['dir', 'b', 'a', 'c']);
+  assert.deepEqual(stored(), ids(down.rows));
+  const up = await drop(drag('c'), 'dir', 'before');
+  assert.deepEqual(ids(up.rows), ['c', 'dir', 'b', 'a']);
+  assert.deepEqual(stored(), ids(up.rows));
+});
+
+test('sidebar reorders the open folder among its siblings without disturbing its contents or selection', async () => {
+  const { coordinator, rootId, stored } = await desktopFixture();
+  const second = (await coordinator.createFolder('Second')).rows.at(-1).id;
+  coordinator.selectFolder('dir');
+  coordinator.selectNode('child');
+  const target = { anchorId: second, placement: 'after' };
+  assert.equal(coordinator.canDropFolder('dir', target), true);
+  const saving = coordinator.dropFolder('dir', target);
+  const [result, resumed] = await Promise.all([saving, coordinator.activate('regular')]);
+  assert.deepEqual(stored(), ['a', 'b', 'c', second, 'dir']);
+  assert.deepEqual(ids(result.folders), [rootId, second, 'dir', 'nested']);
+  assert.deepEqual(ids(resumed.folders), ids(result.folders));
+  assert.equal(result.currentFolderId, 'dir');
+  assert.deepEqual(ids(result.rows), ['child', 'nested']);
+  assert.deepEqual(Array.from(result.selectedNodeIds), ['child']);
+  await coordinator.dropFolder('dir', { anchorId: second, placement: 'before' });
+  assert.deepEqual(stored(), ['a', 'b', 'c', 'dir', second]);
+});
+
+test('sidebar can move an open subtree into another folder while preserving the visible selection', async () => {
+  const { coordinator, prefs, stored } = await desktopFixture();
+  const second = (await coordinator.createFolder('Second')).rows.at(-1).id;
+  coordinator.selectFolder('dir');
+  coordinator.selectNode('child');
   prefs.setMode('regular', 'newest');
-  await coordinator.moveSelectionToFolder('folder', 1);
+  coordinator.refreshPresentation();
+  const target = { anchorId: second, placement: 'inside' };
+  assert.equal(coordinator.canDropFolder('dir', target), true);
+  const result = await coordinator.dropFolder('dir', target);
+  assert.deepEqual(stored(second), ['dir']);
+  assert.deepEqual(stored('dir'), ['child', 'nested']);
+  assert.equal(result.currentFolderId, 'dir');
+  assert.deepEqual(Array.from(result.selectedNodeIds), ['child']);
+  assert.equal(result.folders.find(row => row.id === 'dir').depth, 2);
+  assert.equal(coordinator.canDropFolder('dir', target), false);
+});
+
+test('sidebar rejects stale, cyclic, cross-scope, non-sibling and visually unchanged drops', async () => {
+  const { coordinator, prefs, repository, rootId, privateId } = await desktopFixture();
+  const second = (await coordinator.createFolder('Second')).rows.at(-1).id;
+  coordinator.selectFolder('dir');
+  async function reject(source, anchorId, placement) {
+    const target = { anchorId, placement };
+    const before = repository.getChangeGeneration();
+    assert.equal(coordinator.canDropFolder(source, target), false);
+    await coordinator.dropFolder(source, target);
+    assert.equal(repository.getChangeGeneration(), before);
+  }
+  await reject('dir', second, 'before'); // b and c are invisible in the tree
+  await reject(second, 'dir', 'after');
+  await reject('dir', 'nested', 'inside');
+  await reject('dir', 'dir', 'inside');
+  await reject('dir', privateId, 'inside');
+  await reject(rootId, second, 'inside');
+  await reject('dir', 'b', 'after');
+  await reject('nested', second, 'after');
+  prefs.setMode('regular', 'name_asc');
+  await reject('dir', second, 'after');
   prefs.setMode('regular', 'manual');
-  coordinator.snapshotState.query = 'query';
-  await coordinator.moveSelectionToFolder('folder', 1);
+  coordinator.setQuery('example');
+  await reject('dir', second, 'after');
+  coordinator.setQuery('');
+  assert.equal(coordinator.canDropFolder('dir', { anchorId: second, placement: 'after' }), true);
+  await repository.deleteNode(second);
+  await reject('dir', second, 'after');
+  await reject(second, 'dir', 'inside');
+});
+
+test('noncontiguous desktop selection keeps list order, including folders and their subtrees', async () => {
+  const { coordinator, drag, drop, stored } = await desktopFixture();
+  const result = await drop(drag('c', 'dir'), 'a', 'before');
+  assert.deepEqual(ids(result.rows), ['dir', 'c', 'a', 'b']);
+  assert.deepEqual(stored(), ids(result.rows));
+  assert.deepEqual(stored('dir'), ['child', 'nested']);
+  await drop(drag('b'), 'dir', 'inside');
+  assert.deepEqual(stored(), ['dir', 'c', 'a']);
+  assert.deepEqual(ids(coordinator.selectFolder('dir').rows), ['child', 'nested', 'b']);
+  await drop(drag('nested'), 'b', 'after');
+  assert.deepEqual(stored('dir'), ['child', 'b', 'nested']);
+  assert.deepEqual(stored(), ['dir', 'c', 'a']);
+});
+
+test('desktop rejects unchanged, cyclic, wrong-scope and stale drops without writing', async () => {
+  const { drag, drop, repository, privateId } = await desktopFixture();
+  const before = repository.getChangeGeneration();
+  await drop(drag('a'), 'dir', 'before');
+  await drop(drag('b'), 'dir', 'after');
+  await drop(drag('a'), 'a', 'after');
+  await drop(drag('dir'), 'nested', 'inside');
+  await drop(drag('a'), privateId, 'inside');
+  const stale = drag('a');
+  drag('b');
+  await drop(stale, 'c', 'after');
+  assert.equal(repository.getChangeGeneration(), before);
+});
+
+test('desktop drops rebase on the current siblings and ignore an anchor deleted during the drag', async () => {
+  const { repository, rootId, drag, drop, stored } = await desktopFixture();
+  const selection = drag('a');
+  await repository.reorderChildren({ parentId: rootId, childIds: ['a', 'c', 'dir', 'b'] });
+  await drop(selection, 'c', 'after');
+  assert.deepEqual(stored(), ['c', 'a', 'dir', 'b']);
+  const next = drag('b');
+  await repository.deleteNode('c');
+  const before = repository.getChangeGeneration();
+  await drop(next, 'c', 'before');
+  assert.equal(repository.getChangeGeneration(), before);
+});
+
+test('desktop positional drops are ignored in sorted views and searches before any mutation', async () => {
+  const { coordinator, prefs, repository, drag, drop } = await desktopFixture();
+  const before = repository.getChangeGeneration();
+  prefs.setMode('regular', 'newest');
+  assert.deepEqual(ids(coordinator.refreshPresentation().rows), ['dir', 'c', 'b', 'a']);
+  await drop(drag('a'), 'c', 'after');
+  prefs.setMode('regular', 'manual');
+  coordinator.setQuery('example');
+  await drop(drag('a'), 'c', 'after');
+  assert.equal(repository.getChangeGeneration(), before);
 });
 
 test('sorted desktop folder drops preserve existing siblings while still moving from another folder', async () => {
-  const runtime = createRuntime();
-  const prefs = runtime.load('data/bookmarks/BookmarkSortPreferencesRepository').sharedBookmarkSortPreferencesRepository;
-  const { BookmarkWorkspaceSessionCoordinator } = runtime.load('core/bookmarks/BookmarkWorkspaceSessionCoordinator');
-  const a = node('a', 'A', 0, 1);
-  const b = { ...node('b', 'B', 0, 2), parentId: 'other' };
-  const folders = [node('folder', 'Folder', 0, 1, 'folder'), node('other', 'Other', 1, 1, 'folder')]
-    .map(folder => ({ ...folder, parentId: undefined }));
-  const nodes = [...folders, a, b];
-  const moved = [];
-  const feature = {
-    findNodeById: id => nodes.find(row => row.id === id),
-    listDisplayChildren: parent => nodes.filter(row => row.parentId === parent),
-    buildFolderBookmarkCounts: () => ({ counts: new Map() }),
-    getPrimaryFolderId: () => 'folder',
-    async moveSubtrees(command) { moved.push(...command.nodeIds); b.parentId = command.parentId; }
-  };
-  const coordinator = new BookmarkWorkspaceSessionCoordinator(feature, {});
-  Object.assign(coordinator.snapshotState, { loading: false, currentFolderId: 'folder', selectedNodeIds: ['a'] });
+  const { coordinator, prefs, repository, rootId, drag, drop, stored } = await desktopFixture();
   prefs.setMode('regular', 'newest');
-  await coordinator.moveSelectionToFolder('folder');
-  assert.deepEqual(moved, []);
-  coordinator.snapshotState.selectedNodeIds = ['a', 'b'];
-  const result = await coordinator.moveSelectionToFolder('folder');
-  assert.deepEqual(moved, ['b']);
+  coordinator.refreshPresentation();
+  const before = repository.getChangeGeneration();
+  await drop(drag('a'), rootId, 'inside');
+  assert.equal(repository.getChangeGeneration(), before);
+  coordinator.setQuery('example');
+  const result = await drop(drag('a', 'child'), rootId, 'inside');
   assert.equal(result.message, '');
-  assert.equal(a.position, 0);
+  assert.deepEqual(stored(), ['a', 'dir', 'b', 'c', 'child']);
+  assert.deepEqual(stored('dir'), ['nested']);
+});
+
+test('desktop reorder failure keeps the committed rows and allows retry', async () => {
+  const { drag, drop, repository, stored } = await desktopFixture();
+  const reorder = repository.reorderChildren;
+  repository.reorderChildren = async () => { throw new Error('disk failure'); };
+  const failed = await drop(drag('a'), 'c', 'after');
+  assert.ok(failed.message);
+  assert.equal(failed.busy, false);
+  assert.deepEqual(stored(), ['a', 'dir', 'b', 'c']);
+  assert.deepEqual(ids(failed.rows), stored());
+  repository.reorderChildren = reorder;
+  const retried = await drop(drag('a'), 'c', 'after');
+  assert.equal(retried.message, '');
+  assert.deepEqual(stored(), ['dir', 'b', 'c', 'a']);
 });
 
 test('all localized sort labels are present and unique', () => {

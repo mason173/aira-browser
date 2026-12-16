@@ -129,6 +129,23 @@ export class BrowserDesktopBookmarkBarViewModel {
     return Math.min(BAR_ITEM_MAX_WIDTH_VP, Math.max(BAR_ITEM_MIN_WIDTH_VP, estimatedWidth));
   }
 
+  /** Prefer the leading edge unless it would clip and the opposite side has more room. */
+  alignFolderMenuRight(
+    snapshot: BrowserDesktopBookmarkBarSnapshot, folderId: string, barWidthVp: number, menuWidthVp: number
+  ): boolean {
+    let left = BAR_HORIZONTAL_INSET_VP + BAR_LEADING_ENTRY_WIDTH_VP + BAR_ITEM_GAP_VP;
+    for (const item of snapshot.visibleItems) {
+      const width = this.resolveItemWidth(item);
+      if (item.id === folderId) {
+        const rightSpace = barWidthVp - left - BAR_HORIZONTAL_INSET_VP;
+        const leftSpace = left + width - BAR_HORIZONTAL_INSET_VP;
+        return rightSpace < menuWidthVp && leftSpace > rightSpace;
+      }
+      left += width + BAR_ITEM_GAP_VP;
+    }
+    return false;
+  }
+
   resolveDropTarget(
     snapshot: BrowserDesktopBookmarkBarSnapshot,
     offsetXVp: number

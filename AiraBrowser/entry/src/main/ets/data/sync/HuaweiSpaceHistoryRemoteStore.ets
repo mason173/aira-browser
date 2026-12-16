@@ -5,6 +5,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
 import { HuaweiSpaceHistorySyncState } from '../../common/models/HistorySyncModels';
 import { AIRA_HUAWEI_SPACE_BOOKMARK_DATABASE_NAME } from '../../services/sync/AiraSyncConfigStore';
+import { HUAWEI_SPACE_UNAVAILABLE_MESSAGE } from '../../services/sync/HuaweiCloudSyncErrorMessageService';
 import {
   AiraHistoryMirrorDecodeError,
   AiraHistoryRemoteStateDecode,
@@ -892,7 +893,7 @@ export class HuaweiSpaceHistoryRemoteStore {
 
   private buildProgressError(progressCode: number): Error {
     if (progressCode === relationalStore.ProgressCode.CLOUD_DISABLED) {
-      return new Error('华为云空间历史记录同步不可用，请确认系统云空间同步已开启。');
+      return new Error(HUAWEI_SPACE_UNAVAILABLE_MESSAGE);
     }
     if (progressCode === relationalStore.ProgressCode.NETWORK_ERROR) {
       return new Error('华为云空间历史记录同步网络不可用。');

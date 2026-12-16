@@ -4,6 +4,7 @@ import {
 } from '../../common/models/BrowserModels';
 import { HomeWallpaperPresentationKind, paintsHomeBackdrop } from '../../common/models/WallpaperModels';
 import { BrowserHomeForegroundBackdropSource } from './BrowserHomeSurfaceProfileViewModel';
+import { BrowserTopChromeScrollTracker } from './BrowserTopImmersionScrollCoordinator';
 
 /** Resting height of the address or search pill itself, in vp. */
 export const SPLIT_TOOLBAR_PILL_ROW_VP: number = 46;
@@ -329,60 +330,34 @@ export interface SplitAddressBarImmersionScrollDecision {
   changed: boolean;
 }
 
-const SPLIT_ADDRESS_BAR_IMMERSION_HIDE_DELTA_PX: number = 24;
-const SPLIT_ADDRESS_BAR_IMMERSION_REVEAL_DELTA_PX: number = 32;
-
 /**
  * Content moving up (the finger-up scroll) hides the address bar. The reverse scroll brings it
  * back. A layout correction only resets the baseline so it does not pop the bar open.
  */
 export class SplitAddressBarImmersionScrollCoordinator {
-  private tabId: string = '';
-  private lastScrollOffsetY: number = 0;
-  private downwardDelta: number = 0;
-  private upwardDelta: number = 0;
+  private readonly tracker: BrowserTopChromeScrollTracker = new BrowserTopChromeScrollTracker();
   private collapsed: boolean = false;
 
-  handleScroll(input: SplitAddressBarImmersionScrollInput): SplitAddressBarImmersionScrollDecision {
-    const scrollY = Math.max(0, Math.floor(input.scrollOffsetY));
-    if (!input.eligible) {
-      const changed = this.collapsed;
-      this.remember(input.tabId, scrollY, false);
-      return { collapsed: false, changed: changed };
-    }
-    if (!input.track || this.tabId !== input.tabId) {
-      this.remember(input.tabId, scrollY, this.tabId === input.tabId && this.collapsed);
-      return { collapsed: this.collapsed, changed: false };
-    }
-    const delta = scrollY - this.lastScrollOffsetY;
-    this.lastScrollOffsetY = scrollY;
-    if (delta > 0) {
-      this.downwardDelta += delta;
-      this.upwardDelta = 0;
-    } else if (delta < 0) {
-      this.upwardDelta += Math.abs(delta);
-      this.downwardDelta = 0;
-    }
-    if (!this.collapsed && scrollY > 0 &&
-      this.downwardDelta >= SPLIT_ADDRESS_BAR_IMMERSION_HIDE_DELTA_PX) {
-      this.downwardDelta = 0;
-      this.collapsed = true;
-      return { collapsed: true, changed: true };
-    }
-    if (this.collapsed && this.upwardDelta >= SPLIT_ADDRESS_BAR_IMMERSION_REVEAL_DELTA_PX) {
-      this.upwardDelta = 0;
-      this.collapsed = false;
-      return { collapsed: false, changed: true };
-    }
-    return { collapsed: this.collapsed, changed: false };
+  isCollapsed(): boolean {
+    return this.collapsed;
   }
 
-  private remember(tabId: string, scrollY: number, collapsed: boolean): void {
-    this.tabId = tabId;
-    this.lastScrollOffsetY = scrollY;
-    this.downwardDelta = 0;
-    this.upwardDelta = 0;
+  reset(tabId: string = '', scrollOffsetY: number = 0): SplitAddressBarImmersionScrollDecision {
+    this.tracker.reset(tabId, scrollOffsetY);
+    return this.publish(false);
+  }
+
+  handleScroll(input: SplitAddressBarImmersionScrollInput): SplitAddressBarImmersionScrollDecision {
+    if (!input.eligible) {
+      return this.reset(input.tabId, input.scrollOffsetY);
+    }
+    return this.publish(!this.tracker.resolveVisible(input.tabId, input.scrollOffsetY, !this.collapsed, input.track));
+  }
+
+  private publish(collapsed: boolean): SplitAddressBarImmersionScrollDecision {
+    const changed = this.collapsed !== collapsed;
     this.collapsed = collapsed;
+    return { collapsed: collapsed, changed: changed };
   }
 }
 

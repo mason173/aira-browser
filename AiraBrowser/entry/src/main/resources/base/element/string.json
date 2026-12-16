@@ -3006,11 +3006,7 @@
     },
     {
       "name": "settings_sync_bookmark_fail_huawei_remote_commit",
-      "value": "书签同步未完成（同步源：华为云空间；阶段：提交云端快照；错误码：%1$s）。书签提交到同步源时未完成，本机内容和待同步状态已保留。"
-    },
-    {
-      "name": "settings_sync_bookmark_fail_huawei_remote_commit_raw",
-      "value": "书签同步未完成（同步源：华为云空间；阶段：提交云端快照；错误码：%1$s）。%2$s"
+      "value": "暂时无法确认书签是否已保存到华为云空间。请稍后重试，若仍失败，请复制错误详情反馈。"
     },
     {
       "name": "settings_sync_bookmark_fail_huawei_remote_confirm",
@@ -4774,7 +4770,139 @@
     },
     {
       "name": "settings_sync_fail_huawei_denied",
-      "value": "华为云空间结构化同步拒绝了这次请求。请确认已登录华为账号、系统云空间同步已开启、云侧容器和记录类型已部署，并且云空间容量可用。"
+      "value": "华为云空间拒绝了本次同步请求。请检查华为账号和 Aira 的云空间访问权限。"
+    },
+    {
+      "name": "settings_sync_fail_huawei_unavailable",
+      "value": "华为云空间暂不可用（进度码 3）。请稍后重试。若仍失败，请检查华为账号和云空间中 Aira 的同步设置。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_pending",
+      "value": "暂时无法确认华为云空间里的书签是否完整，请稍后重试。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_changed",
+      "value": "云端书签已更新。请重新同步，获取最新版本。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_progress_network",
+      "value": "网络连接异常，书签同步未完成。请检查网络后重试。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_busy",
+      "value": "另一台设备正在同步到华为云空间。请等它完成后再试。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_limit",
+      "value": "书签数量或数据大小超出华为云空间的限制。请复制错误详情反馈。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_quota",
+      "value": "华为云空间剩余空间不足，书签未能同步。请腾出空间后重试。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_policy",
+      "value": "当前网络设置限制了华为云空间同步。请切换网络或调整网络设置后重试。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_timeout",
+      "value": "等待华为云空间确认书签同步的时间过长。请保持网络连接，稍后重试。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_unsupported",
+      "value": "当前系统或应用配置不支持华为云空间书签同步。请检查系统和 Aira 是否有可用更新。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_native",
+      "value": "华为云空间未能完成书签同步。请稍后重试，若仍失败，请复制错误详情反馈。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_prepare",
+      "value": "本机无法准备要上传的书签。请重试，若仍失败，请复制错误详情反馈。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_denied",
+      "value": "华为云空间拒绝了书签同步请求。请检查华为账号和 Aira 的云空间访问权限。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_waiting",
+      "value": "还没读到华为云空间的书签。为避免覆盖云端内容，这次没有上传。请稍后重试。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_check_blocks",
+      "value": "上传后未能确认书签数据是否完整，云端版本暂未更新。请稍后重试。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_check_head",
+      "value": "暂时无法确认华为云空间是否已更新到最新书签版本。请稍后重试。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_title",
+      "value": "书签同步未完成"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_retained",
+      "value": "本机书签和待同步的更改已保留。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_details",
+      "value": "错误详情"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_hide",
+      "value": "收起详情"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_diagnostic",
+      "value": "华为云空间 · %1$s\n错误码 %2$s"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_progress",
+      "value": "进度码 %1$s"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_read",
+      "value": "读取云端书签"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_prepare",
+      "value": "准备本机书签"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_blocks",
+      "value": "上传书签数据"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_verify",
+      "value": "校验上传数据"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_save",
+      "value": "保存书签版本"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_head",
+      "value": "更新书签版本"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_version",
+      "value": "确认书签版本"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_complete",
+      "value": "校验书签完整性"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_write",
+      "value": "提交书签"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_sync",
+      "value": "同步书签"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_unavailable",
+      "value": "华为云空间暂时不可用，请稍后重试。若仍失败，请检查华为账号和云空间中 Aira 的同步设置。"
     },
     {
       "name": "settings_sync_fail_cloud_denied",

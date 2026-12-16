@@ -84,6 +84,7 @@ import {
 } from './SyncFirstActivationItemsCoordinator';
 import { SyncWebdavProviderRole } from './SyncWebdavConfigViewModel';
 import { SyncFailurePresentationService } from './SyncFailurePresentationService';
+import { HUAWEI_SPACE_UNAVAILABLE_MESSAGE } from '../../services/sync/HuaweiCloudSyncErrorMessageService';
 import { WebNetworkAvailabilityService } from '../../services/web/WebNetworkAvailabilityService';
 import { canSyncCrossDeviceContentProvider } from './CrossDeviceLinkViewModel';
 
@@ -107,6 +108,7 @@ export interface SyncExperienceActionOutcome {
   enableDefaultContent?: boolean;
   requiresBookmarkResolution?: boolean;
   bookmarkFailure?: AiraBookmarkSyncFailure;
+  bookmarkDiagnostics?: string;
   personalizationConfig?: PersonalizationSyncConfig;
   retryAction?: SyncExperienceRetryAction;
 }
@@ -1268,13 +1270,26 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
             personalizationBackedUp
           ));
         }
+        const bookmarkIssue = issues.find((issue: SyncExperienceDomainIssue): boolean => issue.domain === 'bookmark');
+        const bookmarkNotice = bookmarkIssue === undefined ? undefined :
+          this.syncFailurePresentationService.buildBookmarkFailurePresentation({
+            remoteKind: context.activeProvider, operationName: '书签同步', failure: bookmarkIssue.failure
+          });
+        const lines = this.resolveManualSyncIssueLines(issues, context.activeProvider, bookmarkNotice?.summary);
+        const onlyHuaweiBookmark = issues.length === 1 && (bookmarkNotice?.diagnostics.length ?? 0) > 0;
+        if (onlyHuaweiBookmark && bookmarkIssue?.failure?.stage === 'remote_commit') {
+          lines.push($r('app.string.settings_sync_bookmark_fail_huawei_retained'));
+        }
         return {
           type: issues.some((issue: SyncExperienceDomainIssue): boolean => issue.type === 'failed')
             ? 'failed'
             : 'blocked',
-          title: $r('app.string.settings_sync_attention'),
-          message: this.resolveManualSyncIssueLines(issues, context.activeProvider)[0],
-          messageLines: this.manualSyncIssueLinesOrUndefined(issues, context.activeProvider),
+          title: onlyHuaweiBookmark ? $r('app.string.settings_sync_bookmark_fail_huawei_title')
+            : $r('app.string.settings_sync_attention'),
+          message: lines[0],
+          messageLines: lines.length > 1 ? lines : undefined,
+          bookmarkFailure: bookmarkIssue?.failure,
+          bookmarkDiagnostics: bookmarkNotice?.diagnostics,
           remoteKind: context.activeProvider === 'none' ? undefined : context.activeProvider,
           retryAction: 'sync',
           requiresBookmarkResolution: issues.some((issue: SyncExperienceDomainIssue): boolean => {
@@ -1329,21 +1344,23 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
     return outcome;
   }
 
-  private manualSyncIssueLinesOrUndefined(
-    issues: SyncExperienceDomainIssue[],
-    activeProvider: AiraSyncRemoteKind
-  ): ResourceStr[] | undefined {
-    const lines = this.resolveManualSyncIssueLines(issues, activeProvider);
-    return lines.length > 1 ? lines : undefined;
-  }
-
   private resolveManualSyncIssueLines(
     issues: SyncExperienceDomainIssue[],
-    activeProvider: AiraSyncRemoteKind
+    activeProvider: AiraSyncRemoteKind,
+    bookmarkSummary?: ResourceStr
   ): ResourceStr[] {
     const lines: ResourceStr[] = [];
+    let cloudUnavailableShown = false;
     for (let index = 0; index < issues.length; index += 1) {
-      lines.push(this.resolveManualSyncIssueLine(issues[index], activeProvider));
+      // One unavailable ArkData service can fail several domains in the same pass.
+      if (activeProvider === 'huawei_space' && issues[index].message === HUAWEI_SPACE_UNAVAILABLE_MESSAGE) {
+        if (cloudUnavailableShown) {
+          continue;
+        }
+        cloudUnavailableShown = true;
+      }
+      lines.push(issues[index].domain === 'bookmark' && bookmarkSummary !== undefined
+        ? bookmarkSummary : this.resolveManualSyncIssueLine(issues[index], activeProvider));
     }
     if (lines.length === 0) {
       lines.push($r('app.string.settings_sync_attention_generic'));

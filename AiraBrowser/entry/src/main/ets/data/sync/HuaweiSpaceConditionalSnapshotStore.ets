@@ -4,6 +4,7 @@ import { relationalStore } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
 import { AIRA_HUAWEI_SPACE_BOOKMARK_DATABASE_NAME } from '../../services/sync/AiraSyncConfigStore';
+import { HUAWEI_SPACE_UNAVAILABLE_MESSAGE } from '../../services/sync/HuaweiCloudSyncErrorMessageService';
 import { HuaweiSpaceCloudSyncCoordinator } from './HuaweiSpaceCloudSyncCoordinator';
 import { HuaweiSpaceRdbStoreOwner } from './HuaweiSpaceRdbStoreOwner';
 import { HuaweiSpaceSnapshotBlobCodec } from './HuaweiSpaceSnapshotBlobCodec';
@@ -381,7 +382,7 @@ export class HuaweiSpaceConditionalSnapshotStore<T extends Object> {
 
   private buildCloudProgressError(progressCode: number): Error {
     if (progressCode === relationalStore.ProgressCode.CLOUD_DISABLED) {
-      return new Error(`华为云空间${this.options.operationLabel}不可用：系统返回 CLOUD_DISABLED（进度码 3）。`);
+      return new Error(HUAWEI_SPACE_UNAVAILABLE_MESSAGE);
     }
     if (progressCode === relationalStore.ProgressCode.NETWORK_ERROR) {
       return new Error(`华为云空间${this.options.operationLabel}网络不可用（进度码 2）。`);

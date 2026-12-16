@@ -3006,11 +3006,7 @@
     },
     {
       "name": "settings_sync_bookmark_fail_huawei_remote_commit",
-      "value": "書籤同步未完成（同步源：華為雲空間；階段：提交雲端快照；錯誤碼：%1$s）。書籤提交到同步源時未完成，本機內容和待同步狀態已保留。"
-    },
-    {
-      "name": "settings_sync_bookmark_fail_huawei_remote_commit_raw",
-      "value": "書籤同步未完成（同步源：華為雲空間；階段：提交雲端快照；錯誤碼：%1$s）。%2$s"
+      "value": "暫時無法確認書籤是否已儲存至華為雲空間。請稍後再試，若仍失敗，請複製錯誤詳情回報。"
     },
     {
       "name": "settings_sync_bookmark_fail_huawei_remote_confirm",
@@ -4774,7 +4770,139 @@
     },
     {
       "name": "settings_sync_fail_huawei_denied",
-      "value": "華為雲空間結構化同步拒絕了這次請求。請確認已登入華為賬號、系統雲空間同步已開啟、雲側容器和記錄型別已部署，並且雲空間容量可用。"
+      "value": "華為雲空間拒絕了本次同步請求。請檢查華為帳號和 Aira 的雲空間存取權限。"
+    },
+    {
+      "name": "settings_sync_fail_huawei_unavailable",
+      "value": "華為雲空間暫時無法使用（進度碼 3）。請稍後再試。若仍失敗，請檢查華為帳號和雲空間中 Aira 的同步設定。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_pending",
+      "value": "暫時無法確認華為雲空間裡的書籤是否完整，請稍後再試。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_changed",
+      "value": "雲端書籤已更新。請重新同步，取得最新版本。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_progress_network",
+      "value": "網路連線異常，書籤同步未完成。請檢查網路後再試。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_busy",
+      "value": "另一台裝置正在同步至華為雲空間。請等它完成後再試。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_limit",
+      "value": "書籤數量或資料大小超出華為雲空間的限制。請複製錯誤詳情回報。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_quota",
+      "value": "華為雲空間剩餘空間不足，書籤未能同步。請騰出空間後再試。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_policy",
+      "value": "目前的網路設定限制了華為雲空間同步。請切換網路或調整網路設定後再試。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_timeout",
+      "value": "等待華為雲空間確認書籤同步的時間過長。請保持網路連線，稍後再試。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_unsupported",
+      "value": "目前的系統或應用程式設定不支援華為雲空間書籤同步。請檢查系統和 Aira 是否有可用更新。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_native",
+      "value": "華為雲空間未能完成書籤同步。請稍後再試，若仍失敗，請複製錯誤詳情回報。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_prepare",
+      "value": "本機無法準備要上傳的書籤。請重試，若仍失敗，請複製錯誤詳情回報。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_denied",
+      "value": "華為雲空間拒絕了書籤同步要求。請檢查華為帳號和 Aira 的雲空間存取權限。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_waiting",
+      "value": "還沒讀到華為雲空間的書籤。為避免覆寫雲端內容，這次沒有上傳。請稍後再試。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_check_blocks",
+      "value": "上傳後未能確認書籤資料是否完整，雲端版本暫未更新。請稍後再試。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_check_head",
+      "value": "暫時無法確認華為雲空間是否已更新至最新書籤版本。請稍後再試。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_title",
+      "value": "書籤同步未完成"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_retained",
+      "value": "已保留本機書籤和待同步的變更。"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_details",
+      "value": "錯誤詳情"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_hide",
+      "value": "收起詳情"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_diagnostic",
+      "value": "華為雲空間 · %1$s\n錯誤碼 %2$s"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_progress",
+      "value": "進度碼 %1$s"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_read",
+      "value": "讀取雲端書籤"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_prepare",
+      "value": "準備本機書籤"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_blocks",
+      "value": "上傳書籤資料"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_verify",
+      "value": "驗證上傳資料"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_save",
+      "value": "儲存書籤版本"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_head",
+      "value": "更新書籤版本"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_version",
+      "value": "確認書籤版本"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_complete",
+      "value": "驗證書籤完整性"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_write",
+      "value": "提交書籤"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_step_sync",
+      "value": "同步書籤"
+    },
+    {
+      "name": "settings_sync_bookmark_fail_huawei_unavailable",
+      "value": "華為雲空間暫時無法使用，請稍後再試。若仍失敗，請檢查華為帳號和雲空間中 Aira 的同步設定。"
     },
     {
       "name": "settings_sync_fail_cloud_denied",

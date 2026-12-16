@@ -1,4 +1,5 @@
 import { BookmarkNode, BookmarkStorageScope } from '../../common/models/BrowserModels';
+import { planDesktopBookmarkReorder } from '../bookmarks/DesktopBookmarkDrag';
 import {
   BrowserDesktopBookmarkBarDropTarget,
   BrowserDesktopBookmarkBarReorderAction,
@@ -13,19 +14,7 @@ export function planDesktopBookmarkBarReorder(
   anchorId: string,
   placement: 'before' | 'after'
 ): string[] | undefined {
-  if (nodeId === anchorId || !siblings.some((node: BookmarkNode): boolean => node.id === nodeId)) {
-    return undefined;
-  }
-  const orderedIds = siblings.filter((node: BookmarkNode): boolean => node.id !== nodeId)
-    .map((node: BookmarkNode): string => node.id);
-  const anchorIndex = orderedIds.indexOf(anchorId);
-  if (anchorIndex < 0) {
-    return undefined;
-  }
-  orderedIds.splice(anchorIndex + (placement === 'after' ? 1 : 0), 0, nodeId);
-  return orderedIds.every((id: string, index: number): boolean => siblings[index].id === id)
-    ? undefined
-    : orderedIds;
+  return planDesktopBookmarkReorder(siblings, [nodeId], anchorId, placement);
 }
 
 /** A drag belongs to one bar and privacy scope; hover never writes bookmark data. */

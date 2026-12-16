@@ -17,6 +17,11 @@ import {
   BookmarkWorkspaceSnapshot,
   createEmptyBookmarkWorkspaceSnapshot
 } from '../../../core/bookmarks/BookmarkWorkspaceSessionCoordinator';
+import { BookmarkWorkspaceDrag, BookmarkWorkspaceDropTarget } from '../../../core/bookmarks/DesktopBookmarkDrag';
+import {
+  BOOKMARK_MOUSE_PAN, BOOKMARK_TREE_GAP, BOOKMARK_TREE_ROW, BookmarkWorkspacePointer
+} from './BookmarkWorkspacePointer';
+import { BOOKMARK_STATS_VERSION_KEY } from '../../../core/bookmarks/BookmarkStatsVersionSignal';
 import { isBookmarkRootNodeId } from '../../../data/repositories/BookmarkRepositoryCore';
 import { BookmarksFeature } from '../../../features/bookmarks/BookmarksFeature';
 import {
@@ -80,11 +85,15 @@ import {
 
 const BOOKMARK_WORKSPACE_COMPACT_SEARCH_BREAKPOINT: number = 840;
 const BOOKMARK_WORKSPACE_ROW_HEIGHT: number = 52;
+const BOOKMARK_INSERTION_MARKER_HEIGHT: number = 8;
+const BOOKMARK_DRAG_FEEDBACK_MS: number = 110;
 const BOOKMARK_WORKSPACE_SEARCH_FOCUS_KEY: string = 'bookmark-large-screen-search';
 const BOOKMARK_WORKSPACE_ROUTE_DEBOUNCE_MS: number = 200;
 
 @Component
 export struct BookmarkLargeScreenWorkspace {
+  @StorageProp(BOOKMARK_STATS_VERSION_KEY) @Watch('handleBookmarkContentChanged')
+  private bookmarkStatsVersion: number = 0;
   @StorageProp(BOOKMARK_SORT_PREFERENCES_REVISION_KEY) @Watch('handleBookmarkSortChanged')
   private bookmarkSortRevision: number = 0;
   @State private bookmarkSortMode: BookmarkSortMode = 'manual';
@@ -138,7 +147,20 @@ export struct BookmarkLargeScreenWorkspace {
   @State private shiftPressed: boolean = false;
   @State private controlPressed: boolean = false;
   @State private selectionMode: boolean = false;
-  @State private draggingNodeIds: string[] = [];
+  private recordDrag?: BookmarkWorkspaceDrag;
+  private readonly pointer: BookmarkWorkspacePointer = new BookmarkWorkspacePointer();
+  @State private previewPosition: TranslateOptions | undefined = undefined;
+  @State private previewRecord: BookmarkNode | undefined = undefined;
+  @State private gapUpperId: string = '';
+  @State private gapLowerId: string = '';
+  private previewFolder: boolean = false;
+  @State private treeIndicatorTop: number = -1;
+  private lastTreeTarget?: BookmarkWorkspaceDropTarget;
+  private treeTargetAllowed: boolean = false;
+  private dragWindowY?: number;
+  @State private dropIndicatorTop: number = -1;
+  @State private recordDropFolderId: string = '';
+  @State private treeDropFolderId: string = '';
   @State private draggingTitle: string = '';
   @State private transferBusy: boolean = false;
   private routePublishTimer: number = -1;
@@ -186,16 +208,58 @@ export struct BookmarkLargeScreenWorkspace {
   }
 
   aboutToDisappear(): void {
+    this.sessionBindingRevision++;
     const offset = this.recordScroller.offset()?.yOffset;
     if (!this.snapshot.loading && offset !== undefined) {
       this.coordinator.retainBrowseScrollOffset(offset);
     }
     this.cancelRoutePublish();
-    this.cancelFolderHoverExpand();
+    this.cancelRecordDrag();
   }
 
   build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.buildWorkspaceShell()
+      if (this.previewPosition !== undefined) {
+        Row() {
+          this.buildDragPreview(this.previewFolder)
+        }
+        .translate(this.previewPosition)
+        .zIndex(8)
+        .transition(TransitionEffect.asymmetric(
+          TransitionEffect.opacity(0.45).combine(TransitionEffect.scale({ x: 0.97, y: 0.97 }))
+            .animation({ duration: BOOKMARK_DRAG_FEEDBACK_MS, curve: Curve.EaseOut }),
+          TransitionEffect.opacity(0).animation({ duration: 75, curve: Curve.EaseOut })
+        ))
+        .hitTestBehavior(HitTestMode.None)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .clip(true)
+    .onAreaChange((_oldArea: Area, area: Area): void => this.pointer.workspace.measure(area))
+    .priorityGesture(
+      PanGesture({ direction: PanDirection.All, distance: 4 })
+        .tag(BOOKMARK_MOUSE_PAN)
+        .allowedTypes([SourceTool.MOUSE])
+        .onActionStart((event: GestureEvent): void => this.startMouseDrag(event))
+        .onActionUpdate((event: GestureEvent): void => this.updateMouseDrag(event))
+        .onActionEnd((event: GestureEvent): void => this.finishMouseDrag(event))
+        .onActionCancel((): void => {
+          if (this.pointer.active) {
+            this.cancelRecordDrag();
+          }
+        })
+    )
+    .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult =>
+      current.getTag() === BOOKMARK_MOUSE_PAN && !this.pointer.accepts(event)
+        ? GestureJudgeResult.REJECT : GestureJudgeResult.CONTINUE)
+  }
+
+  @Builder
+  private buildWorkspaceShell() {
     ManagementLargeScreenShell({
+      sidebarScroller: this.pointer.treeScroller,
       title: this.resolveWorkspaceTitle(),
       badge: this.resolveWorkspaceBadge(),
       searchPlaceholder: $r('app.string.bookmark_search'),
@@ -203,6 +267,7 @@ export struct BookmarkLargeScreenWorkspace {
       searchFocusKey: BOOKMARK_WORKSPACE_SEARCH_FOCUS_KEY,
       showSearch: this.shouldShowFullSearch(),
       onSearchChange: (value: string): void => {
+        this.cancelRecordDrag();
         this.snapshot = this.coordinator.setQuery(value);
         this.scheduleRoutePublish();
       },
@@ -220,14 +285,20 @@ export struct BookmarkLargeScreenWorkspace {
     .height('100%')
     .focusable(true)
     .keyboardShortcut('f', [ModifierKey.CTRL], (): void => {
-      this.focusSearchInput();
+      if (!this.isDragging()) {
+        this.focusSearchInput();
+      }
     })
     .keyboardShortcut('a', [ModifierKey.CTRL], (): void => {
-      this.enterSelectionMode();
-      this.snapshot = this.coordinator.selectAllRows();
+      if (!this.isDragging() && !this.snapshot.busy) {
+        this.enterSelectionMode();
+        this.snapshot = this.coordinator.selectAllRows();
+      }
     })
     .keyboardShortcut(FunctionKey.F2, [], (): void => {
-      this.beginEditingSelectedNode();
+      if (!this.isDragging()) {
+        this.beginEditingSelectedNode();
+      }
     })
     .onKeyEvent((event: KeyEvent): boolean => this.handleWorkspaceKeyEvent(event))
     .onAreaChange((_oldArea: Area, newArea: Area): void => {
@@ -356,21 +427,42 @@ export struct BookmarkLargeScreenWorkspace {
   }
 
   private handleBookmarkSortChanged(): void {
+    this.cancelRecordDrag();
     this.bookmarkSortMode = sharedBookmarkSortPreferencesRepository.getMode(this.privateMode ? 'private' : 'regular');
-    this.snapshot = this.coordinator.refreshSort();
+    this.snapshot = this.coordinator.refreshPresentation();
+  }
+
+  private handleBookmarkContentChanged(): void {
+    // A reorder on the bar changes the same cached siblings while this tab stays open.
+    if (!this.snapshot.loading && !this.snapshot.busy && !this.transferBusy) {
+      this.cancelRecordDrag();
+      this.snapshot = this.coordinator.refreshPresentation();
+    }
   }
 
   @Builder
   private buildFolderTree() {
     ManagementLargeScreenNavSection({ title: $r('app.string.app_shortcut_bookmarks') })
-    Column({ space: 3 }) {
-      ForEach(this.snapshot.folders, (folder: BookmarkWorkspaceFolderRow) => {
-        this.buildFolderRow(folder)
-      }, (folder: BookmarkWorkspaceFolderRow) =>
-        `bookmark-folder-${folder.id}:${folder.expanded ? 1 : 0}`)
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column({ space: BOOKMARK_TREE_GAP }) {
+        ForEach(this.snapshot.folders, (folder: BookmarkWorkspaceFolderRow) => {
+          this.buildFolderRow(folder)
+        }, (folder: BookmarkWorkspaceFolderRow) =>
+          `bookmark-folder-${folder.id}:${folder.expanded ? 1 : 0}:${folder.depth}:${folder.title}:${folder.bookmarkCount}`)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      if (this.treeIndicatorTop >= 0) {
+        Rect()
+          .width('100%')
+          .height(2)
+          .fill(this.storedAccentColor)
+          .position({ x: 0, y: this.treeIndicatorTop })
+          .hitTestBehavior(HitTestMode.None)
+      }
     }
     .width('100%')
-    .alignItems(HorizontalAlign.Start)
+    .onAreaChange((_oldArea: Area, area: Area): void => this.pointer.measureTree(area))
   }
 
   @Builder
@@ -421,19 +513,40 @@ export struct BookmarkLargeScreenWorkspace {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .textAlign(TextAlign.Start)
 
-        Text(`${folder.bookmarkCount}`)
-          .fontSize(12)
-          .fontColor(this.storedSecondaryTextColor)
+        if (!folder.root && this.hoveredFolderId === folder.id && this.canReorderRecords()) {
+          AiraIcon({
+            airaIconId: 'bookmarks.edit.dragHandle',
+            iconSize: 16,
+            iconColor: this.storedSecondaryTextColor
+          })
+            .hitTestBehavior(HitTestMode.None)
+        } else {
+          Text(`${folder.bookmarkCount}`)
+            .fontSize(12)
+            .fontColor(this.storedSecondaryTextColor)
+        }
     }
     .width('100%')
-    .height(34)
+    .height(BOOKMARK_TREE_ROW)
     .padding({ left: 8 + Math.min(folder.depth, 5) * 14, right: 12 })
     .alignItems(VerticalAlign.Center)
     .backgroundColor(this.resolveFolderBackground(folder.id))
+    .border({ width: this.treeDropFolderId === folder.id ? 1 : 0, color: this.storedAccentColor })
     .borderRadius(MANAGEMENT_LARGE_SCREEN_ROW_RADIUS)
     .clip(true)
     .onHover((hovered: boolean): void => {
       this.hoveredFolderId = hovered ? folder.id : '';
+    })
+    .onMouse((event: MouseEvent): void => {
+      if (event.action === MouseAction.Press) {
+        this.suppressNextFolderRowClick = false;
+      }
+      this.pointer.noteMouse(folder.root ? '' : folder.id, true, event);
+    })
+    .onTouch((event: TouchEvent): void => {
+      if (event.type === TouchType.Down) {
+        this.suppressNextFolderRowClick = false;
+      }
     })
     .onClick((): void => {
       if (this.suppressNextFolderRowClick) {
@@ -443,15 +556,21 @@ export struct BookmarkLargeScreenWorkspace {
       this.snapshot = this.coordinator.selectFolder(folder.id);
       this.publishRouteNow();
     })
-    .onDragEnter((_event?: DragEvent, _extraParams?: string): void => {
+    .onDragEnter((event: DragEvent): void => {
+      this.clearRecordDropTarget();
+      this.treeDropFolderId = this.recordDrag !== undefined && this.coordinator.canMoveSelectionToFolder(folder.id)
+        ? folder.id : '';
       this.scheduleFolderHoverExpand(folder);
+      this.reportDropTarget(event, this.treeDropFolderId === folder.id);
     })
-    .onDragLeave((_event?: DragEvent, _extraParams?: string): void => {
+    .onDragMove((event: DragEvent): void => this.reportDropTarget(event, this.treeDropFolderId === folder.id))
+    .onDragLeave((): void => {
+      this.treeDropFolderId = '';
       this.cancelFolderHoverExpand();
     })
-    .onDrop((_event?: DragEvent, _extraParams?: string): void => {
-      this.cancelFolderHoverExpand();
-      void this.moveDraggingSelectionToFolder(folder.id);
+    .onDrop((event: DragEvent): void => {
+      this.finishRecordDrag(event, this.recordDrag !== undefined && this.coordinator.canMoveSelectionToFolder(folder.id)
+        ? { anchorId: folder.id, placement: 'inside' } : undefined);
     })
   }
 
@@ -500,29 +619,54 @@ export struct BookmarkLargeScreenWorkspace {
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
       } else {
-        List({ space: MANAGEMENT_LARGE_SCREEN_ROW_GAP, scroller: this.recordScroller }) {
-          ForEach(this.snapshot.rows, (node: BookmarkNode, index: number) => {
-            ListItem() {
-              this.buildRecordRow(node, index)
+        Stack({ alignContent: Alignment.TopStart }) {
+          List({ space: MANAGEMENT_LARGE_SCREEN_ROW_GAP, scroller: this.recordScroller }) {
+            ForEach(this.snapshot.rows, (node: BookmarkNode) => {
+              ListItem() {
+                this.buildRecordRow(node)
+              }
+              .width('100%')
+              // Open the gap visually without changing the measured stride during the gesture.
+              .translate({ y: this.gapUpperId === node.id ? -4 : (this.gapLowerId === node.id ? 4 : 0) })
+              .opacity(this.previewRecord?.id === node.id ? 0.35 : 1)
+              .animation({ duration: BOOKMARK_DRAG_FEEDBACK_MS, curve: Curve.EaseOut })
+            }, (node: BookmarkNode) => `bookmark-workspace-row-${node.id}-${node.updatedAt}`)
+          }
+          .width('100%')
+          .height('100%')
+          .padding({
+            left: MANAGEMENT_LARGE_SCREEN_ROW_INSET,
+            right: MANAGEMENT_LARGE_SCREEN_ROW_INSET,
+            bottom: MANAGEMENT_LARGE_SCREEN_ROW_INSET
+          })
+          .onScrollIndex((_start: number, _end: number): void => {
+            const offset = this.coordinator.takeBrowseScrollOffset();
+            if (offset !== undefined) {
+              this.recordScroller.scrollTo({ xOffset: 0, yOffset: offset, animation: false });
             }
-            .width('100%')
-          }, (node: BookmarkNode) => `bookmark-workspace-row-${node.id}-${node.updatedAt}`)
+          })
+          .onAreaChange((_oldArea: Area, area: Area): void => {
+            this.pointer.records.measure(area);
+          })
+          .onDragEnter((event: DragEvent): void => this.updateRecordDrag(event))
+          .onDragMove((event: DragEvent): void => this.updateRecordDrag(event))
+          .onDragLeave((): void => this.clearRecordDropTarget())
+          .onDidScroll((): void => {
+            if (this.dragWindowY !== undefined) {
+              this.resolveRecordDropTarget(this.dragWindowY);
+            }
+          })
+          .onDrop((event: DragEvent): void => {
+            this.finishRecordDrag(event, this.resolveRecordDropTarget(event.getWindowY()));
+          })
+          .scrollBar(BarState.Auto)
+          .edgeEffect(EdgeEffect.None)
+          if (this.dropIndicatorTop >= 0) {
+            this.buildRecordInsertion()
+          }
         }
         .layoutWeight(1)
         .width('100%')
-        .padding({
-          left: MANAGEMENT_LARGE_SCREEN_ROW_INSET,
-          right: MANAGEMENT_LARGE_SCREEN_ROW_INSET,
-          bottom: MANAGEMENT_LARGE_SCREEN_ROW_INSET
-        })
-        .onScrollIndex((_start: number, _end: number): void => {
-          const offset = this.coordinator.takeBrowseScrollOffset();
-          if (offset !== undefined) {
-            this.recordScroller.scrollTo({ xOffset: 0, yOffset: offset, animation: false });
-          }
-        })
-        .scrollBar(BarState.Auto)
-        .edgeEffect(EdgeEffect.None)
         .clip(true)
       }
     }
@@ -533,40 +677,77 @@ export struct BookmarkLargeScreenWorkspace {
   }
 
   @Builder
-  private buildRecordRow(node: BookmarkNode, rowIndex: number) {
-    Button() {
-      Row({ space: 12 }) {
-        if (this.selectionMode && !isBookmarkRootNodeId(node.id)) {
-          this.buildSelectionControl(node)
-        }
-        this.buildRecordLeading(node)
-
-        Column({ space: 3 }) {
-          Text(resolveBookmarkNodeDisplayTitle(node.id, node.title))
-            .width('100%')
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.storedPrimaryTextColor)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-          Text(node.type === 'folder' ? $r('app.string.bookmark_drag_folder') : (node.url ?? ''))
-            .width('100%')
-            .fontSize(12)
-            .fontColor(this.storedSecondaryTextColor)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
+  private buildRecordInsertion() {
+    Row() {
+      Circle()
+        .width(BOOKMARK_INSERTION_MARKER_HEIGHT)
+        .height(BOOKMARK_INSERTION_MARKER_HEIGHT)
+        .fill(this.storedAccentColor)
+      Row()
         .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
+        .height(3)
+        .backgroundColor(this.storedAccentColor)
+        .borderRadius(2)
+    }
+    .alignItems(VerticalAlign.Center)
+    .width('100%')
+    .height(BOOKMARK_INSERTION_MARKER_HEIGHT)
+    .padding({ left: MANAGEMENT_LARGE_SCREEN_ROW_INSET - 4, right: MANAGEMENT_LARGE_SCREEN_ROW_INSET })
+    .translate({ y: Math.max(0, this.dropIndicatorTop - 3) })
+    .zIndex(5)
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  private buildRecordContents(node: BookmarkNode, preview: boolean) {
+    Row({ space: 12 }) {
+      if (!preview && this.selectionMode && !isBookmarkRootNodeId(node.id)) {
+        this.buildSelectionControl(node)
       }
-      .width('100%')
-      .height('100%')
-      .padding({
-        left: MANAGEMENT_LARGE_SCREEN_ROW_INSET,
-        right: MANAGEMENT_LARGE_SCREEN_ROW_INSET
-      })
-      .alignItems(VerticalAlign.Center)
+      this.buildRecordLeading(node)
+
+      Column({ space: 3 }) {
+        Text(resolveBookmarkNodeDisplayTitle(node.id, node.title))
+          .width('100%')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.storedPrimaryTextColor)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+        Text(node.type === 'folder' ? $r('app.string.bookmark_drag_folder') : (node.url ?? ''))
+          .width('100%')
+          .fontSize(12)
+          .fontColor(this.storedSecondaryTextColor)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      if (!preview && !this.previewRecord && this.hoveredNodeId === node.id &&
+        this.canReorderRecords() && !isBookmarkRootNodeId(node.id)) {
+        AiraIcon({
+          airaIconId: 'bookmarks.edit.dragHandle',
+          iconSize: 18,
+          iconColor: this.storedSecondaryTextColor
+        })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({
+      left: MANAGEMENT_LARGE_SCREEN_ROW_INSET,
+      right: MANAGEMENT_LARGE_SCREEN_ROW_INSET
+    })
+    .alignItems(VerticalAlign.Center)
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  private buildRecordRow(node: BookmarkNode) {
+    Button() {
+      this.buildRecordContents(node, false)
     }
     .width('100%')
     .height(BOOKMARK_WORKSPACE_ROW_HEIGHT)
@@ -574,6 +755,7 @@ export struct BookmarkLargeScreenWorkspace {
     .buttonStyle(ButtonStyleMode.TEXTUAL)
     .stateEffect(false)
     .backgroundColor(this.resolveRecordBackground(node.id))
+    .border({ width: this.recordDropFolderId === node.id ? 2 : 0, color: this.storedAccentColor })
     .borderRadius(MANAGEMENT_LARGE_SCREEN_ROW_RADIUS)
     .clip(true)
     .onHover((hovered: boolean): void => {
@@ -585,8 +767,9 @@ export struct BookmarkLargeScreenWorkspace {
       }
     })
     .onClick((event: ClickEvent): void => {
-      // Opening the touch menu must not also open the bookmark on release.
-      if (event.source === SourceType.TouchScreen && this.suppressNextRecordRowClick) {
+      // A drag or touch menu must not also open the bookmark on release.
+      if ((event.source === SourceType.TouchScreen || event.source === SourceType.Mouse) &&
+        this.suppressNextRecordRowClick) {
         this.suppressNextRecordRowClick = false;
         return;
       }
@@ -610,6 +793,10 @@ export struct BookmarkLargeScreenWorkspace {
       this.openNode(node, false);
     })
     .onMouse((event: MouseEvent): void => {
+      this.pointer.noteMouse(isBookmarkRootNodeId(node.id) ? '' : node.id, false, event);
+      if (event.button === MouseButton.Left && event.action === MouseAction.Press) {
+        this.suppressNextRecordRowClick = false;
+      }
       if (event.button === MouseButton.Right && event.action === MouseAction.Release) {
         event.stopPropagation();
         this.openRecordContextMenu(node);
@@ -623,6 +810,7 @@ export struct BookmarkLargeScreenWorkspace {
     })
     .priorityGesture(
       LongPressGesture({ fingers: 1, repeat: false, duration: 450 })
+        .allowedTypes([SourceTool.Finger, SourceTool.Pen])
         .onAction((event: GestureEvent): void => {
           if (event.source === SourceType.TouchScreen) {
             this.openRecordContextMenu(node);
@@ -630,32 +818,28 @@ export struct BookmarkLargeScreenWorkspace {
         })
     )
     .draggable(!isBookmarkRootNodeId(node.id))
+    // Reserve system drag for touch and pen. A mouse drag must stay in the workspace's pan gesture.
+    .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult =>
+      event.source === SourceType.Mouse && current.getType() === GestureControl.GestureType.DRAG
+        ? GestureJudgeResult.REJECT : GestureJudgeResult.CONTINUE)
     // Long press opens the menu without lifting a second copy of the row above it.
     .dragPreviewOptions({}, { isLiftingDisabled: true })
-    .onDragStart((_event?: DragEvent, _extraParams?: string): DragItemInfo => {
-      this.recordContextMenuNodeId = '';
-      this.getUIContext().getContextMenuController().close();
-      if (!this.snapshot.selectedNodeIds.includes(node.id)) {
-        this.snapshot = this.coordinator.selectNode(node.id, 'replace');
+    .onDragStart((event: DragEvent): DragItemInfo => {
+      if (this.isDragging() || !this.beginRecordDrag(node)) {
+        event.setResult(DragResult.DRAG_CANCELED);
+        return {};
       }
-      this.draggingNodeIds = this.snapshot.selectedNodeIds.slice();
-      this.draggingTitle = this.draggingNodeIds.length > 1 ? resolveAppResourceText($r('app.string.bookmark_drag_count', this.draggingNodeIds.length)) : node.title;
       return {
         builder: (): void => {
-          this.buildDragPreview();
+          this.buildDragPreview(node.type === 'folder');
         },
         extraInfo: node.id
       };
     })
-    .onDrop((_event?: DragEvent, _extraParams?: string): void => {
-      if (node.type === 'folder') {
-        void this.moveDraggingSelectionToFolder(node.id);
-        return;
+    .onDragEnd((): void => {
+      if (!this.pointer.active) {
+        this.cancelRecordDrag();
       }
-      if (this.bookmarkSortMode !== 'manual' || this.snapshot.query.trim().length > 0) {
-        return;
-      }
-      void this.moveDraggingSelectionToFolder(this.snapshot.currentFolderId, rowIndex);
     })
     .bindContextMenu(this.recordContextMenuNodeId === node.id, this.buildRecordContextMenu(node), buildBrowserDesktopMenuOptions({
       preview: MenuPreviewMode.NONE,
@@ -671,22 +855,48 @@ export struct BookmarkLargeScreenWorkspace {
   }
 
   @Builder
-  private buildDragPreview() {
+  private buildDragPreview(folder: boolean) {
+    if (this.previewRecord !== undefined) {
+      Row() {
+        this.buildRecordContents(this.previewRecord, true)
+      }
+      .width(this.previewWidth())
+      .height(BOOKMARK_WORKSPACE_ROW_HEIGHT)
+      .backgroundColor(this.storedSurfaceBackgroundColor)
+      .border({ width: 1, color: this.storedDividerColor })
+      .borderRadius(MANAGEMENT_LARGE_SCREEN_ROW_RADIUS)
+      .shadow(ShadowStyle.OUTER_DEFAULT_MD)
+      .hitTestBehavior(HitTestMode.None)
+    } else {
+      this.buildCompactDragPreview(folder)
+    }
+  }
+
+  @Builder
+  private buildCompactDragPreview(folder: boolean) {
     Row({ space: 8 }) {
       AiraIcon({
-        airaIconId: 'bookmarks.folder',
+        airaIconId: folder ? 'bookmarks.folder' : 'browser.shortcut.bookmarks',
         iconSize: 17,
         iconColor: this.storedAccentColor
       })
-      Text(this.draggingTitle)
-        .fontSize(13)
-        .fontColor(this.storedPrimaryTextColor)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Column({ space: 2 }) {
+        Text(this.draggingTitle)
+          .fontSize(13)
+          .fontColor(this.storedPrimaryTextColor)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.bookmarkSortMode !== 'manual' && this.snapshot.query.trim().length === 0) {
+          Text($r('app.string.bookmark_sort_manual_drag_hint'))
+            .fontSize(12)
+            .fontColor(this.storedSecondaryTextColor)
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .flexShrink(1)
     }
     .constraintSize({ minWidth: 120, maxWidth: 260 })
-    .height(40)
-    .padding({ left: 12, right: 12 })
+    .padding({ left: 12, right: 12, top: 10, bottom: 10 })
     .backgroundColor(this.storedSurfaceBackgroundColor)
     .borderRadius(10)
     .shadow({ radius: 12, color: this.storedDividerColor, offsetX: 0, offsetY: 4 })
@@ -809,7 +1019,7 @@ export struct BookmarkLargeScreenWorkspace {
   private handleSessionIdentityChanged(): void {
     this.addBookmarkFolderId = '';
     this.cancelRoutePublish();
-    this.cancelFolderHoverExpand();
+    this.cancelRecordDrag();
     void this.initialize();
   }
 
@@ -889,12 +1099,196 @@ export struct BookmarkLargeScreenWorkspace {
     this.snapshot = await this.coordinator.deleteSelectedNodes();
   }
 
-  private async moveDraggingSelectionToFolder(targetFolderId: string, targetIndex: number = 2147483647): Promise<void> {
-    if (this.draggingNodeIds.length <= 0 || targetFolderId.length <= 0) {
+  private canReorderRecords(): boolean {
+    return this.bookmarkSortMode === 'manual' && this.snapshot.query.trim().length === 0;
+  }
+
+  private isDragging(): boolean {
+    return this.pointer.active || this.recordDrag !== undefined;
+  }
+
+  private beginRecordDrag(node: BookmarkNode): boolean {
+    if (this.snapshot.busy || this.snapshot.loading || this.transferBusy || isBookmarkRootNodeId(node.id)) {
+      return false;
+    }
+    this.suppressNextRecordRowClick = true;
+    this.recordContextMenuNodeId = '';
+    this.getUIContext().getContextMenuController().close();
+    if (!this.snapshot.selectedNodeIds.includes(node.id)) {
+      this.snapshot = this.coordinator.selectNode(node.id, 'replace');
+    }
+    const ids = this.snapshot.selectedNodeIds;
+    this.recordDrag = new BookmarkWorkspaceDrag(this.snapshot.rows, ids, this.canReorderRecords());
+    this.previewRecord = ids.length === 1 && this.canReorderRecords() ? node : undefined;
+    this.draggingTitle = ids.length > 1 ? resolveAppResourceText($r('app.string.bookmark_drag_count', ids.length)) :
+      node.title;
+    return true;
+  }
+
+  private startMouseDrag(event: GestureEvent): void {
+    const pointer = this.pointer;
+    if (!pointer.accepts(event) || this.isDragging() || this.snapshot.busy || this.snapshot.loading || this.transferBusy) {
       return;
     }
-    this.snapshot = await this.coordinator.moveSelectionToFolder(targetFolderId, targetIndex);
-    this.draggingNodeIds = [];
+    if (pointer.fromTree) {
+      const folder = this.snapshot.folders.find((row: BookmarkWorkspaceFolderRow): boolean => row.id === pointer.sourceId);
+      if (!folder || folder.root) {
+        return;
+      }
+      this.suppressNextFolderRowClick = true;
+      this.previewFolder = true;
+      this.draggingTitle = folder.title;
+    } else {
+      const node = this.snapshot.rows.find((row: BookmarkNode): boolean => row.id === pointer.sourceId);
+      if (!node || !this.beginRecordDrag(node)) {
+        return;
+      }
+      this.previewFolder = node.type === 'folder';
+    }
+    pointer.active = true;
+    this.updateMouseDrag(event);
+  }
+
+  private previewWidth(): number {
+    return this.previewRecord ? Math.min(400, this.pointer.records.width * 0.64) : 260;
+  }
+
+  private updateMouseDrag(event: GestureEvent): void {
+    const pointer = this.pointer;
+    if (!pointer.active) {
+      return;
+    }
+    pointer.update(event);
+    const x = pointer.x - pointer.workspace.left;
+    const y = pointer.y - pointer.workspace.top;
+    // Follow the pointer directly. Clamp at the window edge instead of flipping sides mid-drag.
+    this.previewPosition = {
+      x: Math.max(0, Math.min(x + 12, pointer.workspace.width - this.previewWidth() - 8)),
+      y: Math.max(0, Math.min(y + 14, pointer.workspace.height - BOOKMARK_WORKSPACE_ROW_HEIGHT - 8))
+    };
+    this.resolveMouseTarget();
+  }
+
+  private resolveMouseTarget(): BookmarkWorkspaceDropTarget | undefined {
+    const pointer = this.pointer;
+    const inList = !pointer.fromTree && pointer.records.contains(pointer.x, pointer.y);
+    const treeTarget = inList ? undefined : pointer.treeTarget(this.snapshot.folders, this.canReorderRecords());
+    pointer.trackEdge(inList ? this.recordScroller : treeTarget ? pointer.treeScroller : undefined,
+      inList ? pointer.records : pointer.workspace, (): void => {
+        if (pointer.active) {
+          this.resolveMouseTarget();
+        }
+      });
+    if (treeTarget?.anchorId !== this.lastTreeTarget?.anchorId ||
+      treeTarget?.placement !== this.lastTreeTarget?.placement) {
+      this.cancelFolderHoverExpand();
+      this.lastTreeTarget = treeTarget;
+      this.treeTargetAllowed = treeTarget !== undefined && (pointer.fromTree
+        ? this.coordinator.canDropFolder(pointer.sourceId, treeTarget)
+        : this.coordinator.canMoveSelectionToFolder(treeTarget.anchorId));
+      this.treeDropFolderId = this.treeTargetAllowed && treeTarget?.placement === 'inside' ? treeTarget.anchorId : '';
+      this.treeIndicatorTop = this.treeTargetAllowed ? (treeTarget?.indicatorTop ?? -1) : -1;
+      if (this.treeDropFolderId.length > 0) {
+        const folder = this.snapshot.folders.find((row: BookmarkWorkspaceFolderRow): boolean =>
+          row.id === this.treeDropFolderId);
+        if (folder) {
+          this.scheduleFolderHoverExpand(folder);
+        }
+      }
+    }
+    if (inList) {
+      this.dragWindowY = pointer.y;
+      return this.resolveRecordDropTarget(pointer.y);
+    }
+    this.clearRecordDropTarget();
+    return this.treeTargetAllowed ? treeTarget : undefined;
+  }
+
+  private finishMouseDrag(event: GestureEvent): void {
+    if (!this.pointer.active) {
+      return;
+    }
+    this.pointer.update(event);
+    this.commitDrop(this.resolveMouseTarget());
+  }
+
+  private updateRecordDrag(event: DragEvent): void {
+    if (this.treeDropFolderId.length > 0 || this.folderHoverExpandTimer >= 0) {
+      this.treeDropFolderId = '';
+      this.cancelFolderHoverExpand();
+    }
+    this.dragWindowY = event.getWindowY();
+    this.reportDropTarget(event, this.resolveRecordDropTarget(this.dragWindowY) !== undefined);
+  }
+
+  private reportDropTarget(event: DragEvent, allowed: boolean): void {
+    event.dragBehavior = DragBehavior.MOVE;
+    event.setResult(allowed ? DragResult.DROP_ENABLED : DragResult.DROP_DISABLED);
+  }
+
+  private resolveRecordDropTarget(windowY: number): BookmarkWorkspaceDropTarget | undefined {
+    if (this.recordDrag === undefined) {
+      return undefined;
+    }
+    const scrollY = this.recordScroller.offset()?.yOffset ?? 0;
+    const target = this.recordDrag.resolveTarget(windowY - this.pointer.records.top + scrollY,
+      BOOKMARK_WORKSPACE_ROW_HEIGHT, MANAGEMENT_LARGE_SCREEN_ROW_GAP);
+    this.recordDropFolderId = target?.placement === 'inside' ? target.anchorId : '';
+    const boundary = this.recordDrag.insertionIndex;
+    this.gapUpperId = boundary > 0 ? this.snapshot.rows[boundary - 1]?.id ?? '' : '';
+    this.gapLowerId = boundary >= 0 ? this.snapshot.rows[boundary]?.id ?? '' : '';
+    const last = this.pointer.records.height - BOOKMARK_INSERTION_MARKER_HEIGHT + 3;
+    this.dropIndicatorTop = boundary < 0 ? -1 :
+      Math.max(0, Math.min(last, this.recordDrag.indicatorTop - scrollY));
+    return target;
+  }
+
+  private finishRecordDrag(event: DragEvent, target: BookmarkWorkspaceDropTarget | undefined): void {
+    if (this.pointer.active) {
+      event.setResult(DragResult.DRAG_CANCELED);
+      return;
+    }
+    event.setResult(this.recordDrag && target ? DragResult.DRAG_SUCCESSFUL : DragResult.DRAG_CANCELED);
+    this.commitDrop(target);
+  }
+
+  private commitDrop(target: BookmarkWorkspaceDropTarget | undefined): void {
+    const drag = this.recordDrag;
+    const folderId = this.pointer.active && this.pointer.fromTree ? this.pointer.sourceId : '';
+    this.cancelRecordDrag();
+    if (!target || (!drag && !folderId)) {
+      return;
+    }
+    const revision = this.sessionBindingRevision;
+    const result = drag ? this.coordinator.dropSelection(drag.nodeIds, target) :
+      this.coordinator.dropFolder(folderId, target);
+    this.snapshot = this.coordinator.getSnapshot();
+    void result.then((snapshot: BookmarkWorkspaceSnapshot): void => {
+      if (revision === this.sessionBindingRevision) {
+        this.snapshot = snapshot;
+      }
+    });
+  }
+
+  private clearRecordDropTarget(): void {
+    this.dragWindowY = undefined;
+    this.dropIndicatorTop = -1;
+    this.gapUpperId = '';
+    this.gapLowerId = '';
+    this.recordDropFolderId = '';
+  }
+
+  private cancelRecordDrag(): void {
+    this.pointer.clear();
+    this.previewPosition = undefined;
+    this.previewRecord = undefined;
+    this.treeIndicatorTop = -1;
+    this.lastTreeTarget = undefined;
+    this.treeTargetAllowed = false;
+    this.cancelFolderHoverExpand();
+    this.clearRecordDropTarget();
+    this.treeDropFolderId = '';
+    this.recordDrag = undefined;
     this.draggingTitle = '';
   }
 
@@ -957,7 +1351,7 @@ export struct BookmarkLargeScreenWorkspace {
 
   private scheduleFolderHoverExpand(folder: BookmarkWorkspaceFolderRow): void {
     this.cancelFolderHoverExpand();
-    if (!folder.hasChildren || folder.expanded || this.draggingNodeIds.length <= 0) {
+    if (!folder.hasChildren || folder.expanded || !this.isDragging()) {
       return;
     }
     this.folderHoverExpandTargetId = folder.id;
@@ -984,6 +1378,9 @@ export struct BookmarkLargeScreenWorkspace {
       return;
     }
     this.cancelRoutePublish();
+    if (this.routeUrl !== this.snapshot.routeUrl) {
+      this.cancelRecordDrag();
+    }
     this.snapshot = this.coordinator.applyRoute(this.routeUrl);
   }
 
@@ -1072,6 +1469,13 @@ export struct BookmarkLargeScreenWorkspace {
       return false;
     }
     if (!isDown) {
+      return false;
+    }
+    if (this.isDragging()) {
+      if (event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+        this.cancelRecordDrag();
+        return true;
+      }
       return false;
     }
     if (event.keyCode === KeyCode.KEYCODE_DEL) {

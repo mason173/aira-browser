@@ -1,4 +1,5 @@
 import { KeyCode } from '@kit.InputKit';
+import { LengthMetrics } from '@kit.ArkUI';
 import { resolveAppResourceText } from '../../../core/resources/AppResourceText';
 import { BookmarkNode, BookmarkStorageScope } from '../../../common/models/BrowserModels';
 import { sharedBookmarkRepository } from '../../bootstrap/BrowserAppRuntime';
@@ -78,6 +79,22 @@ function isBookmarkBarLongPressRelease(source: SourceType, touchDownAtMs: number
 const BOOKMARK_FOLDER_MENU_ICON_SIZE_VP: number = 16;
 const EMPTY_BOOKMARK_FOLDER_ITEMS: BookmarkNode[] = [];
 
+function bookmarkBarMenuOptions(alignRight: boolean, close: () => void): MenuOptions {
+  // Let ArkUI use a desktop subwindow where supported, so the cascade can clear a narrow app window.
+  const options = buildBrowserDesktopMenuOptions({
+    placement: alignRight ? Placement.BottomRight : Placement.BottomLeft
+  });
+  options.targetSpace = LengthMetrics.vp((DESKTOP_BOOKMARK_BAR_LAYOUT.heightVp - BOOKMARK_BAR_ENTRY_HEIGHT_VP) / 2);
+  options.modalMode = ModalMode.TARGET_WINDOW;
+  options.onWillDisappear = close;
+  return options;
+}
+
+// A global bookmark revision must not tear down a folder's live submenu anchor.
+function bookmarkBarItemKey(node: BookmarkNode): string {
+  return node.type === 'folder' ? `folder:${node.id}:${node.title}` : `link:${node.id}:${node.updatedAt}`;
+}
+
 @Component
 struct BrowserLargeScreenBookmarkFolderCascade {
   @Prop rootFolderId: string = '';
@@ -106,7 +123,7 @@ struct BrowserLargeScreenBookmarkFolderCascade {
           .enabled(false)
       }
       ForEach(this.menuItems(folderId), (node: BookmarkNode): void => {
-        if (node.type === 'folder' && this.listChildren(node.id).length > 0) {
+        if (node.type === 'folder' && this.menuItems(node.id).length > 0) {
           MenuItem(() => { this.buildRow(node, true) })
             .padding(0)
             .borderRadius(BROWSER_DESKTOP_MENU_ITEM_CORNER_RADIUS_VP)
@@ -124,7 +141,7 @@ struct BrowserLargeScreenBookmarkFolderCascade {
               }
             })
         }
-      }, (node: BookmarkNode): string => `${this.storedBookmarkStatsVersion}:${node.id}`)
+      }, (node: BookmarkNode): string => bookmarkBarItemKey(node))
     }
     .subMenuExpandingMode(SubMenuExpandingMode.SIDE_EXPAND)
     .width(BROWSER_DESKTOP_MENU_WIDTH_VP)
@@ -158,8 +175,9 @@ struct BrowserLargeScreenBookmarkFolderCascade {
           .fontColor([this.storedSecondaryTextColor])
       }
     }
-    .width(BROWSER_DESKTOP_MENU_WIDTH_VP - 2 * BROWSER_DESKTOP_MENU_HORIZONTAL_INSET_VP)
+    .width('100%')
     .height(BROWSER_DESKTOP_MENU_ITEM_HEIGHT_VP)
+    .hitTestBehavior(HitTestMode.None)
     .padding({
       left: BROWSER_DESKTOP_MENU_ITEM_HORIZONTAL_PADDING_VP,
       right: BROWSER_DESKTOP_MENU_ITEM_HORIZONTAL_PADDING_VP
@@ -167,7 +185,7 @@ struct BrowserLargeScreenBookmarkFolderCascade {
   }
 
   private menuItems(folderId: string): BookmarkNode[] {
-    // An empty folder has no ForEach key to observe repository updates.
+    // Observe updates even for empty folders and for existing rows that gain or lose a submenu.
     if (this.storedBookmarkStatsVersion < 0) {
       return [];
     }
@@ -197,6 +215,7 @@ struct BrowserLargeScreenBookmarkBarEntry {
   @Prop secondaryTextColor: string = '';
   @Prop controlBackgroundColor: string = '';
   @Prop folderMenuOpen: boolean = false;
+  @Prop alignFolderMenuRight: boolean = false;
   @Prop privateMode: boolean = false;
   @Prop menuModel: BrowserDesktopBookmarkBarMenuModel = EMPTY_BOOKMARK_BAR_MENU_MODEL;
   @Prop dragging: boolean = false;
@@ -286,18 +305,16 @@ struct BrowserLargeScreenBookmarkBarEntry {
       }
       .width('100%')
       .height(BOOKMARK_BAR_ENTRY_HEIGHT_VP)
+      .padding({ left: 8, right: 8 })
       .clip(true)
       .hitTestBehavior(HitTestMode.None)
-      // Keep the contents menu on its own anchor. The button owns drag and right-click.
-      .bindMenu(this.folderMenuOpen, this.buildFolderPopup, buildBrowserDesktopMenuOptions({
-        placement: Placement.BottomLeft,
-        showInSubWindow: false,
-        onDisappear: (): void => this.onCloseFolderMenu()
-      }))
+      // Anchor to the entire chip. The button still owns drag and right-click.
+      .bindMenu(this.folderMenuOpen, this.buildFolderPopup,
+        bookmarkBarMenuOptions(this.alignFolderMenuRight, (): void => this.onCloseFolderMenu()))
     }
     .width(this.itemWidthVp)
     .height(BOOKMARK_BAR_ENTRY_HEIGHT_VP)
-    .padding({ left: 8, right: 8 })
+    .padding(0)
     .type(ButtonType.Normal)
     .buttonStyle(ButtonStyleMode.TEXTUAL)
     .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
@@ -402,7 +419,7 @@ export struct BrowserLargeScreenBookmarkBar {
         this.buildManagerEntry()
         ForEach(this.snapshot.visibleItems, (node: BookmarkNode): void => {
           this.buildBookmarkEntry(node)
-        }, (node: BookmarkNode): string => node.id)
+        }, (node: BookmarkNode): string => bookmarkBarItemKey(node))
         if (this.snapshot.overflowItems.length > 0) {
           this.buildOverflowEntry()
         }
@@ -448,6 +465,9 @@ export struct BrowserLargeScreenBookmarkBar {
     if (this.openFolderMenuId.length > 0 &&
       !this.snapshot.visibleItems.some((node: BookmarkNode): boolean => node.id === this.openFolderMenuId)) {
       this.openFolderMenuId = '';
+    }
+    if (this.snapshot.overflowItems.length === 0) {
+      this.overflowMenuOpen = false;
     }
     this.iconStates = [];
     this.iconPresenter.resolveTargets(this.buildIconTargets(), (result): void => {
@@ -560,6 +580,8 @@ export struct BrowserLargeScreenBookmarkBar {
       secondaryTextColor: this.storedSecondaryTextColor,
       controlBackgroundColor: this.storedControlBackgroundColor,
       folderMenuOpen: node.type === 'folder' && this.openFolderMenuId === node.id,
+      alignFolderMenuRight: node.type === 'folder' && this.viewModel.alignFolderMenuRight(
+        this.snapshot, node.id, this.availableWidthVp, BROWSER_DESKTOP_MENU_WIDTH_VP),
       dragging: this.draggingNodeId === node.id,
       onStartDrag: (source: BookmarkNode): boolean => this.startBookmarkDrag(source),
       onEndDrag: (): void => this.cancelBookmarkDrag(),
@@ -568,6 +590,7 @@ export struct BrowserLargeScreenBookmarkBar {
         this.onAction({ kind: 'open_bookmark', node: node, target: 'current' });
       },
       onOpenFolderMenu: (): void => {
+        this.overflowMenuOpen = false;
         this.openFolderMenuId = node.id;
       },
       onCloseFolderMenu: (): void => {
@@ -577,8 +600,7 @@ export struct BrowserLargeScreenBookmarkBar {
       },
       privateMode: this.privateMode,
       onOpenMenuBookmark: (child: BookmarkNode): void => {
-        this.openFolderMenuId = '';
-        this.onAction({ kind: 'open_bookmark', node: child, target: 'current' });
+        this.openMenuBookmark(child);
       },
       onMenuItem: (id: BrowserDesktopBookmarkBarMenuItemId): void => {
         this.dispatchMenuItem(node, id);
@@ -598,13 +620,11 @@ export struct BrowserLargeScreenBookmarkBar {
     .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
     .accessibilityText($r('app.string.bookmark_bar_more'))
     .onClick((): void => {
+      this.openFolderMenuId = '';
       this.overflowMenuOpen = true;
     })
-    .bindMenu(this.overflowMenuOpen, this.buildOverflowMenu, buildBrowserDesktopMenuOptions({
-      placement: Placement.BottomLeft,
-      showInSubWindow: false,
-      onDisappear: (): void => { this.overflowMenuOpen = false; }
-    }))
+    .bindMenu(this.overflowMenuOpen, this.buildOverflowMenu,
+      bookmarkBarMenuOptions(true, (): void => { this.overflowMenuOpen = false; }))
   }
 
   @Builder
@@ -741,10 +761,19 @@ export struct BrowserLargeScreenBookmarkBar {
       rootItems: this.snapshot.overflowItems,
       privateMode: this.privateMode,
       onOpenBookmark: (child: BookmarkNode): void => {
-        this.overflowMenuOpen = false;
-        this.onAction({ kind: 'open_bookmark', node: child, target: 'current' });
+        this.openMenuBookmark(child);
       }
     })
+  }
+
+  private openMenuBookmark(child: BookmarkNode): void {
+    this.openFolderMenuId = '';
+    this.overflowMenuOpen = false;
+    const current = sharedBookmarkRepository.findNodeById(child.id);
+    if (current?.type === 'bookmark' && current.parentId === child.parentId &&
+      (current.scope ?? 'regular') === (this.privateMode ? 'private' : 'regular')) {
+      this.onAction({ kind: 'open_bookmark', node: current, target: 'current' });
+    }
   }
 
   private resolveIconUri(id: string): string {

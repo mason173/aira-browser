@@ -5077,11 +5077,8 @@ export struct BrowserBottomAddressPanel {
     const bottomGap = BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_BOTTOM_GAP +
       Math.max(0, this.livePanelMotionState.keyboardOverlayInset) +
       Math.max(0, this.livePanelMotionState.floatingBottomLiftVp);
-    const topSafeLimit = Math.max(
-      BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_LOW_HEIGHT,
-      hostHeight - bottomGap - WEB_BOTTOM_SUGGESTION_TOP_SAFE_GAP
-    );
-    return Math.max(BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_LOW_HEIGHT, topSafeLimit);
+    const topInset = Math.max(WEB_BOTTOM_SUGGESTION_TOP_SAFE_GAP, this.topSafeInsetVp);
+    return Math.max(BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_LOW_HEIGHT, hostHeight - bottomGap - topInset);
   }
 
   private shouldUseFloatingActionPanel(): boolean {

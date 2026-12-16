@@ -6,6 +6,8 @@ import {
 
 const BROWSER_SEARCH_LIST_CONTENT_VERTICAL_PADDING: number = 12;
 const BROWSER_SEARCH_LIST_SCROLL_CLIP_SAFETY_GAP: number = 8;
+const BROWSER_SEARCH_LIST_SINGLE_COLUMN_HORIZONTAL_PADDING: number = 12;
+const BROWSER_SEARCH_LIST_SINGLE_COLUMN_ROW_HEIGHT: number = 48;
 const BROWSER_SEARCH_LIST_MULTI_COLUMN_GAP: number = 24;
 const BROWSER_SEARCH_LIST_EXTERNAL_XS_COLUMN_LIMIT: number = 4;
 const BROWSER_SEARCH_LIST_EXTERNAL_SM_COLUMN_LIMIT: number = 5;
@@ -86,18 +88,23 @@ export interface BrowserSearchListSurfaceLayoutState {
 export class BrowserSearchListSurfaceLayoutViewModel {
   buildState(host: BrowserSearchListSurfaceHostLayout): BrowserSearchListSurfaceLayoutState {
     const wideCompact = host.aspectBreakpoint === 'wide' && host.heightBreakpoint === 'compact';
-    const contentHorizontalPadding = Math.max(0, host.contentHorizontalPadding);
+    const columns = this.resolveColumns(host.widthBreakpoint, wideCompact);
+    const singleColumn = columns === 1;
+    const contentHorizontalPadding = Math.max(
+      singleColumn ? BROWSER_SEARCH_LIST_SINGLE_COLUMN_HORIZONTAL_PADDING : 0,
+      host.contentHorizontalPadding
+    );
     const externalColumnGap = BROWSER_SEARCH_LIST_EXTERNAL_ITEM_CENTER_PITCH -
       BROWSER_SEARCH_LIST_EXTERNAL_ITEM_WIDTH;
     return {
       contentHorizontalPadding: contentHorizontalPadding,
       contentVerticalPadding: BROWSER_SEARCH_LIST_CONTENT_VERTICAL_PADDING,
       scrollClipSafetyGap: BROWSER_SEARCH_LIST_SCROLL_CLIP_SAFETY_GAP,
-      rowHeight: BROWSER_SEARCH_LIST_DEFAULT_ROW_HEIGHT,
+      rowHeight: singleColumn ? BROWSER_SEARCH_LIST_SINGLE_COLUMN_ROW_HEIGHT : BROWSER_SEARCH_LIST_DEFAULT_ROW_HEIGHT,
       rowContentFrameHeight: BROWSER_SEARCH_LIST_ROW_CONTENT_FRAME_HEIGHT,
-      columns: this.resolveColumns(host.widthBreakpoint, wideCompact),
-      columnGap: this.resolveColumnGap(host.widthBreakpoint, wideCompact),
-      rowGap: this.resolveRowGap(host.widthBreakpoint, wideCompact),
+      columns: columns,
+      columnGap: singleColumn ? 0 : BROWSER_SEARCH_LIST_MULTI_COLUMN_GAP,
+      rowGap: singleColumn ? 0 : 8,
       externalStripHeight: BROWSER_SEARCH_LIST_EXTERNAL_STRIP_HEIGHT,
       externalItemWidth: BROWSER_SEARCH_LIST_EXTERNAL_ITEM_WIDTH,
       externalActionSize: BROWSER_SEARCH_LIST_EXTERNAL_ACTION_SIZE,
@@ -118,14 +125,5 @@ export class BrowserSearchListSurfaceLayoutViewModel {
       return 2;
     }
     return 1;
-  }
-
-  private resolveColumnGap(widthBreakpoint: BrowserBottomPanelWidthBreakpoint, wideCompact: boolean): number {
-    const columns = this.resolveColumns(widthBreakpoint, wideCompact);
-    return columns > 1 ? BROWSER_SEARCH_LIST_MULTI_COLUMN_GAP : 0;
-  }
-
-  private resolveRowGap(widthBreakpoint: BrowserBottomPanelWidthBreakpoint, wideCompact: boolean): number {
-    return (widthBreakpoint === 'xs' || widthBreakpoint === 'sm') && !wideCompact ? 2 : 8;
   }
 }

@@ -5,6 +5,11 @@ import {
   PRIVATE_BOOKMARK_OTHER_ROOT_ID,
   PRIVATE_BOOKMARK_TOOLBAR_ROOT_ID
 } from '../../data/repositories/BookmarkRepositoryCore';
+import {
+  BROWSER_DESKTOP_MENU_COMPACT_WIDTH_VP,
+  BROWSER_DESKTOP_MENU_SHADOW_BLEED_VP,
+  BROWSER_DESKTOP_MENU_WIDTH_VP
+} from './BrowserDesktopMenuPresentationTokens';
 
 export const BROWSER_LARGE_SCREEN_OVERFLOW_HISTORY_LIMIT: number = 10;
 export const BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_WIDTH_VP: number = 320;
@@ -14,6 +19,59 @@ export const BROWSER_LARGE_SCREEN_OVERFLOW_HISTORY_PRIVATE_MESSAGE: string = '�
 export const BROWSER_LARGE_SCREEN_OVERFLOW_HISTORY_LOADING_MESSAGE: string = '正在读取历史记录';
 export const BROWSER_LARGE_SCREEN_OVERFLOW_BOOKMARK_EMPTY_MESSAGE: string = '这个文件夹是空的';
 export const BROWSER_LARGE_SCREEN_OVERFLOW_OTHER_BOOKMARKS_TITLE: string = '其他书签';
+
+export interface DesktopOverflowMenuLayout {
+  popupWidth: number;
+  menuWidth: number;
+  columnWidth: number;
+  columnLimit: number;
+}
+
+/** Reserve a stable popup from the button's right edge. Opening a folder must never move that button's menu. */
+export function resolveDesktopOverflowLayout(availableWidth: number): DesktopOverflowMenuLayout {
+  const gap = BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_GAP_VP;
+  const preferred = BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_WIDTH_VP;
+  const minimum = BROWSER_DESKTOP_MENU_WIDTH_VP;
+  const bleed = BROWSER_DESKTOP_MENU_SHADOW_BLEED_VP;
+  const width = availableWidth > 0 ? Math.max(gap + 2, Math.floor(availableWidth) - bleed) : preferred * 2 + gap;
+  const menuWidth = Math.min(preferred, Math.max(Math.floor((width - gap) / 2), width - gap - minimum));
+  // In a narrow window, try two compact columns before falling back to click-through navigation.
+  const remaining = width - menuWidth;
+  const columnLimit = Math.max(remaining >= 2 * (BROWSER_DESKTOP_MENU_COMPACT_WIDTH_VP + gap) ? 2 : 1,
+    Math.floor(remaining / (minimum + gap)));
+  const columnWidth = Math.min(preferred, Math.floor((width - menuWidth) / columnLimit) - gap);
+  return { menuWidth, columnWidth, columnLimit, popupWidth: menuWidth + columnLimit * (columnWidth + gap) + bleed };
+}
+
+/** Keep ancestors in place. Beyond the left edge, navigate within the final column using click and Back. */
+export function visibleBookmarkColumns(root: string, path: string[], limit: number): string[] {
+  const ids = [root].concat(path);
+  const count = Math.max(1, limit);
+  if (ids.length > count) {
+    return [ids[ids.length - 1]].concat(ids.slice(0, count - 1).reverse());
+  }
+  return ids.reverse();
+}
+
+/** Allow diagonal travel across adjacent rows before replacing an already open submenu. */
+export class DesktopMenuHover {
+  private timer: number = -1;
+
+  schedule(action: () => void, replacing: boolean): void {
+    this.cancel();
+    this.timer = setTimeout((): void => {
+      this.timer = -1;
+      action();
+    }, replacing ? 250 : 130);
+  }
+
+  cancel(): void {
+    if (this.timer >= 0) {
+      clearTimeout(this.timer);
+      this.timer = -1;
+    }
+  }
+}
 
 export interface BrowserLargeScreenOverflowHistoryItem {
   id: string;

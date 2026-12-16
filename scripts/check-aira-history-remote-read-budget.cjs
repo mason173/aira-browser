@@ -73,6 +73,7 @@ function scenario({ mismatch = false, rejectConfirmation = false, failCloud = fa
       ConflictResolution: { ON_CONFLICT_REPLACE: 1 } } };
     if (name === '@kit.PerformanceAnalysisKit') return { hilog: { info() {}, error() {} } };
     if (name.endsWith('/AiraSyncConfigStore')) return { AIRA_HUAWEI_SPACE_BOOKMARK_DATABASE_NAME: 'test' };
+    if (name.endsWith('/HuaweiCloudSyncErrorMessageService')) return { HUAWEI_SPACE_UNAVAILABLE_MESSAGE: 'unavailable' };
     if (name.endsWith('/AiraSyncWorkThrottleService')) return { AiraSyncWorkThrottleService: class {
       async afterBatchItem() {} async afterStage() {}
     } };

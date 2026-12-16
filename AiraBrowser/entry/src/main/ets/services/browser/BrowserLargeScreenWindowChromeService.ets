@@ -4,6 +4,7 @@ const WINDOW_MOVE_THRESHOLD_VP: number = 4;
 
 interface BrowserWindowMovePress {
   pointerId: number;
+  isCursor: boolean;
   windowX: number;
   windowY: number;
 }
@@ -131,9 +132,15 @@ export class BrowserLargeScreenWindowChromeService {
       return;
     }
     const touch = event.changedTouches[0];
+    if (!Number.isFinite(touch.windowX) || !Number.isFinite(touch.windowY)) {
+      binding.movePress = undefined;
+      return;
+    }
     if (event.type === TouchType.Down) {
       binding.movePress = {
         pointerId: touch.id,
+        isCursor: event.source === SourceType.Mouse || event.sourceTool === SourceTool.MOUSE ||
+          event.sourceTool === SourceTool.TOUCHPAD,
         windowX: touch.windowX,
         windowY: touch.windowY
       };
@@ -156,12 +163,34 @@ export class BrowserLargeScreenWindowChromeService {
     // a click enter native dragging, which can restore a maximized window.
     // Clear before handing off so subsequent Move events cannot start it twice.
     binding.movePress = undefined;
+    void this.startWindowMove(binding.mainWindow, press);
+  }
+
+  private async startWindowMove(mainWindow: window.Window, press: BrowserWindowMovePress): Promise<void> {
+    if (!canIUse('SystemCapability.Window.SessionManager')) {
+      return;
+    }
     try {
-      void binding.mainWindow.startMoving().catch((): void => {
-        // Unsupported/transient window states must not break title-bar input.
-      });
+      // Invoke startMoving synchronously in onTouch, before yielding to any other work.
+      if (!press.isCursor) {
+        await mainWindow.startMoving();
+        return;
+      }
+      // A fast first Move can already be far below the title bar. Keep the Down
+      // point relative to this window when the system restores it from maximized.
+      const context = mainWindow.getUIContext();
+      const rect = mainWindow.getWindowProperties().windowRect;
+      const xPx = Math.round(context.vp2px(press.windowX));
+      const yPx = Math.round(context.vp2px(press.windowY));
+      if (!Number.isFinite(xPx) || !Number.isFinite(yPx) || rect.width <= 0 || rect.height <= 0) {
+        return;
+      }
+      await mainWindow.startMoving(
+        Math.max(0, Math.min(xPx, rect.width - 1)),
+        Math.max(0, Math.min(yPx, rect.height - 1))
+      );
     } catch (_error) {
-      // Unsupported/transient window states must not break title-bar input.
+      // A transient window state must not cause a second, unanchored drag.
     }
   }
 

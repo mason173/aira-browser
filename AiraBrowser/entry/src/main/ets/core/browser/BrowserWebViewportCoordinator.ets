@@ -1,27 +1,25 @@
-export interface BrowserWebViewportInsets {
-  topInsetPx: number;
-  bottomInsetPx: number;
-}
+import { resolveSplitToolbarWebReserve } from './BrowserToolbarChromeStylePolicy';
 
-export interface BrowserWebViewportInput {
-  webPageVisible: boolean;
-  topSafeInsetVp: number;
-  bottomSafeInsetVp: number;
-}
-
-export interface BrowserWebViewportTopInsetAlignmentInput {
-  safeInsetsChanged: boolean;
-  forceAlign: boolean;
-  webStatusBarVisible: boolean;
-  webPageVisible: boolean;
-  tabsSheetVisible: boolean;
-  currentTopInsetPx: number;
-  targetTopInsetPx: number;
-}
-
-export interface BrowserWebViewportTopInsetAlignmentResult {
-  shouldAlign: boolean;
-  topInsetPx: number;
+/** One snapshot of the rows actually mounted for this window, in layout vp. */
+export interface BrowserWebViewportFrameInput {
+  hostHeightPx: number;
+  fullViewport: boolean;
+  largeScreenShellActive: boolean;
+  nativeVideoTakeoverActive: boolean;
+  // A zero reserve is still a Web App. Only undefined means browser chrome.
+  webAppTopInsetVp?: number;
+  splitFrameActive: boolean;
+  dockActive: boolean;
+  barsCollapsed: boolean;
+  addressBarCollapsed: boolean;
+  statusBarVisible: boolean;
+  statusBarStripVp: number;
+  stackedChromeHeightVp: number;
+  contentGapVp: number;
+  addressRowSafeInsetVp: number;
+  bottomRowSafeInsetVp: number;
+  bottomBlockHeightVp: number;
+  systemBottomInsetVp: number;
 }
 
 export interface BrowserWebViewportLayerLayoutInput {
@@ -33,11 +31,6 @@ export interface BrowserWebViewportLayerLayoutInput {
   nativeVideoTakeoverActive: boolean;
 }
 
-export interface BrowserWebViewportVisibleTopChromeInput {
-  baseTopInsetPx: number;
-  occupiedChromeHeightPx: number;
-}
-
 export interface BrowserWebViewportPresentationState {
   hostHeightPx: number;
   reservedBottomInsetPx: number;
@@ -45,6 +38,8 @@ export interface BrowserWebViewportPresentationState {
   contentTopPx: number;
   contentHeightPx: number;
   fillParentHeight: boolean;
+  barsCollapsed: boolean;
+  addressBarCollapsed: boolean;
 }
 
 export interface BrowserWebViewportPresentationUpdateInput {
@@ -53,45 +48,43 @@ export interface BrowserWebViewportPresentationUpdateInput {
 }
 
 export class BrowserWebViewportCoordinator {
-  static resolveVisibleTopChromeInset(input: BrowserWebViewportVisibleTopChromeInput): number {
-    return Math.max(0, Math.ceil(input.baseTopInsetPx)) +
-      Math.max(0, Math.ceil(input.occupiedChromeHeightPx));
-  }
-
-  static resolveInsets(input: BrowserWebViewportInput): BrowserWebViewportInsets {
-    if (!input.webPageVisible) {
-      return {
-        topInsetPx: 0,
-        bottomInsetPx: 0
-      };
-    }
-    return {
-      topInsetPx: Math.max(0, Math.ceil(input.topSafeInsetVp)),
-      bottomInsetPx: Math.max(0, Math.ceil(input.bottomSafeInsetVp))
-    };
-  }
-
-  static resolveTopInsetAlignment(
-    input: BrowserWebViewportTopInsetAlignmentInput
-  ): BrowserWebViewportTopInsetAlignmentResult {
-    const targetTopInsetPx = Math.max(0, Math.ceil(input.targetTopInsetPx));
-    if ((!input.safeInsetsChanged && !input.forceAlign) || !input.webStatusBarVisible || !input.webPageVisible ||
-      input.tabsSheetVisible || Math.max(0, Math.ceil(input.currentTopInsetPx)) === targetTopInsetPx) {
-      return {
-        shouldAlign: false,
-        topInsetPx: targetTopInsetPx
-      };
-    }
-    return {
-      shouldAlign: true,
-      topInsetPx: targetTopInsetPx
-    };
+  /** Browser rows and the native Web viewport must agree even when only the surface changes. */
+  static resolveFrame(input: BrowserWebViewportFrameInput): BrowserWebViewportPresentationState {
+    const webApp = input.webAppTopInsetVp !== undefined;
+    const largeScreenShell = input.largeScreenShellActive && !webApp;
+    const browserChrome = !webApp && !largeScreenShell && !input.nativeVideoTakeoverActive && !input.fullViewport;
+    const split = browserChrome && input.splitFrameActive;
+    const rowsPainted = split && !input.barsCollapsed;
+    const addressBarCollapsed = split && !input.dockActive && input.addressBarCollapsed;
+    const rows = resolveSplitToolbarWebReserve({
+      statusBarVisible: input.statusBarVisible,
+      statusBarStripVp: input.statusBarStripVp,
+      // Floating immersion hides the entire overlay. Split rows can still be painted.
+      stackedChromeHeightVp: input.statusBarVisible || split ? input.stackedChromeHeightVp : 0,
+      contentGapVp: input.contentGapVp,
+      addressRowSafeInsetVp: input.addressRowSafeInsetVp,
+      bottomRowSafeInsetVp: input.bottomRowSafeInsetVp,
+      addressRowPainted: rowsPainted && !input.dockActive && !addressBarCollapsed,
+      bottomRowPainted: rowsPainted,
+      bottomBlockHeightVp: input.bottomBlockHeightVp
+    });
+    const frame = BrowserWebViewportCoordinator.resolveLayerLayout({
+      hostHeightPx: input.hostHeightPx,
+      visualTopInsetPx: input.webAppTopInsetVp ?? rows.topVp,
+      visualBottomInsetPx: browserChrome ? Math.max(input.systemBottomInsetVp, rows.bottomVp) : 0,
+      fullViewport: input.fullViewport,
+      largeScreenShellActive: largeScreenShell,
+      nativeVideoTakeoverActive: input.nativeVideoTakeoverActive
+    });
+    frame.barsCollapsed = split && input.barsCollapsed;
+    frame.addressBarCollapsed = addressBarCollapsed;
+    return frame;
   }
 
   static resolveLayerLayout(input: BrowserWebViewportLayerLayoutInput): BrowserWebViewportPresentationState {
     const availableHeightPx = Math.max(1, Math.ceil(input.hostHeightPx));
-    const topInsetPx = input.fullViewport ? 0 : Math.max(0, Math.ceil(input.visualTopInsetPx));
     const fillParentHeight = input.largeScreenShellActive || input.nativeVideoTakeoverActive;
+    const topInsetPx = input.fullViewport || fillParentHeight ? 0 : Math.max(0, Math.ceil(input.visualTopInsetPx));
     const bottomInsetPx = input.fullViewport || fillParentHeight ? 0 :
       Math.min(availableHeightPx - 1, Math.max(0, Math.ceil(input.visualBottomInsetPx ?? 0)));
     // Reserve space outside the native viewport. From here on top immersion uses
@@ -104,6 +97,8 @@ export class BrowserWebViewportCoordinator {
       topSafeOverlayHeightPx: topInsetPx,
       contentTopPx: topInsetPx,
       contentHeightPx,
+      barsCollapsed: false,
+      addressBarCollapsed: false,
       fillParentHeight
     };
   }
@@ -120,6 +115,8 @@ export class BrowserWebViewportCoordinator {
       input.current.topSafeOverlayHeightPx === input.next.topSafeOverlayHeightPx &&
       input.current.contentTopPx === input.next.contentTopPx &&
       input.current.contentHeightPx === input.next.contentHeightPx &&
+      input.current.barsCollapsed === input.next.barsCollapsed &&
+      input.current.addressBarCollapsed === input.next.addressBarCollapsed &&
       input.current.fillParentHeight === input.next.fillParentHeight) {
       return input.current;
     }

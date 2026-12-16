@@ -13,6 +13,11 @@ import {
   AiraSyncWriteStateResult
 } from '../../common/models/AiraSyncModels';
 import { AIRA_HUAWEI_SPACE_BOOKMARK_DATABASE_NAME } from '../../services/sync/AiraSyncConfigStore';
+import {
+  HUAWEI_SPACE_PERMISSION_DENIED_MESSAGE,
+  HUAWEI_SPACE_UNAVAILABLE_MESSAGE,
+  HuaweiBookmarkFailureMessage
+} from '../../services/sync/HuaweiCloudSyncErrorMessageService';
 import { AiraBookmarkMergeService } from '../../services/sync/AiraBookmarkMergeService';
 import { AiraBookmarkSnapshotValidationService } from '../../services/sync/AiraBookmarkSnapshotValidationService';
 import { AiraBookmarkTombstoneLifecycleService } from '../../services/sync/AiraBookmarkTombstoneLifecycleService';
@@ -53,12 +58,20 @@ interface HuaweiSpaceBookmarkWriteParents {
 const HUAWEI_SPACE_TRANSIENT_SYNC_ATTEMPTS: number = 2;
 const HUAWEI_SPACE_TRANSIENT_SYNC_RETRY_DELAY_MS: number = 400;
 
-export class HuaweiSpaceBookmarkSyncError extends Error {
-  retryable: boolean;
+type HuaweiBookmarkWriteStep = 'PREPARE' | 'READ-HEAD' | 'SAVE-BLOCKS' | 'BLOCKS' | 'CHECK-BLOCKS' |
+  'SAVE-HEAD' | 'HEAD' | 'CHECK-HEAD' | 'CHECK-SNAPSHOT';
 
-  constructor(message: string, retryable: boolean) {
+export class HuaweiSpaceBookmarkSyncError extends Error {
+  readonly retryable: boolean;
+  readonly progressCode?: number;
+  readonly code?: number;
+  writeStep?: HuaweiBookmarkWriteStep;
+
+  constructor(message: string, retryable: boolean, progressCode?: number, nativeCode?: number) {
     super(message);
     this.retryable = retryable;
+    this.progressCode = progressCode;
+    this.code = nativeCode;
   }
 }
 
@@ -97,6 +110,9 @@ export class AiraHuaweiSpaceRemoteStore implements AiraSyncRemoteStore {
   }
 
   async readState(): Promise<AiraSyncRemoteState> {
+    // A full read supersedes the summary used for the baseline fast path. Compare the
+    // merged parent with fresh Heads if a device published between the two reads.
+    this.lastHeadParents = undefined;
     this.assertConfigured();
     const store = await this.getStore();
     const aggregate = await this.readAggregateAfterCloudFirst(store);
@@ -108,6 +124,7 @@ export class AiraHuaweiSpaceRemoteStore implements AiraSyncRemoteStore {
   }
 
   async readHead(): Promise<AiraSyncRemoteHead> {
+    this.lastHeadParents = undefined;
     try {
       this.assertConfigured();
       const store = await this.getStore();
@@ -118,10 +135,7 @@ export class AiraHuaweiSpaceRemoteStore implements AiraSyncRemoteStore {
       );
       const readResult = await this.chunkRepository.readHeadSummaries(store);
       if (readResult.heads.length <= 0 && readResult.hasAnyRows) {
-        throw new HuaweiSpaceBookmarkSyncError(
-          '华为云空间书签 G8 Head 尚未完整到达，请稍后重试。',
-          true
-        );
+        throw new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Pending, true);
       }
       const commitIds = readResult.heads.map((row: HuaweiSpaceBookmarkHeadSummary): string => {
         return row.commitId;
@@ -150,7 +164,7 @@ export class AiraHuaweiSpaceRemoteStore implements AiraSyncRemoteStore {
         this.maskUid(this.uid),
         message
       );
-      throw new Error(message);
+      throw error instanceof HuaweiSpaceBookmarkSyncError ? error : new Error(message);
     }
   }
 
@@ -174,45 +188,45 @@ export class AiraHuaweiSpaceRemoteStore implements AiraSyncRemoteStore {
   }
 
   async writeState(params: AiraSyncWriteStateParams): Promise<AiraSyncWriteStateResult> {
-    this.assertConfigured();
-    const snapshot = this.snapshotValidationService.validate(params.snapshot, '华为云空间');
-    const history = this.historyService.validateHistory(
-      params.history,
-      '华为云空间书签墓碑历史纪元'
-    );
-    this.historyService.assertSnapshotWithinHistory(snapshot, history, '华为云空间');
-    const store = await this.getStore();
-    const current = await this.readWriteParentsAfterHeadsCloudFirst(store);
-    AiraSyncJankProbe.markExtra('bookmark_write_parents', 'heads-only=1');
-    if (current.commitId === null &&
-      this.buildFallbackParentCommitIds(params.parentCommitId).length <= 0 &&
-      this.isEmptyInitialSnapshot(snapshot)) {
-      hilog.warn(
-        HUAWEI_SPACE_LOG_DOMAIN,
-        HUAWEI_SPACE_LOG_TAG,
-        'Huawei Space G8 blocked empty root uid=%{public}s reason=remote-not-materialized',
-        this.maskUid(this.uid)
-      );
-      throw new Error(
-        '华为云空间尚未返回可确认的书签远端状态，已阻止空快照上传。' +
-        '本机书签未被覆盖，请稍后重试。'
-      );
-    }
-    if (params.overwriteExisting !== true &&
-      params.parentCommitId !== undefined && current.commitId !== null &&
-      params.parentCommitId !== current.commitId) {
-      throw new Error(`华为云空间远端已更新，请先重新拉取后再同步。当前远端 commit=${current.commitId ?? ''}`);
-    }
-    const commitId = this.createCommitId(snapshot.meta.deviceId, snapshot.meta.generatedAt);
-    if (commitId.length <= 0) {
-      throw new Error('华为云空间书签同步无法生成提交标识。');
-    }
-    const generatedAt = params.createdAt ?? snapshot.meta.generatedAt;
-    const updatedAt = Date.now();
-    const parentCommitIds = current.headCommitIds.length > 0
-      ? current.headCommitIds
-      : this.buildFallbackParentCommitIds(params.parentCommitId);
+    let step: HuaweiBookmarkWriteStep = 'PREPARE';
     try {
+      this.assertConfigured();
+      const snapshot = this.snapshotValidationService.validate(params.snapshot, '华为云空间');
+      const history = this.historyService.validateHistory(
+        params.history,
+        '华为云空间书签墓碑历史纪元'
+      );
+      this.historyService.assertSnapshotWithinHistory(snapshot, history, '华为云空间');
+      const store = await this.getStore();
+      step = 'READ-HEAD';
+      const current = await this.readWriteParentsAfterHeadsCloudFirst(store);
+      AiraSyncJankProbe.markExtra('bookmark_write_parents', 'heads-only=1');
+      if (current.commitId === null &&
+        this.buildFallbackParentCommitIds(params.parentCommitId).length <= 0 &&
+        this.isEmptyInitialSnapshot(snapshot)) {
+        hilog.warn(
+          HUAWEI_SPACE_LOG_DOMAIN,
+          HUAWEI_SPACE_LOG_TAG,
+          'Huawei Space G8 blocked empty root uid=%{public}s reason=remote-not-materialized',
+          this.maskUid(this.uid)
+        );
+        throw new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Pending, true);
+      }
+      if (params.overwriteExisting !== true &&
+        params.parentCommitId !== undefined && current.commitId !== null &&
+        params.parentCommitId !== current.commitId) {
+        throw new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Changed, false);
+      }
+      const commitId = this.createCommitId(snapshot.meta.deviceId, snapshot.meta.generatedAt);
+      if (commitId.length <= 0) {
+        throw new Error('华为云空间书签同步无法生成提交标识。');
+      }
+      const generatedAt = params.createdAt ?? snapshot.meta.generatedAt;
+      const updatedAt = Date.now();
+      const parentCommitIds = current.headCommitIds.length > 0
+        ? current.headCommitIds
+        : this.buildFallbackParentCommitIds(params.parentCommitId);
+      step = 'SAVE-BLOCKS';
       const writeResult = await this.chunkRepository.writeSnapshotBlocks(store, {
         commitId,
         parentCommitIds,
@@ -222,48 +236,47 @@ export class AiraHuaweiSpaceRemoteStore implements AiraSyncRemoteStore {
         generatedAt,
         updatedAt
       });
+      step = 'BLOCKS';
       await this.runManualCloudSyncWithTransientRetry(
         store,
         relationalStore.SyncMode.SYNC_MODE_TIME_FIRST,
         this.chunkRepository.getBlockCloudTableNames(),
         true
       );
+      step = 'CHECK-BLOCKS';
       if (!await this.chunkRepository.confirmPublicationBlocks(store, writeResult.publication)) {
-        throw new HuaweiSpaceBookmarkSyncError(
-          '华为云空间未确认完整的 G8 书签 Blocks，请稍后重试。',
-          true
-        );
+        throw new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Pending, true);
       }
+      step = 'SAVE-HEAD';
       await this.chunkRepository.publishHead(store, writeResult.publication);
+      step = 'HEAD';
       await this.runManualCloudSyncWithTransientRetry(
         store,
         relationalStore.SyncMode.SYNC_MODE_TIME_FIRST,
         this.chunkRepository.getHeadCloudTableNames(),
         true
       );
+      step = 'CHECK-HEAD';
       if (!await this.chunkRepository.hasPublishedHead(store, writeResult.publication)) {
-        throw new HuaweiSpaceBookmarkSyncError(
-          '华为云空间未确认完整的 G8 书签 Head，请稍后重试。',
-          true
-        );
+        throw new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Pending, true);
       }
+      step = 'CHECK-SNAPSHOT';
+      if (!await this.chunkRepository.hasCompleteManifest(store, commitId)) {
+        throw new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Pending, true);
+      }
+      void this.runPhysicalGcSafely(store);
+      return {
+        commitId,
+        writtenAt: generatedAt
+      };
     } catch (error) {
-      if (error instanceof HuaweiSpaceBookmarkSyncError) {
-        throw error;
-      }
-      throw this.buildCloudCapabilityError(error as Object, '写入华为云空间 G8 书签记录失败');
+      const fallback = step === 'PREPARE' || step === 'SAVE-BLOCKS'
+        ? HuaweiBookmarkFailureMessage.Prepare : HuaweiBookmarkFailureMessage.Native;
+      const failure = error instanceof HuaweiSpaceBookmarkSyncError ? error :
+        this.buildCloudCapabilityError(error as Object, fallback);
+      failure.writeStep = step;
+      throw failure;
     }
-    if (!await this.chunkRepository.hasCompleteManifest(store, commitId)) {
-      throw new HuaweiSpaceBookmarkSyncError(
-        '华为云空间未确认完整的 G8 书签 Head/Blocks，请稍后重试。',
-        true
-      );
-    }
-    void this.runPhysicalGcSafely(store);
-    return {
-      commitId,
-      writtenAt: generatedAt
-    };
   }
 
   async warmupTransport(): Promise<void> {
@@ -285,10 +298,7 @@ export class AiraHuaweiSpaceRemoteStore implements AiraSyncRemoteStore {
     const heads = readResult.heads;
     if (heads.length <= 0) {
       if (readResult.hasAnyRows) {
-        throw new HuaweiSpaceBookmarkSyncError(
-          '华为云空间书签 manifest 或 chunk 尚未完整到达，请稍后重试。',
-          true
-        );
+        throw new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Pending, true);
       }
       return {
         snapshot: null,
@@ -339,6 +349,9 @@ export class AiraHuaweiSpaceRemoteStore implements AiraSyncRemoteStore {
       this.chunkRepository.getHeadCloudTableNames()
     );
     const readResult = await this.chunkRepository.readHeadSummaries(store);
+    if (readResult.hasAnyRows && readResult.heads.length === 0) {
+      throw new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Pending, true);
+    }
     const commitIds = readResult.heads.map((row: HuaweiSpaceBookmarkHeadSummary): string => {
       return row.commitId;
     }).sort();
@@ -390,7 +403,7 @@ export class AiraHuaweiSpaceRemoteStore implements AiraSyncRemoteStore {
         })
         .catch((error: Error) => {
           this.storePromise = undefined;
-          throw this.buildCloudCapabilityError(error, '打开华为云空间 G8 书签库失败');
+          throw this.buildCloudCapabilityError(error);
         });
     }
     return this.storePromise;
@@ -455,8 +468,8 @@ export class AiraHuaweiSpaceRemoteStore implements AiraSyncRemoteStore {
   }
 
   private isTransientCloudSyncError(error: Error): boolean {
-    return isRetryableHuaweiSpaceBookmarkSyncError(error) &&
-      this.stringifyError(error).indexOf('进度码 1') >= 0;
+    return error instanceof HuaweiSpaceBookmarkSyncError &&
+      error.progressCode === relationalStore.ProgressCode.UNKNOWN_ERROR;
   }
 
   private runManualCloudSync(
@@ -474,19 +487,16 @@ export class AiraHuaweiSpaceRemoteStore implements AiraSyncRemoteStore {
       timeoutMs: HUAWEI_SPACE_CLOUD_SYNC_TIMEOUT_MS,
       requireFreshTask,
       buildTimeoutError: (): Error => {
-        return new HuaweiSpaceBookmarkSyncError(
-          '华为云空间 G8 书签同步确认超时，请稍后重试。',
-          true
-        );
+        return new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Timeout, true);
       },
       buildProgressError: (progressCode: number): Error => {
         return this.buildCloudProgressError(progressCode);
       },
       buildCompletionError: (error: BusinessError): Error => {
-        return this.buildCloudCapabilityError(error, '华为云空间 G8 书签同步失败');
+        return this.buildCloudCapabilityError(error);
       },
       buildInvocationError: (error: Object): Error => {
-        return this.buildCloudCapabilityError(error, '华为云空间 G8 书签同步失败');
+        return this.buildCloudCapabilityError(error);
       }
     });
   }
@@ -511,7 +521,7 @@ export class AiraHuaweiSpaceRemoteStore implements AiraSyncRemoteStore {
       await this.runManualCloudSync(store, relationalStore.SyncMode.SYNC_MODE_TIME_FIRST, tableNames, true);
     } catch (error) {
       const failed = error as Error;
-      if (!recoverUnknownHeadUpload || !isHeadBarrier || !this.isUnknownHeadUploadError(failed)) {
+      if (!recoverUnknownHeadUpload || !isHeadBarrier || !this.isTransientCloudSyncError(failed)) {
         throw failed;
       }
       hilog.warn(
@@ -589,43 +599,33 @@ export class AiraHuaweiSpaceRemoteStore implements AiraSyncRemoteStore {
     }
   }
 
-  private isUnknownHeadUploadError(error: Error): boolean {
-    return isRetryableHuaweiSpaceBookmarkSyncError(error) &&
-      this.stringifyError(error).indexOf('进度码 1') >= 0;
-  }
-
   private buildCloudProgressError(progressCode: number): Error {
     if (progressCode === relationalStore.ProgressCode.CLOUD_DISABLED) {
-      return new HuaweiSpaceBookmarkSyncError(
-        '华为云空间书签同步不可用：系统返回 CLOUD_DISABLED（进度码 3）。' +
-        '请确认系统云空间同步已开启后再试。',
-        false
-      );
+      // Leave the run unconfirmed and let the existing automatic backoff try again later.
+      return new HuaweiSpaceBookmarkSyncError(HUAWEI_SPACE_UNAVAILABLE_MESSAGE, true, progressCode);
     }
     if (progressCode === relationalStore.ProgressCode.UNKNOWN_ERROR) {
-      return new HuaweiSpaceBookmarkSyncError('华为云空间书签同步未完成（进度码 1）。', true);
+      return new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Unknown, true, progressCode);
     }
     if (progressCode === relationalStore.ProgressCode.NETWORK_ERROR) {
-      return new HuaweiSpaceBookmarkSyncError('华为云空间书签同步网络不可用（进度码 2）。', true);
+      return new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Network, true, progressCode);
     }
     if (progressCode === relationalStore.ProgressCode.LOCKED_BY_OTHERS) {
-      return new HuaweiSpaceBookmarkSyncError(
-        '华为云空间书签同步正在被其他任务占用（进度码 4），请稍后重试。',
-        true
-      );
+      return new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Busy, true, progressCode);
     }
     if (progressCode === relationalStore.ProgressCode.RECORD_LIMIT_EXCEEDED) {
-      return new HuaweiSpaceBookmarkSyncError('华为云空间书签同步记录数量超过平台限制（进度码 5）。', false);
+      return new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Limit, false, progressCode);
     }
     if (progressCode === relationalStore.ProgressCode.NO_SPACE_FOR_ASSET) {
-      return new HuaweiSpaceBookmarkSyncError('华为云空间容量不足（进度码 6）。', false);
+      return new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Quota, false, progressCode);
     }
     if (progressCode === relationalStore.ProgressCode.BLOCKED_BY_NETWORK_STRATEGY) {
-      return new HuaweiSpaceBookmarkSyncError('华为云空间书签同步被系统网络策略阻止（进度码 7）。', false);
+      return new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Policy, false, progressCode);
     }
     return new HuaweiSpaceBookmarkSyncError(
       `华为云空间书签同步未完成（进度码 ${progressCode}）。`,
-      false
+      false,
+      progressCode
     );
   }
 
@@ -658,17 +658,20 @@ export class AiraHuaweiSpaceRemoteStore implements AiraSyncRemoteStore {
     }
   }
 
-  private buildCloudCapabilityError(error: Object, prefix: string): Error {
-    const businessError = error as BusinessError;
-    const code = typeof businessError.code === 'number' ? businessError.code : 0;
-    const message = businessError.message ?? JSON.stringify(error);
-    if (code === 801) {
-      return new Error(`${prefix}：当前系统、云空间或应用配置暂不支持关系型数据库端云同步。`);
+  private buildCloudCapabilityError(
+    error: Object,
+    fallback: HuaweiBookmarkFailureMessage = HuaweiBookmarkFailureMessage.Native
+  ): HuaweiSpaceBookmarkSyncError {
+    // Native messages can contain record content. Preserve only the numeric BusinessError code.
+    const code = (error as BusinessError)?.code;
+    const nativeCode = Number.isSafeInteger(code) && code !== 0 ? code : undefined;
+    let message: string = fallback;
+    if (nativeCode === 801) {
+      message = HuaweiBookmarkFailureMessage.Unsupported;
+    } else if (nativeCode === 2001015) {
+      message = HUAWEI_SPACE_PERMISSION_DENIED_MESSAGE;
     }
-    if (code > 0) {
-      return new Error(`${prefix}（${code}）：${message}`);
-    }
-    return new Error(`${prefix}：${message}`);
+    return new HuaweiSpaceBookmarkSyncError(message, false, undefined, nativeCode);
   }
 
   private maskUid(uid: string): string {

@@ -56,6 +56,7 @@ import {
   AiraSyncConfigStore
 } from './AiraSyncConfigStore';
 import { SyncAdditionalBackupPolicyService } from './SyncAdditionalBackupPolicyService';
+import { HuaweiBookmarkFailureMessage } from './HuaweiCloudSyncErrorMessageService';
 import { AiraWebdavRemoteStore } from './AiraWebdavRemoteStore';
 import {
   AiraCloudBookmarkRemoteError,
@@ -63,6 +64,7 @@ import {
 } from './AiraCloudBookmarkRemoteStore';
 import {
   AiraHuaweiSpaceRemoteStore,
+  HuaweiSpaceBookmarkSyncError,
   isRetryableHuaweiSpaceBookmarkSyncError
 } from '../../data/sync/AiraHuaweiSpaceRemoteStore';
 import { AiraSyncWorkThrottleService } from './AiraSyncWorkThrottleService';
@@ -94,7 +96,6 @@ const AIRA_CHROME_SYNC_ROOT_IDS: string[] = [
   AIRA_TOOLBAR_ROOT_ID,
   AIRA_OTHER_ROOT_ID
 ];
-const HUAWEI_SPACE_BOOKMARK_WRITE_CONFLICT_MESSAGE: string = '华为云空间远端已更新，请先重新拉取后再同步。';
 const HUAWEI_SPACE_BOOKMARK_WRITE_CONFLICT_RETRY_LIMIT: number = 3;
 
 class AiraBookmarkSyncStageError extends Error {
@@ -1325,7 +1326,7 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     if (remoteKind !== 'huawei_space') {
       return false;
     }
-    return this.stringifyError(error).indexOf(HUAWEI_SPACE_BOOKMARK_WRITE_CONFLICT_MESSAGE) === 0;
+    return this.stringifyError(error) === HuaweiBookmarkFailureMessage.Changed;
   }
 
   private buildBookmarkIdentityNoOpProbe(
@@ -1379,10 +1380,9 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     if (store.readHead === undefined || baseline.snapshot === null) {
       return undefined;
     }
-    const readHead = store.readHead;
     let head: AiraSyncRemoteHead;
     try {
-      head = await readHead();
+      head = await store.readHead();
     } catch (_error) {
       return undefined;
     }
@@ -1602,7 +1602,7 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     }
     const baselineSnapshot = this.projectSnapshotForChromeSync(baseline.snapshot);
     if (baselineSnapshot === null || baseline.commitId.trim().length <= 0) {
-      throw new Error('华为云空间同步状态暂时不可确认，已保留本机书签和待同步变更。请确认华为账号与系统云空间同步可用后再试。');
+      throw new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Pending, true);
     }
     return {
       snapshot: baselineSnapshot,
@@ -2250,10 +2250,17 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     if (error instanceof AiraBookmarkSyncStageError) {
       return error;
     }
-    return new AiraBookmarkSyncStageError(
-      this.createBookmarkSyncFailure(fallbackStage),
-      error
-    );
+    const failure = this.createBookmarkSyncFailure(fallbackStage);
+    if (error instanceof HuaweiSpaceBookmarkSyncError) {
+      failure.safeDetail = error.message;
+      if (error.writeStep !== undefined) {
+        failure.code += `-${error.writeStep}`;
+      }
+      if (error.code !== undefined) {
+        failure.code += `-E${error.code}`;
+      }
+    }
+    return new AiraBookmarkSyncStageError(failure, error);
   }
 
   private createBookmarkConflictFailure(): AiraBookmarkSyncFailure {

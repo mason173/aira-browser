@@ -1,5 +1,27 @@
 import { HuaweiAccountOperationError, HuaweiAccountOperationStage } from './HuaweiAccountOperationError';
 
+// ArkData reports cloud availability, not the state of the user's switch.
+export const HUAWEI_SPACE_UNAVAILABLE_MESSAGE: string =
+  '华为云空间暂不可用（进度码 3）。请稍后重试。若仍失败，请检查华为账号和云空间中 Aira 的同步设置。';
+export const HUAWEI_SPACE_PERMISSION_DENIED_MESSAGE: string =
+  '华为云空间拒绝了本次同步请求。请检查华为账号和 Aira 的云空间访问权限。';
+
+// Only fixed descriptions may cross into bookmark diagnostics and saved provider state.
+export enum HuaweiBookmarkFailureMessage {
+  Pending = '暂时无法确认华为云空间的书签状态。本机书签和待同步变更已保留，请稍后重试。',
+  Changed = '华为云空间远端已更新，请先重新拉取后再同步。',
+  Unknown = '华为云空间书签同步未完成（进度码 1）。请稍后重试。',
+  Network = '华为云空间书签同步网络不可用（进度码 2）。请检查网络后重试。',
+  Busy = '华为云空间正忙（进度码 4）。请稍后重试。',
+  Limit = '书签记录数量或大小超出华为云空间限制（进度码 5）。',
+  Quota = '华为云空间容量不足（进度码 6）。请检查剩余空间。',
+  Policy = '系统网络策略限制了华为云空间同步（进度码 7）。请检查网络设置。',
+  Timeout = '等待华为云空间确认书签同步超时，请稍后重试。',
+  Unsupported = '当前系统或应用配置不支持华为云空间书签同步。',
+  Native = '华为云空间未能完成书签同步。本机书签和待同步变更已保留。',
+  Prepare = '本机准备书签数据时出错，已停止提交。本机书签和待同步变更已保留。'
+}
+
 export interface HuaweiCloudSyncErrorMessage {
   userMessage: string;
   technicalMessage: string;
@@ -59,8 +81,13 @@ export class HuaweiCloudSyncErrorMessageService {
     if (failure.stage === 'huawei-login' && String(failure.code) === '1001502012') {
       return '已取消华为账号登录。';
     }
+    if (failure.stage === 'huawei-space-capability' && failure.message === HUAWEI_SPACE_UNAVAILABLE_MESSAGE) {
+      return HUAWEI_SPACE_UNAVAILABLE_MESSAGE;
+    }
     let message = '登录未完成，请稍后重试。若仍失败，请反馈错误详情。';
-    if (failure.stage === 'session-exchange') {
+    if (failure.stage === 'huawei-space-capability') {
+      message = '华为云空间同步检查未通过，请稍后重试。';
+    } else if (failure.stage === 'session-exchange') {
       message = failure.message || '暂时无法连接 Aira 账号服务，请稍后重试。';
     } else if (failure.stage === 'session-storage') {
       message = '处理本机登录凭证失败，请稍后重试。';
@@ -102,7 +129,7 @@ export class HuaweiCloudSyncErrorMessageService {
 
   private buildPermissionDeniedMessage(context: HuaweiCloudSyncErrorMessageContext): string {
     if (context === 'huawei_space') {
-      return '华为云空间结构化同步拒绝了这次请求。请确认已登录华为账号、系统云空间同步已开启、云侧容器和记录类型已部署，并且云空间容量可用。';
+      return HUAWEI_SPACE_PERMISSION_DENIED_MESSAGE;
     }
     return 'Aira 云同步拒绝了这次请求。请确认华为账号仍有效，并稍后重试。';
   }

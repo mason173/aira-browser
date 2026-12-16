@@ -165,15 +165,42 @@ for (const statusBarStripVp of STATUS_BAR_STRIPS_VP) {
 
 // The shell must resolve both edges through that policy, and must not fall back to a strip-based
 // or keyboard-cancelled reserve while a row is still painted.
-assert.ok(shellSource.includes('resolveSplitToolbarWebReserve('),
-  'The shell web viewport must take its split reserves from the split frame policy');
+const viewportSource = fs.readFileSync(path.join(sourceRoot, 'core/browser/BrowserWebViewportCoordinator.ets'), 'utf8');
+assert.ok(shellSource.includes('BrowserWebViewportCoordinator.resolveFrame(') &&
+  viewportSource.includes('resolveSplitToolbarWebReserve('),
+  'One frame owner must take both edges from the split frame policy');
 assert.ok(shellSource.includes('stackedChromeHeightVp: this.quickSearchSwitchingPresentation.occupiedHeightPx'),
   'The quick search row must enter the reserve as stacked chrome height');
 assert.ok(!shellSource.includes('visibleTopInsetPx + SPLIT_TOOLBAR_ADDRESS_BLOCK_VP'),
   'The address block must not be added to the status bar strip alone: that reserve can be shorter than the row');
 assert.ok(!shellSource.includes('SPLIT_TOOLBAR_BOTTOM_BAR_VP + this.homeBottomSafeInsetVp'),
   'The bottom reserve must not be rebuilt inline next to the policy that owns the row height');
-assert.ok(shellSource.includes("this.reconcileSplitToolbarViewportReserve('quick-search-row')"),
+assert.match(shellSource, /this\.quickSearchSwitchingPresentation = presentation;\s+if \(heightChanged\) \{\s+this\.refreshWebViewportPresentation\(\);/,
   'A quick search row that appears or leaves must move the split frame with it');
+
+// A URL selected as Home has its own Web container, outside the ordinary tab viewport.
+const customHome = fs.readFileSync(path.join(sourceRoot, 'app/components/customhome/CustomHomepageSurface.ets'), 'utf8');
+assert.match(customHome, /this\.buildHostedWebNode\(\)\s*\}[^{}]*\.padding\(\{ top: this\.addressRowHeightVp \}\)/,
+  'The hosted homepage must clear the split address row without shifting the system entry button');
+assert.match(shellSource, /CustomHomepageSurface\(\{[^}]*addressRowHeightVp: this\.resolveHomeAddressRowHeightVp\(\)/);
+const homeRow = shellSource.match(/^  private resolveHomeAddressRowHeightVp\([\s\S]*?^  }/m)[0];
+const home = vm.runInNewContext(ts.transpileModule(`class Home {
+  ${homeRow}
+}
+new Home()`, { compilerOptions: { target: ts.ScriptTarget.ES2021 } }).outputText, { ...policy });
+for (const safeInset of SAFE_INSETS_VP) {
+  for (const style of ['split', 'dock', 'floating']) {
+    for (const suppressed of [true, false]) {
+      Object.assign(home, {
+        homeTopSafeInsetVp: safeInset,
+        shouldReserveSplitToolbarHomeInsets: () => policy.shouldReserveSplitToolbarHomeInsets(style, false),
+        shouldSuppressSplitHomeAddressBar: () => suppressed,
+        usesDockToolbarChrome: () => style === 'dock'
+      });
+      assert.equal(home.resolveHomeAddressRowHeightVp(), style === 'split' && !suppressed ?
+        policy.resolveSplitToolbarTopRowHeightVp(safeInset) : 0);
+    }
+  }
+}
 
 console.log('split toolbar frame contract: ok');

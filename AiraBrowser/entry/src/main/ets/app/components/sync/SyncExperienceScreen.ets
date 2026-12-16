@@ -38,6 +38,7 @@ import {
   resolveCenteredDialogSurfaceColor
 } from '../common/CenteredDialogSurface';
 import { SyncContentSwitchCard } from './SyncContentSwitchCard';
+import { SyncBookmarkFailureDetails } from './SyncBookmarkFailureDetails';
 import {
   BrowserSettingsIconBackgroundTokenSet,
   DEFAULT_BROWSER_SETTINGS_ICON_BACKGROUND_TOKENS
@@ -416,6 +417,10 @@ export struct SyncExperienceScreen {
         .fontColor(this.storedSecondaryTextColor)
         .textAlign(TextAlign.Center)
         .padding({ left: 12, right: 12 })
+
+      if (this.state.statusDiagnostics.length > 0) {
+        SyncBookmarkFailureDetails({ diagnostics: this.state.statusDiagnostics })
+      }
     }
     .width('100%')
     .padding({ top: 8, bottom: 4 })

@@ -13,12 +13,14 @@ import {
   BROWSER_LARGE_SCREEN_OVERFLOW_HISTORY_LIMIT,
   BrowserLargeScreenOverflowBookmarkItem,
   BrowserLargeScreenOverflowHistoryItem,
+  DesktopMenuHover,
   projectOverflowBookmarkItems,
   projectOverflowHistoryItems,
   resolveOverflowBookmarkOtherRootId,
   resolveOverflowBookmarkScope,
   resolveOverflowBookmarkToolbarRootId,
-  resolveOverflowHistoryEmptyMessage
+  resolveOverflowHistoryEmptyMessage,
+  visibleBookmarkColumns
 } from '../../../core/browser/BrowserLargeScreenOverflowFlyoutViewModel';
 import { toggleDesktopBookmarkBarVisibility } from '../../../core/browser/DesktopBookmarkBarVisibility';
 import { resolveBrowserDesktopMenuShortcutLabel } from '../../../core/browser/BrowserDesktopMenuShortcutCatalog';
@@ -52,13 +54,13 @@ import {
 } from '../../../core/theme/BrowserThemeStorageKeys';
 import { AiraIcon } from '../common/AiraIcon';
 
-const FLYOUT_COLUMN_WIDTH_VP: number =
-  BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_WIDTH_VP + BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_GAP_VP;
 const FLYOUT_DIVIDER_MARGIN_VP: number = 4;
 
 @Component
 struct BrowserLargeScreenOverflowFlyoutPanel {
   @Prop maxHeightVp: number = 320;
+  @Prop columnWidthVp: number = BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_WIDTH_VP;
+  private readonly scroller: Scroller = new Scroller();
   onVerticalScroll: (offset: number) => void = (_offset: number): void => {};
   @BuilderParam content: () => void = this.emptyContent;
   @StorageProp(BROWSER_THEME_STORAGE_SURFACE_BACKGROUND_KEY)
@@ -66,7 +68,7 @@ struct BrowserLargeScreenOverflowFlyoutPanel {
 
   build() {
     Column() {
-      Scroll() {
+      Scroll(this.scroller) {
         Column() {
           this.content()
         }
@@ -78,7 +80,7 @@ struct BrowserLargeScreenOverflowFlyoutPanel {
           bottom: BROWSER_DESKTOP_MENU_VERTICAL_INSET_VP
         })
       }
-      .width(BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_WIDTH_VP)
+      .width(this.columnWidthVp)
       .constraintSize({ maxHeight: this.maxHeightVp })
       .scrollable(ScrollDirection.Vertical)
       .scrollBar(BarState.Auto)
@@ -86,11 +88,11 @@ struct BrowserLargeScreenOverflowFlyoutPanel {
       .align(Alignment.Top)
       .clip(true)
       .borderRadius(BROWSER_DESKTOP_MENU_CORNER_RADIUS_VP)
-      .onScroll((_xOffset: number, yOffset: number): void => {
-        this.onVerticalScroll(yOffset);
+      .onDidScroll((): void => {
+        this.onVerticalScroll(this.scroller.offset()?.yOffset ?? 0);
       })
     }
-    .width(BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_WIDTH_VP)
+    .width(this.columnWidthVp)
     .backgroundColor(this.storedSurfaceBackgroundColor)
     .borderRadius(BROWSER_DESKTOP_MENU_CORNER_RADIUS_VP)
     .clip(false)
@@ -112,8 +114,10 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
   @Prop @Watch('handleKindChanged') kind: string = '';
   @Prop @Watch('handlePrivateModeChanged') privateMode: boolean = false;
   @Prop canAddBookmark: boolean = false;
-  @Prop maxHeightVp: number = 320;
-  onColumnCountChange: (count: number) => void = (_count: number): void => {};
+  @Prop @Watch('resetBookmarkPath') maxHeightVp: number = 320;
+  @Prop columnWidthVp: number = BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_WIDTH_VP;
+  @Prop @Watch('resetBookmarkPath') columnLimit: number = 1;
+  @Prop triggerTopVp: number = 0;
   onHoverChange: (hovered: boolean) => void = (_hovered: boolean): void => {};
   onOpenHistory: (item: BrowserLargeScreenOverflowHistoryItem) => void =
     (_item: BrowserLargeScreenOverflowHistoryItem): void => {};
@@ -153,18 +157,18 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
   @State private hoveredBookmarkId: string = '';
   @State private hoveredHistoryId: string = '';
   @State private hoveredCommand: string = '';
-  @State private bookmarkRevision: number = 0;
   private prepareVersion: number = 0;
-  private columnScrollOffsets: number[] = [];
+  private readonly folderHover: DesktopMenuHover = new DesktopMenuHover();
+  private readonly columnScrollOffsets: Map<string, number> = new Map<string, number>();
 
   aboutToAppear(): void {
     this.bookmarkBarChecked = this.storedBookmarkBarVisible;
-    this.publishColumnCount();
     void this.prepare();
   }
 
   aboutToDisappear(): void {
     this.prepareVersion += 1;
+    this.folderHover.cancel();
   }
 
   build() {
@@ -177,6 +181,9 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
     }
     .alignItems(VerticalAlign.Top)
     .onHover((hovered: boolean): void => {
+      if (!hovered) {
+        this.folderHover.cancel();
+      }
       this.onHoverChange(hovered);
     })
   }
@@ -184,7 +191,7 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
   @Builder
   private buildHistoryColumn() {
     Column() {
-      BrowserLargeScreenOverflowFlyoutPanel({ maxHeightVp: this.maxHeightVp }) {
+      BrowserLargeScreenOverflowFlyoutPanel({ maxHeightVp: this.maxHeightVp, columnWidthVp: this.columnWidthVp }) {
         this.buildHistoryHeader()
         this.buildDivider()
         if (this.historyItems.length === 0) {
@@ -195,24 +202,24 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
         }, (item: BrowserLargeScreenOverflowHistoryItem) => item.id)
       }
     }
-    .width(FLYOUT_COLUMN_WIDTH_VP)
+    .width(this.columnWidthVp + BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_GAP_VP)
     .padding({ right: BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_GAP_VP })
     .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   private buildBookmarkColumns() {
-    ForEach(this.bookmarkColumnParentIds(), (parentId: string) => {
+    ForEach(visibleBookmarkColumns(this.toolbarRootId(), this.bookmarkPath, this.columnLimit), (parentId: string) => {
       this.buildBookmarkColumn(parentId)
-    }, (parentId: string) =>
-      `${this.bookmarkRevision}:${this.storedBookmarkStatsVersion}:${this.bookmarkBarChecked ? 1 : 0}:${parentId}:${this.columnOffset(parentId)}`)
+    }, (parentId: string) => parentId)
   }
 
   @Builder
   private buildBookmarkColumn(parentId: string) {
     Column() {
       BrowserLargeScreenOverflowFlyoutPanel({
-        maxHeightVp: this.maxHeightVp,
+        maxHeightVp: Math.max(1, this.maxHeightVp - this.columnOffset(parentId)),
+        columnWidthVp: this.columnWidthVp,
         onVerticalScroll: (offset: number): void => {
           this.rememberColumnScroll(parentId, offset);
         }
@@ -220,16 +227,20 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
         if (this.isBookmarkRoot(parentId)) {
           this.buildBookmarkHeader()
           this.buildDivider()
+        } else if (this.columnDepth(parentId) >= this.columnLimit) {
+          this.buildCommandRow('browser.toolbar.back', $r('app.string.bottom_panel_back'), false, false, 'back')
+          this.buildDivider()
         }
         if (this.bookmarkItems(parentId).length === 0) {
           this.buildMessage(BROWSER_LARGE_SCREEN_OVERFLOW_BOOKMARK_EMPTY_MESSAGE)
         }
         ForEach(this.bookmarkItems(parentId), (item: BrowserLargeScreenOverflowBookmarkItem, rowIndex: number) => {
           this.buildBookmarkRow(parentId, item, rowIndex)
-        }, (item: BrowserLargeScreenOverflowBookmarkItem) => item.id)
+        }, (item: BrowserLargeScreenOverflowBookmarkItem, index: number) =>
+          `${item.id}:${index}:${item.title}:${item.url}`)
       }
     }
-    .width(FLYOUT_COLUMN_WIDTH_VP)
+    .width(this.columnWidthVp + BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_GAP_VP)
     .margin({ top: this.columnOffset(parentId) })
     .padding({ right: BROWSER_LARGE_SCREEN_OVERFLOW_FLYOUT_GAP_VP })
     .alignItems(HorizontalAlign.Start)
@@ -299,7 +310,7 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
       if (item.folder) {
-        SymbolGlyph($r('sys.symbol.chevron_right'))
+        SymbolGlyph($r('sys.symbol.chevron_left'))
           .fontSize(12)
           .fontColor([this.storedSecondaryTextColor])
       }
@@ -310,7 +321,8 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
       left: BROWSER_DESKTOP_MENU_ITEM_HORIZONTAL_PADDING_VP,
       right: BROWSER_DESKTOP_MENU_ITEM_HORIZONTAL_PADDING_VP
     })
-    .backgroundColor(this.hoveredBookmarkId === item.id ? this.storedPageBackgroundColor : Color.Transparent)
+    .backgroundColor(this.menuRowBackground(this.hoveredBookmarkId === item.id ||
+      this.bookmarkPath[this.columnDepth(parentId)] === item.id))
     .borderRadius(BROWSER_DESKTOP_MENU_ITEM_CORNER_RADIUS_VP)
     .clip(true)
     .hoverEffect(HoverEffect.None)
@@ -370,8 +382,12 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
       this.hoveredCommand = hovered
         ? command
         : (this.hoveredCommand === command ? '' : this.hoveredCommand);
-      if (hovered) {
-        this.retainFolderDepth(0);
+      if (hovered && command !== 'back') {
+        this.folderHover.schedule((): void => {
+          if (this.hoveredCommand === command) {
+            this.retainFolderDepth(0);
+          }
+        }, true);
       }
     })
     .onClick((): void => {
@@ -423,28 +439,40 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
 
   private handleKindChanged(): void {
     this.hoveredHistoryId = '';
-    this.hoveredCommand = '';
-    if (this.kind !== 'bookmarks') {
-      this.bookmarkPath = [];
-      this.bookmarkColumnOffsets = [];
-      this.hoveredBookmarkId = '';
-    }
-    this.publishColumnCount();
+    this.resetBookmarkPath();
     if (this.kind.length > 0) {
       void this.prepare();
     }
   }
 
   private handlePrivateModeChanged(): void {
-    this.bookmarkPath = [];
-    this.bookmarkColumnOffsets = [];
-    this.hoveredBookmarkId = '';
-    this.publishColumnCount();
+    this.historyItems = [];
+    this.historyReady = false;
+    this.resetBookmarkPath();
     void this.prepare();
   }
 
+  private resetBookmarkPath(): void {
+    this.folderHover.cancel();
+    this.bookmarkPath = [];
+    this.bookmarkColumnOffsets = [];
+    this.columnScrollOffsets.clear();
+    this.hoveredBookmarkId = '';
+    this.hoveredCommand = '';
+  }
+
   private handleBookmarkStatsChanged(): void {
-    this.bookmarkRevision += 1;
+    this.folderHover.cancel();
+    let parentId = this.toolbarRootId();
+    for (let i = 0; i < this.bookmarkPath.length; i++) {
+      const folderId = this.bookmarkPath[i];
+      if (!this.bookmarkItems(parentId).some((item: BrowserLargeScreenOverflowBookmarkItem): boolean =>
+        item.id === folderId && item.folder)) {
+        this.retainFolderDepth(i);
+        break;
+      }
+      parentId = folderId;
+    }
   }
 
   private menuRowBackground(hovered: boolean): ResourceColor {
@@ -452,6 +480,11 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
   }
 
   private dispatchCommand(command: string): void {
+    this.folderHover.cancel();
+    if (command === 'back') {
+      this.retainFolderDepth(Math.max(0, this.bookmarkPath.length - 1));
+      return;
+    }
     if (command === 'add') {
       this.onAddBookmark();
       return;
@@ -500,17 +533,33 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
     rowIndex: number,
     hovered: boolean
   ): void {
-    this.hoveredBookmarkId = hovered
-      ? item.id
-      : (this.hoveredBookmarkId === item.id ? '' : this.hoveredBookmarkId);
     if (!hovered) {
+      if (this.hoveredBookmarkId === item.id) {
+        this.hoveredBookmarkId = '';
+        this.folderHover.cancel();
+      }
       return;
     }
-    if (item.folder) {
-      this.openFolder(this.columnDepth(parentId), item.id, this.resolveSubmenuTop(parentId, item.id, rowIndex));
+    this.folderHover.cancel();
+    this.hoveredBookmarkId = item.id;
+    const depth = this.columnDepth(parentId);
+    // Replacing the column under a stationary pointer can open an entire chain by accident.
+    if (depth + 1 >= this.columnLimit || this.bookmarkPath[depth] === item.id) {
       return;
     }
-    this.retainFolderDepth(this.columnDepth(parentId));
+    const replacing = this.bookmarkPath.length > depth;
+    if (item.folder || replacing) {
+      this.folderHover.schedule((): void => {
+        if (this.hoveredBookmarkId !== item.id) {
+          return;
+        }
+        if (item.folder) {
+          this.openFolder(depth, item.id, this.resolveSubmenuTop(parentId, item.id, rowIndex));
+        } else {
+          this.retainFolderDepth(depth);
+        }
+      }, replacing);
+    }
   }
 
   private handleBookmarkClick(
@@ -518,11 +567,16 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
     item: BrowserLargeScreenOverflowBookmarkItem,
     rowIndex: number
   ): void {
+    this.folderHover.cancel();
     if (item.folder) {
       this.openFolder(this.columnDepth(parentId), item.id, this.resolveSubmenuTop(parentId, item.id, rowIndex));
       return;
     }
-    this.onOpenBookmark(item);
+    const current = this.bookmarkItems(parentId).find((row: BrowserLargeScreenOverflowBookmarkItem): boolean =>
+      row.id === item.id && !row.folder);
+    if (current !== undefined) {
+      this.onOpenBookmark(current);
+    }
   }
 
   private async prepare(): Promise<void> {
@@ -530,7 +584,10 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
     this.prepareVersion = version;
     const privateMode = this.privateMode;
     try {
-      await sharedBookmarkRepository.initialize();
+      if (this.kind === 'bookmarks') {
+        await sharedBookmarkRepository.initialize();
+        return;
+      }
       if (!privateMode) {
         await sharedHistoryRepository.initialize();
         await sharedHistoryRepository.refreshPreview(BROWSER_LARGE_SCREEN_OVERFLOW_HISTORY_LIMIT);
@@ -553,12 +610,6 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
       BROWSER_LARGE_SCREEN_OVERFLOW_HISTORY_LIMIT
     );
     this.historyReady = true;
-    this.bookmarkRevision += 1;
-  }
-
-  private publishColumnCount(): void {
-    const count = this.kind === 'history' ? 1 : (this.kind === 'bookmarks' ? 1 + this.bookmarkPath.length : 0);
-    this.onColumnCountChange(count);
   }
 
   private bookmarkScope(): BookmarkStorageScope {
@@ -573,15 +624,6 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
     return parentId === this.toolbarRootId();
   }
 
-  private bookmarkColumnParentIds(): string[] {
-    const ids: string[] = [];
-    for (let index = this.bookmarkPath.length - 1; index >= 0; index -= 1) {
-      ids.push(this.bookmarkPath[index]);
-    }
-    ids.push(this.toolbarRootId());
-    return ids;
-  }
-
   private columnDepth(parentId: string): number {
     if (this.isBookmarkRoot(parentId)) {
       return 0;
@@ -591,8 +633,7 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
   }
 
   private bookmarkItems(parentId: string): BrowserLargeScreenOverflowBookmarkItem[] {
-    const refreshToken = this.bookmarkRevision + this.storedBookmarkStatsVersion;
-    if (refreshToken < 0) {
+    if (this.storedBookmarkStatsVersion < 0) {
       return [];
     }
     const scope = this.bookmarkScope();
@@ -619,47 +660,30 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
   }
 
   private openFolder(depth: number, folderId: string, topVp: number): void {
-    const sameFolder = this.bookmarkPath.length > depth && this.bookmarkPath[depth] === folderId;
-    if (!sameFolder) {
-      const next: string[] = [];
-      for (let index = 0; index < depth && index < this.bookmarkPath.length; index += 1) {
-        next.push(this.bookmarkPath[index]);
-      }
-      next.push(folderId);
-      this.bookmarkPath = next;
-      this.publishColumnCount();
+    if (this.bookmarkPath[depth] === folderId) {
+      return;
     }
-    this.writeColumnOffset(depth, topVp);
+    if (depth >= this.columnLimit - 1) {
+      this.columnScrollOffsets.delete(depth === 0 ? this.toolbarRootId() : this.bookmarkPath[depth - 1]);
+    }
+    this.bookmarkPath.slice(depth).forEach((id: string): void => { this.columnScrollOffsets.delete(id); });
+    this.bookmarkColumnOffsets = this.bookmarkColumnOffsets.slice(0, depth).concat([topVp]);
+    this.bookmarkPath = this.bookmarkPath.slice(0, depth).concat([folderId]);
   }
 
   private retainFolderDepth(depth: number): void {
     if (this.bookmarkPath.length <= depth) {
       return;
     }
-    const next: string[] = [];
-    for (let index = 0; index < depth; index += 1) {
-      next.push(this.bookmarkPath[index]);
-    }
-    this.bookmarkPath = next;
+    this.bookmarkPath.slice(depth).forEach((id: string): void => { this.columnScrollOffsets.delete(id); });
+    this.bookmarkPath = this.bookmarkPath.slice(0, depth);
     this.bookmarkColumnOffsets = this.bookmarkColumnOffsets.slice(0, depth);
-    this.publishColumnCount();
-  }
-
-  private writeColumnOffset(depth: number, topVp: number): void {
-    const next: number[] = [];
-    for (let index = 0; index < depth && index < this.bookmarkColumnOffsets.length; index += 1) {
-      next.push(this.bookmarkColumnOffsets[index]);
-    }
-    next.push(topVp);
-    if (next.length === this.bookmarkColumnOffsets.length && next[depth] === this.bookmarkColumnOffsets[depth]) {
-      return;
-    }
-    this.bookmarkColumnOffsets = next;
   }
 
   private columnOffset(parentId: string): number {
     if (this.isBookmarkRoot(parentId)) {
-      return 0;
+      const header = this.headerRowCount() * BROWSER_DESKTOP_MENU_ITEM_HEIGHT_VP + BROWSER_DESKTOP_MENU_DIVIDER_BLOCK_VP;
+      return alignDesktopSubmenuTop(this.triggerTopVp, this.estimateSubmenuHeight(parentId) + header, this.maxHeightVp);
     }
     const index = this.bookmarkPath.indexOf(parentId);
     if (index < 0 || index >= this.bookmarkColumnOffsets.length) {
@@ -669,11 +693,14 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
   }
 
   private resolveSubmenuTop(parentId: string, folderId: string, rowIndex: number): number {
+    if (this.columnDepth(parentId) + 1 >= this.columnLimit) {
+      return 0;
+    }
     const rowTop = desktopSubmenuRowTop(
       this.columnOffset(parentId),
       this.columnLeadingVp(parentId),
       rowIndex,
-      this.columnScrollOffset(parentId)
+      this.columnScrollOffsets.get(parentId) ?? 0
     );
     return alignDesktopSubmenuTop(rowTop, this.estimateSubmenuHeight(folderId), this.maxHeightVp);
   }
@@ -697,21 +724,13 @@ export struct BrowserLargeScreenOverflowFlyoutHost {
   }
 
   private rememberColumnScroll(parentId: string, offset: number): void {
-    const index = this.isBookmarkRoot(parentId) ? 0 : this.bookmarkPath.indexOf(parentId) + 1;
-    if (index < 0) {
+    const previous = this.columnScrollOffsets.get(parentId) ?? 0;
+    if (offset === previous || !Number.isFinite(offset) ||
+      (!this.isBookmarkRoot(parentId) && !this.bookmarkPath.includes(parentId))) {
       return;
     }
-    while (this.columnScrollOffsets.length <= index) {
-      this.columnScrollOffsets.push(0);
-    }
-    this.columnScrollOffsets[index] = offset;
-  }
-
-  private columnScrollOffset(parentId: string): number {
-    const index = this.isBookmarkRoot(parentId) ? 0 : this.bookmarkPath.indexOf(parentId) + 1;
-    if (index < 0 || index >= this.columnScrollOffsets.length) {
-      return 0;
-    }
-    return this.columnScrollOffsets[index];
+    this.folderHover.cancel();
+    this.columnScrollOffsets.set(parentId, offset);
+    this.retainFolderDepth(this.columnDepth(parentId));
   }
 }

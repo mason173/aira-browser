@@ -14,7 +14,7 @@ import {
   PersonalizationSyncSettingsViewModel
 } from './PersonalizationSyncSettingsViewModel';
 import { WebdavProviderCatalog } from './WebdavProviderCatalog';
-import { SyncFailurePresentationService } from './SyncFailurePresentationService';
+import { SyncBookmarkFailurePresentation, SyncFailurePresentationService } from './SyncFailurePresentationService';
 import { AIRA_DISTRIBUTION_CAPABILITY_OWNER } from '../../common/config/AiraDistributionCapabilityOwner';
 
 export type SyncExperienceStatusKind = 'setup' | 'normal' | 'initializing' | 'syncing' | 'attention' | 'paused';
@@ -107,6 +107,7 @@ export interface SyncExperienceViewState {
   statusTitle: ResourceStr;
   statusMessage: ResourceStr;
   statusDetail: ResourceStr;
+  statusDiagnostics: string;
   goalLabel: ResourceStr;
   lastSyncLabel: ResourceStr;
   enabledPersonalizationItemCount: number;
@@ -153,6 +154,7 @@ export function createDefaultSyncExperienceViewState(): SyncExperienceViewState 
     statusTitle: $r('app.string.settings_sync_not_started'),
     statusMessage: $r('app.string.settings_sync_setup_message'),
     statusDetail: '',
+    statusDiagnostics: '',
     goalLabel: $r('app.string.settings_sync_unset'),
     lastSyncLabel: $r('app.string.settings_sync_last_never'),
     enabledPersonalizationItemCount: personalizationItems.filter(
@@ -199,6 +201,7 @@ export class SyncExperienceViewModel {
     const masterEnabled = hasConfiguredSync && !input.experienceState.suspended;
     const huaweiBookmarkInitializing = this.isHuaweiBookmarkInitializing(input.settings);
     const statusKind = this.resolveStatusKind(input, activeProvider, hasConfiguredSync, hasEnabledContent);
+    const bookmarkNotice = this.resolveStatusDetail(statusKind, input, activeProvider);
     return {
       hasActiveProvider: hasActiveProvider,
       hasConfiguredSync: hasConfiguredSync,
@@ -217,7 +220,8 @@ export class SyncExperienceViewModel {
         activeProvider,
         contentSelection
       ),
-      statusDetail: this.resolveStatusDetail(statusKind, input, activeProvider),
+      statusDetail: bookmarkNotice.summary,
+      statusDiagnostics: bookmarkNotice.diagnostics,
       goalLabel: this.resolveGoalLabelResource(activeProvider, input.settings),
       lastSyncLabel: this.formatLastSyncLabel(Math.max(
         resolveAiraSyncActiveProviderLastSuccessAt(input.settings),
@@ -388,6 +392,10 @@ export class SyncExperienceViewModel {
           : $r('app.string.settings_sync_attention_both');
       }
       if (bookmarkNeedsAttention) {
+        if (activeProvider === 'huawei_space' &&
+          this.findRuntimeState(input.settings, activeProvider)?.bookmark.failureStage === 'remote_commit') {
+          return $r('app.string.settings_sync_bookmark_fail_huawei_retained');
+        }
         return systemUpdateGuidance.length > 0
           ? $r('app.string.settings_sync_attention_bookmarks_update')
           : $r('app.string.settings_sync_attention_bookmarks');
@@ -542,12 +550,12 @@ export class SyncExperienceViewModel {
     kind: SyncExperienceStatusKind,
     input: SyncExperienceViewModelInput,
     activeProvider: AiraSyncRemoteKind
-  ): ResourceStr {
+  ): SyncBookmarkFailurePresentation {
     if (kind !== 'attention' || !this.bookmarkNeedsAttention(input, activeProvider)) {
-      return '';
+      return { summary: '', diagnostics: '' };
     }
     const state = this.findRuntimeState(input.settings, activeProvider);
-    return this.syncFailurePresentationService.buildBookmarkFailureResource({
+    return this.syncFailurePresentationService.buildBookmarkFailurePresentation({
       remoteKind: activeProvider,
       operationName: '书签同步',
       failure: state === undefined ? undefined : this.resolveRuntimeBookmarkFailure(state.bookmark)
@@ -602,7 +610,8 @@ export class SyncExperienceViewModel {
       return false;
     }
     const state = this.findRuntimeState(settings, 'huawei_space');
-    return state === undefined || (!state.bookmark.blocked && state.bookmark.lastSuccessAt <= 0);
+    return state === undefined || (!state.bookmark.blocked && state.bookmark.lastSuccessAt <= 0 &&
+      !this.isRuntimeUnhealthy(state.bookmark));
   }
 
   private hasAdditionalBackupAttention(settings: AiraSyncSettings): boolean {

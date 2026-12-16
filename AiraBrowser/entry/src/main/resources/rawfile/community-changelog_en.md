@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.9.14 (1000606)
+
+2026-12-16
+
+This update improves the layout of search suggestions and window dragging on desktop.
+
+- On phones, search suggestions have more space above and on both sides, with less space between rows.
+- In desktop mode, maximized windows follow the pointer more closely when you drag down from an empty area of the tab bar.
+
 ## 4.9.13 (1000605)
 
 2026-12-10

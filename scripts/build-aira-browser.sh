@@ -366,6 +366,7 @@ node "${SEARCH_SUGGESTION_RESPONSIVENESS_TEST}"
 node "${SYNC_DIAGNOSTICS_TEST}"
 node "${REPO_ROOT}/scripts/check-aira-web-browsing-performance.cjs"
 node "${HUAWEI_LOGIN_DIAGNOSTICS_TEST}"
+node "${REPO_ROOT}/scripts/check-aira-huawei-space-availability.cjs"
 node "${ACCOUNT_REFRESH_TEST}"
 node "${WEBDAV_LOCK_NULL_PLACEHOLDER_TEST}"
 node "${DIALOG_ACTION_LAYOUT_TEST}"
@@ -579,6 +580,10 @@ fi
 
 "${NODE_BIN}" "${SPLIT_TOOLBAR_FRAME_GUARD_SCRIPT}"
 "${NODE_BIN}" "${SPLIT_TOOLBAR_IMMERSION_FRAME_TEST}"
+"${NODE_BIN}" --test "${REPO_ROOT}/scripts/check-aira-viewport-transitions.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-top-scroll-transitions.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-top-window-transitions.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-top-immersion-motion.cjs"
 "${NODE_BIN}" "${TOOLBAR_SETTINGS_REFRESH_GUARD_SCRIPT}"
 "${NODE_BIN}" --test "${REPO_ROOT}/scripts/check-aira-window-title-drag.cjs"
 "${NODE_BIN}" "${REPO_ROOT}/scripts/check-aira-search-style-isolation.cjs"

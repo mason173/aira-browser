@@ -75,8 +75,13 @@ export class BookmarkManagementFeature {
     return this.bookmarksFeature.listPreviewChildren(parentId, limit);
   }
 
-  listDisplayChildren(parentId?: string): BookmarkNode[] {
+  listDisplayChildren(parentId?: string, view: 'grouped' | 'workspace' = 'grouped'): BookmarkNode[] {
     this.assertReadAllowed();
+    // Manual desktop drops must see the same interleaved folders and links as the bookmark bar.
+    if (view === 'workspace' && parentId !== undefined &&
+      sharedBookmarkSortPreferencesRepository.getMode(this.requireScope()) === 'manual') {
+      return this.bookmarksFeature.listStoredChildren(parentId);
+    }
     const nodes = this.bookmarksFeature.listDisplayChildren(parentId);
     // Keep the collection roots in their established navigation order.
     return parentId === undefined ? nodes : this.sortDisplayNodes(nodes);

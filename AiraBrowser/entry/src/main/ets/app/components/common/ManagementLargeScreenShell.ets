@@ -259,6 +259,7 @@ export struct ManagementLargeScreenShell {
   @Prop showSearch: boolean = true;
   @Prop contentRevision: number = 0;
   @Prop limitContentWidth: boolean = true;
+  sidebarScroller?: Scroller;
   @State private surfaceWidthVp: number = 0;
   @State private contentPaneWidthVp: number = 0;
   onSearchChange: (value: string) => void = (_value: string): void => {};
@@ -269,7 +270,7 @@ export struct ManagementLargeScreenShell {
   build() {
     Row({ space: 0 }) {
       if (this.showSidebar) {
-        Scroll() {
+        Scroll(this.sidebarScroller) {
           Column({ space: 2 }) {
             this.sidebar()
           }
