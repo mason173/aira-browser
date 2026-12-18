@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { test } = require('node:test');
+const { JSDOM } = require('jsdom');
 const ts = require('./lib/deveco-typescript.cjs');
 const root = path.resolve(__dirname, '../AiraBrowser/entry/src/main/ets');
 
@@ -27,6 +28,13 @@ function load(relative, dependencies = {}) {
 const runtimeModule = load('services/adblock/AdBlockCosmeticRuntimeScriptService');
 const adapterModule = load('services/adblock/AdBlockRustCosmeticResourceAdapterService');
 
+function loadInjectionModule() {
+  return load('services/adblock/AdBlockCosmeticInjectionService', {
+    './AdBlockCosmeticRuntimeScriptService': runtimeModule,
+    './AdBlockCosmeticDiscoveryRuntimeScriptService': load('services/adblock/AdBlockCosmeticDiscoveryRuntimeScriptService')
+  });
+}
+
 function fixture(options = {}) {
   const queries = [];
   const resources = {
@@ -43,6 +51,7 @@ function fixture(options = {}) {
   };
   const module = load('core/adblock/AdBlockDocumentStartCoordinator', {
     '@ohos.url': { default: { URL: { parseURL: value => new URL(value) } } },
+    '../../services/adblock/AdBlockCosmeticInjectionService': options.injectionModule ?? loadInjectionModule(),
     '../../services/adblock/AdBlockCosmeticRuntimeScriptService': runtimeModule,
     '../../services/adblock/AdBlockRustCosmeticResourceAdapterService': adapterModule,
     '../../services/adblock/AdBlockCosmeticDiscoveryRuntimeScriptService': {
@@ -133,6 +142,22 @@ test('early CSS does not install the procedural observer or reset an existing ru
   assert.doesNotMatch(page.style().textContent, /deferred/);
 });
 
+test('cleanup leaves fresh documents untouched and restores an existing runtime once', () => {
+  const service = new runtimeModule.AdBlockCosmeticRuntimeScriptService();
+  for (const url of ['https://passport.weibo.com/login', 'https://example.com/']) {
+    const page = documentAtStart(url);
+    const clear = () => vm.runInNewContext(service.buildClearScript(url), page.context);
+    clear();
+    assert.equal('__airaAdBlockCosmeticRuntime' in page.context.window, false);
+    let cleaned = 0;
+    page.context.window.__airaAdBlockCosmeticRuntime = { restore() { cleaned++; } };
+    clear();
+    clear();
+    assert.equal(cleaned, 1);
+    assert.equal(page.context.window.__airaAdBlockCosmeticRuntime, null);
+  }
+});
+
 test('late completion from the previous URL cannot replace or clear the new page runtime', () => {
   const service = new runtimeModule.AdBlockCosmeticRuntimeScriptService();
   const page = documentAtStart('https://example.com/new');
@@ -154,4 +179,117 @@ test('a failed scriptlet remains eligible for the native page-end fallback', () 
   assert.notEqual(page.context.window.__airaAdBlockRustScriptletsInstalled, true);
   vm.runInNewContext(service.buildInjectedScriptExecutionScript('window.ok = true'), page.context);
   assert.equal(page.context.window.__airaAdBlockRustScriptletsInstalled, true);
+});
+
+function pageWithReports(t) {
+  const url = 'https://example.test/article';
+  const { window } = new JSDOM('<main></main>', { url, runScripts: 'outside-only' });
+  t.after(() => {
+    window.__airaManualElementHideObserver?.disconnect();
+    window.__airaAdBlockCosmeticRuntime?.observer?.disconnect();
+    window.close();
+  });
+  const reports = [], timers = [];
+  window.setTimeout = callback => timers.push(callback);
+  const send = type => payload => reports.push({ type, ...JSON.parse(payload) });
+  return { window, url, reports,
+    attach() {
+      window.__airaUserScriptNativeBridge = {
+        adBlockCosmeticHidden: send('cosmetic'), adBlockManualHidden: send('manual')
+      };
+    },
+    async addSlot() {
+      const slot = window.document.createElement('aside');
+      slot.className = 'slot';
+      window.document.body.appendChild(slot);
+      await Promise.resolve();
+      for (const callback of timers.splice(0)) callback();
+      return slot;
+    }
+  };
+}
+
+test('manual and cosmetic mutations report directly to the bridge available at event time', async t => {
+  const { ManualElementHideRuntimeScriptService } = load('services/adblock/ManualElementHideRuntimeScriptService');
+  const cosmetic = new runtimeModule.AdBlockCosmeticRuntimeScriptService();
+  for (const type of ['manual', 'cosmetic']) {
+    const p = pageWithReports(t);
+    p.window.eval(type === 'manual' ?
+      new ManualElementHideRuntimeScriptService().buildApplyRulesScript(['.slot'], p.url) :
+      cosmetic.buildInjectionScript([{ action: 'hide', selector: '.slot', value: '', procedural: false }], [], p.url));
+    p.attach();
+    const slot = await p.addSlot();
+    assert.equal(slot.style.display, 'none');
+    assert.deepEqual(p.reports.map(r => [r.type, r.phase, r.count, r.pageUrl]), [[type, 'mutation', 1, p.url]]);
+    if (type === 'cosmetic') {
+      p.window.eval(cosmetic.buildClearScript(p.url));
+      assert.equal(slot.style.display, '');
+    }
+  }
+});
+
+test('both click guards report hidden rectangles and stop guarding after cleanup', t => {
+  const { AdBlockInteractionGuardRuntimeScriptService } = load('services/adblock/AdBlockInteractionGuardRuntimeScriptService');
+  const cosmetic = new runtimeModule.AdBlockCosmeticRuntimeScriptService();
+  for (const earlyGuard of [true, false]) {
+    const p = pageWithReports(t);
+    if (earlyGuard) p.window.eval(new AdBlockInteractionGuardRuntimeScriptService().buildDocumentStartScript());
+    p.window.eval(cosmetic.buildInjectionScript([{ action: 'hide', selector: '.slot', value: '', procedural: false }], [], p.url));
+    p.window.__airaAdBlockCosmeticRuntime.hiddenClickRects.push({ left: 0, top: 0, right: 30, bottom: 30 });
+    const click = () => p.window.document.body.dispatchEvent(new p.window.MouseEvent('click', {
+      bubbles: true, cancelable: true, clientX: 10, clientY: 10
+    }));
+    p.attach();
+    assert.equal(click(), false);
+    assert.deepEqual(p.reports.map(r => [r.type, r.phase, r.hiddenClickRectCount]), [['cosmetic', 'guarded_click', 1]]);
+    p.window.eval(cosmetic.buildClearScript(p.url));
+    assert.equal(click(), true);
+    assert.equal(p.reports.length, 1);
+  }
+});
+
+test('disabled filtering skips empty dispatches only until the first possible document-start installation', async t => {
+  const injectionModule = loadInjectionModule();
+  const p = pageWithReports(t);
+  const service = new injectionModule.AdBlockCosmeticInjectionService();
+  let dispatches = 0;
+  const controller = { async runJavaScript(script) { dispatches++; return p.window.eval(script); } };
+  const start = enabled => {
+    const f = fixture({ enabled, injectionModule, tab: { url: p.url } });
+    for (const item of f.provider.buildForTab(f.tab)) p.window.eval(item.script);
+  };
+  const style = () => p.window.document.getElementById('aira-adblock-cosmetic-style');
+  start(false);
+  await service.clearForPage(controller, p.url);
+  await service.clearForPage(controller, p.url);
+  assert.equal(dispatches, 0);
+  for (let cycle = 0; cycle < 2; cycle++) {
+    start(true);
+    assert.ok(style());
+    start(false);
+    await service.clearForPage(controller, p.url);
+    assert.equal(style(), null);
+  }
+});
+
+test('late filtering can be cleared after controller handoff, without a document-start registration', async t => {
+  for (const mode of ['rules', 'discovery']) {
+    const { AdBlockCosmeticInjectionService } = loadInjectionModule();
+    const injection = new AdBlockCosmeticInjectionService();
+    const cleanup = new AdBlockCosmeticInjectionService();
+    const p = pageWithReports(t);
+    const controller = { async runJavaScript(script) { return p.window.eval(script); } };
+    p.window.document.querySelector('main').className = 'slot';
+    if (mode === 'rules') {
+      await injection.injectForPage(controller, p.url, { rules: [], cssSelectors: ['.slot'], skipped: false }, true);
+    } else {
+      p.window.__airaUserScriptNativeBridge = { adBlockCosmeticQuery: () => JSON.stringify({
+        ready: true, enabled: true, pageUrl: p.url, cssSelectors: ['.slot'], injectedScript: ''
+      }) };
+      await injection.installDiscoveryForPage(controller);
+    }
+    assert.match(p.window.document.querySelector('style').textContent, /\.slot/);
+    await cleanup.clearForPage(controller, p.url);
+    assert.equal(p.window.document.querySelector('style'), null);
+  }
 });

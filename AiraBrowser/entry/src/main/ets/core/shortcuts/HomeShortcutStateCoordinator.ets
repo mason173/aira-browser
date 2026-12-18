@@ -203,6 +203,7 @@ interface HomeShortcutPersistWaiter {
 
 interface HomeShortcutPersistBatch {
   scenarioId: string;
+  expected: ShortcutRecord[];
   shortcuts: ShortcutRecord[];
   waiters: HomeShortcutPersistWaiter[];
 }
@@ -828,6 +829,7 @@ export class HomeShortcutStateCoordinator {
     }
     this.nextLoadGeneration();
     const nextShortcuts = this.logicService.normalizeListPositions(result.shortcuts);
+    const expected = this.shortcuts;
     this.executeEffect({ type: 'dismiss_context_menu' });
     this.shortcuts = nextShortcuts;
     if (policy.bumpLayoutVersion) {
@@ -838,10 +840,11 @@ export class HomeShortcutStateCoordinator {
     if (policy.refreshIcons) {
       this.resolveIcons();
     }
-    return this.enqueuePersist(nextShortcuts, policy.notifyMoveFailure).then(() => true);
+    return this.enqueuePersist(expected, nextShortcuts, policy.notifyMoveFailure).then(() => true);
   }
 
   private enqueuePersist(
+    expected: ShortcutRecord[],
     shortcuts: ShortcutRecord[],
     notifyMoveFailure: boolean
   ): Promise<void> {
@@ -856,11 +859,13 @@ export class HomeShortcutStateCoordinator {
       const lastIndex = this.persistQueue.length - 1;
       const lastBatch = lastIndex >= 0 ? this.persistQueue[lastIndex] : undefined;
       if (lastBatch !== undefined && lastBatch.scenarioId === scenarioId) {
+        // Coalesced edits all depend on the first view in this pending batch.
         lastBatch.shortcuts = snapshot;
         lastBatch.waiters.push(waiter);
       } else {
         this.persistQueue.push({
           scenarioId: scenarioId,
+          expected: expected,
           shortcuts: snapshot,
           waiters: [waiter]
         });
@@ -883,7 +888,7 @@ export class HomeShortcutStateCoordinator {
           continue;
         }
         try {
-          await this.persistHomeShortcutTree(batch.scenarioId, batch.shortcuts);
+          await this.persistHomeShortcutTree(batch);
           this.resolveWaiters(batch.waiters);
         } catch (error) {
           const normalizedError = this.normalizeThrowable(error);
@@ -905,13 +910,11 @@ export class HomeShortcutStateCoordinator {
     }
   }
 
-  private persistHomeShortcutTree(
-    scenarioId: string,
-    shortcuts: ShortcutRecord[]
-  ): Promise<ShortcutRecord[]> {
+  private persistHomeShortcutTree(batch: HomeShortcutPersistBatch): Promise<ShortcutRecord[]> {
     return sharedShortcutRepository.replaceScenarioShortcuts({
-      scenarioId: scenarioId,
-      shortcuts: this.logicService.normalizeListPositions(shortcuts)
+      scenarioId: batch.scenarioId,
+      expected: batch.expected,
+      shortcuts: this.logicService.normalizeListPositions(batch.shortcuts)
     });
   }
 

@@ -150,6 +150,7 @@ interface BrowserTabPreviewImageSize {
 }
 
 interface BrowserTabPreviewBackgroundPersistContext {
+  notifyChanged?: () => void;
   runId: number;
   signature: string;
   capturedAt: number;
@@ -172,6 +173,8 @@ export class BrowserTabPreviewCoordinator {
   private readonly imageLeaseStore: BrowserTabPreviewImageLeaseStore = new BrowserTabPreviewImageLeaseStore();
   private previewEntries: Record<string, BrowserTabPreviewCacheEntry | undefined> = {};
   private activeCaptureTasks: Record<string, Promise<boolean> | undefined> = {};
+  private readonly previewWrites: Map<string, Promise<void>> = new Map();
+  private previewClear: Promise<void> = Promise.resolve();
   private activeCaptureRunIds: Record<string, number | undefined> = {};
   private nextCaptureRunId: number = 0;
   private transitionLockedTabIds: Record<string, boolean | undefined> = {};
@@ -616,7 +619,7 @@ export class BrowserTabPreviewCoordinator {
     this.tabPrivacyBoundaries[tab.id] = this.isSessionEphemeralTab(tab);
     // Drop a capture that started before this visible-surface image. Otherwise a
     // slow webPageSnapshot of the document top finishes later and replaces it.
-    this.invalidateActiveCaptureRun(tab.id);
+    const runId = this.createCaptureRunId(tab.id);
     const existing = this.previewEntries[tab.id];
     const normalizedTransitionSource = this.normalizeTransitionSource(transitionSource);
     if (normalizedTransitionSource === undefined) {
@@ -624,11 +627,10 @@ export class BrowserTabPreviewCoordinator {
       return false;
     }
     const source = normalizedTransitionSource.captureSource;
-    const result = await this.cacheStore.savePreviewImageWithStats(
-      pixelMap,
-      `${tab.id}-shared`,
-      normalizedTransitionSource
-    );
+    const result = await this.saveCurrentSnapshot(tab.id, runId, pixelMap, normalizedTransitionSource);
+    if (result === undefined || !this.isCurrentCaptureRun(tab.id, runId)) {
+      return false;
+    }
     const sharedUri = result.uri?.trim() ?? '';
     if (sharedUri.length <= 0) {
       this.updateFailure(tab.id, `${source}-shared-persist-failed`);
@@ -870,17 +872,7 @@ export class BrowserTabPreviewCoordinator {
   async removeTab(tabId: string): Promise<boolean> {
     this.transitionLockedTabIds[tabId] = undefined;
     this.tabPrivacyBoundaries[tabId] = undefined;
-    this.activeCaptureRunIds[tabId] = undefined;
-    const removedPersisted = await this.cacheStore.removePreviewImage(tabId);
-    const current = this.previewEntries[tabId];
-    if (current === undefined) {
-      return removedPersisted;
-    }
-    if (current.sharedSnapshotPixelMap !== undefined) {
-      await this.releaseCachedPixelMap(current.sharedSnapshotPixelMap, tabId, current.captureSource ?? 'memory');
-    }
-    this.previewEntries[tabId] = undefined;
-    return true;
+    return this.removeCachedPreview(tabId);
   }
 
   async removeSessionEphemeralPreviews(tabIds: string[]): Promise<boolean> {
@@ -891,7 +883,7 @@ export class BrowserTabPreviewCoordinator {
         continue;
       }
       this.tabPrivacyBoundaries[tabId] = true;
-      if (await this.removePrivatePreviewCache(tabId)) {
+      if (await this.removeCachedPreview(tabId)) {
         changed = true;
       }
     }
@@ -902,7 +894,11 @@ export class BrowserTabPreviewCoordinator {
     this.transitionLockedTabIds = {};
     this.tabPrivacyBoundaries = {};
     this.activeCaptureRunIds = {};
-    const removedPersisted = await this.cacheStore.clearAllPreviewImages();
+    const writes = Array.from(this.previewWrites.values());
+    writes.push(this.previewClear);
+    const clear = Promise.all(writes).then(() => this.cacheStore.clearAllPreviewImages());
+    this.previewClear = clear.then(() => undefined, () => undefined);
+    this.previewWrites.clear();
     const changed = Object.keys(this.previewEntries).length > 0;
     Object.keys(this.previewEntries).forEach((tabId: string) => {
       const current = this.previewEntries[tabId];
@@ -911,6 +907,7 @@ export class BrowserTabPreviewCoordinator {
       }
     });
     this.previewEntries = {};
+    const removedPersisted = await clear;
     return changed || removedPersisted;
   }
 
@@ -934,7 +931,8 @@ export class BrowserTabPreviewCoordinator {
           if (current?.sharedSnapshotPixelMap !== undefined) {
             void this.releaseCachedPixelMap(current.sharedSnapshotPixelMap, tabId, current.captureSource ?? 'memory');
           }
-          void this.cacheStore.removePreviewImage(tabId);
+          this.invalidateActiveCaptureRun(tabId);
+          void this.removePreviewAfterWrites(tabId);
           return;
         }
         nextEntries[tabId] = this.previewEntries[tabId];
@@ -999,14 +997,16 @@ export class BrowserTabPreviewCoordinator {
   adoptExternalTransitionSnapshot(
     tab: BrowserTabState,
     pixelMap: image.PixelMap,
-    transitionSource: BrowserTabPreviewTransitionSource
-  ): void {
+    transitionSource: BrowserTabPreviewTransitionSource,
+    notifyChanged?: () => void
+  ): boolean {
     const normalizedTransitionSource = this.normalizeTransitionSource(transitionSource);
     if (normalizedTransitionSource === undefined) {
       this.updateFailure(tab.id, 'external-transition-source-invalid');
       void this.releaseCachedPixelMap(pixelMap, tab.id, 'external-transition-source-invalid');
-      return;
+      return false;
     }
+    this.tabPrivacyBoundaries[tab.id] = this.isSessionEphemeralTab(tab);
     const existing = this.previewEntries[tab.id];
     if (existing?.sharedSnapshotPixelMap !== undefined && existing.sharedSnapshotPixelMap !== pixelMap) {
       void this.releaseCachedPixelMap(existing.sharedSnapshotPixelMap, tab.id,
@@ -1037,14 +1037,18 @@ export class BrowserTabPreviewCoordinator {
     if (this.shouldPersistTabPreview(tab)) {
       this.persistStoredSnapshotInBackground(tab, pixelMap, normalizedTransitionSource.captureSource, {
         runId: runId,
+        notifyChanged: notifyChanged,
         signature: signature,
         capturedAt: now,
         imageWidth: imageSize.width,
         imageHeight: imageSize.height,
         transitionSource: normalizedTransitionSource
       });
+    } else {
+      notifyChanged?.();
     }
     this.captureCacheDirectoryStatsInBackground();
+    return true;
   }
 
   private async runScheduledCapture(
@@ -1167,6 +1171,51 @@ export class BrowserTabPreviewCoordinator {
     return true;
   }
 
+  private async enqueuePreviewWrite<T>(tabId: string, write: () => Promise<T>): Promise<T> {
+    const previous = this.previewWrites.get(tabId) ?? this.previewClear;
+    const operation = previous.then(write);
+    const settled = operation.then(() => undefined, () => undefined);
+    this.previewWrites.set(tabId, settled);
+    try {
+      return await operation;
+    } finally {
+      if (this.previewWrites.get(tabId) === settled) {
+        this.previewWrites.delete(tabId);
+      }
+    }
+  }
+
+  private removePreviewAfterWrites(tabId: string): Promise<boolean> {
+    return this.enqueuePreviewWrite(tabId, () => this.cacheStore.removePreviewImage(tabId));
+  }
+
+  // A later capture can replace the cache entry while ImagePacker is reading its
+  // pixels. Hold a reader lease through encoding and serialize files per tab so
+  // a late write cannot replace a newer thumbnail or outlive its cleanup.
+  private async saveCurrentSnapshot(
+    tabId: string,
+    runId: number,
+    pixelMap: image.PixelMap,
+    transitionSource: BrowserTabPreviewTransitionSource
+  ): Promise<BrowserTabPreviewPersistedImageStats | undefined> {
+    if (!this.imageLeaseStore.retain(pixelMap)) {
+      return undefined;
+    }
+    const scope = this.cacheScopeId;
+    try {
+      const result = await this.enqueuePreviewWrite(tabId,
+        async (): Promise<BrowserTabPreviewPersistedImageStats | undefined> => {
+          if (!this.isCurrentCaptureRun(tabId, runId) || scope !== this.cacheScopeId) {
+            return undefined;
+          }
+          return this.cacheStore.savePreviewImageWithStats(pixelMap, `${tabId}-shared`, transitionSource);
+        });
+      return scope === this.cacheScopeId ? result : undefined;
+    } finally {
+      await this.imageLeaseStore.releaseLease(pixelMap);
+    }
+  }
+
   private persistStoredSnapshotInBackground(
     tab: BrowserTabState,
     pixelMap: image.PixelMap,
@@ -1177,12 +1226,18 @@ export class BrowserTabPreviewCoordinator {
     if (transitionSource === undefined) {
       return;
     }
-    void this.cacheStore.savePreviewImageWithStats(pixelMap, `${tab.id}-shared`, transitionSource)
+    void this.saveCurrentSnapshot(tab.id, context.runId, pixelMap, transitionSource)
       .then((result) => {
+        if (result === undefined) {
+          return;
+        }
         const sharedUri = result.uri?.trim() ?? '';
         if (sharedUri.length <= 0) {
           hilog.warn(LOG_DOMAIN, LOG_TAG, 'background shared persist empty tab=%{public}s source=%{public}s',
             tab.id, source);
+          if (this.isCurrentCaptureRun(tab.id, context.runId)) {
+            context.notifyChanged?.();
+          }
           return;
         }
         this.applyBackgroundPersistedSharedSnapshot(tab, source, result, context);
@@ -1190,6 +1245,9 @@ export class BrowserTabPreviewCoordinator {
       .catch((error: Error) => {
         hilog.warn(LOG_DOMAIN, LOG_TAG, 'background shared persist failed tab=%{public}s source=%{public}s error=%{public}s',
           tab.id, source, JSON.stringify(error));
+        if (this.isCurrentCaptureRun(tab.id, context.runId)) {
+          context.notifyChanged?.();
+        }
       });
   }
 
@@ -1245,6 +1303,7 @@ export class BrowserTabPreviewCoordinator {
       failureReason: '',
       captureSource: source
     });
+    context.notifyChanged?.();
     hilog.info(LOG_DOMAIN, LOG_TAG,
       'background shared persist applied tab=%{public}s source=%{public}s uri=%{public}s bytes=%{public}d',
       tab.id, source, sharedUri, result.bytes);
@@ -1402,18 +1461,20 @@ export class BrowserTabPreviewCoordinator {
     }
   }
 
-  private async removePrivatePreviewCache(tabId: string): Promise<boolean> {
+  private async removeCachedPreview(tabId: string): Promise<boolean> {
     const normalizedTabId = tabId.trim();
     if (normalizedTabId.length <= 0) {
       return false;
     }
     this.transitionLockedTabIds[normalizedTabId] = undefined;
+    this.invalidateActiveCaptureRun(normalizedTabId);
     const current = this.previewEntries[normalizedTabId];
-    if (current?.sharedSnapshotPixelMap !== undefined) {
-      await this.releaseCachedPixelMap(current.sharedSnapshotPixelMap, normalizedTabId, current.captureSource ?? 'private-memory');
-    }
     this.previewEntries[normalizedTabId] = undefined;
-    const removedPersisted = await this.cacheStore.removePreviewImage(normalizedTabId);
+    const removal = this.removePreviewAfterWrites(normalizedTabId);
+    if (current?.sharedSnapshotPixelMap !== undefined) {
+      await this.releaseCachedPixelMap(current.sharedSnapshotPixelMap, normalizedTabId, current.captureSource ?? 'memory');
+    }
+    const removedPersisted = await removal;
     return current !== undefined || removedPersisted;
   }
 

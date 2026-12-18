@@ -17,6 +17,7 @@ import {
 } from '../../common/models/AiraSyncModels';
 import { BrowserDatabase } from '../../data/database/BrowserDatabase';
 import { AiraSyncConfigStore } from './AiraSyncConfigStore';
+import { sharedSyncRecoveryJournal, SyncRecoveryTask } from './SyncRecoveryJournal';
 import {
   AiraCloudHistoryRemoteStore,
   createAiraCloudHistoryRemoteStore,
@@ -164,7 +165,7 @@ export class HistorySyncService {
       return this.resolveAndRun(providerOverride, runMode);
     }
     const generation = this.identityGeneration;
-    const run = this.runInternal(identity, generation, runMode)
+    const run = this.runTracked(settings, identity, generation, runMode)
       .catch((error: Error): HistorySyncRunResult => {
         return this.buildFailureResult(error);
       })
@@ -181,10 +182,29 @@ export class HistorySyncService {
     return run;
   }
 
-  private async runInternal(
+  // Store a single in-flight marker. HTTP page positions and their acknowledgements
+  // already commit with the history rows, so the journal must not duplicate them.
+  private async runTracked(
+    settings: AiraSyncSettings,
     identity: HistorySyncIdentity,
     generation: number,
     runMode: HistorySyncProviderRunMode
+  ): Promise<HistorySyncRunResult> {
+    const task = await sharedSyncRecoveryJournal.open(settings, identity.provider, 'history');
+    this.assertRunIdentity(identity, generation);
+    const result = await this.runInternal(identity, generation, runMode, task);
+    this.assertRunIdentity(identity, generation);
+    if (result.ok) {
+      await task.complete();
+    }
+    return result;
+  }
+
+  private async runInternal(
+    identity: HistorySyncIdentity,
+    generation: number,
+    runMode: HistorySyncProviderRunMode,
+    task: SyncRecoveryTask
   ): Promise<HistorySyncRunResult> {
     const startedAt = Date.now();
     AiraSyncJankProbe.markExtra('history_run_start', `provider=${identity.provider} mode=${runMode}`);
@@ -199,7 +219,7 @@ export class HistorySyncService {
         clientId: identity.clientId,
         deviceName: identity.deviceName
       };
-      const result = await this.huaweiSpaceRunner.run(huaweiIdentity, runMode === 'ordinary');
+      const result = await this.huaweiSpaceRunner.run(huaweiIdentity, runMode === 'ordinary', task);
       this.assertRunIdentity(identity, generation);
       await this.refreshProjectionIfNeeded(result.appliedChangeCount);
       AiraSyncJankProbe.endExtra(
@@ -467,29 +487,32 @@ export class HistorySyncService {
     let state = initialState;
     let applied = 0;
     let firstPage = forceRestart || (state.bootstrapHead <= 0 && state.bootstrapAfterVisitId.length <= 0);
-    if (forceRestart) {
-      state = {
-        accountUid: identity.accountUid,
-        clientId: identity.clientId,
-        initialized: false,
-        cursor: 0,
-        bootstrapHead: 0,
-        bootstrapAfterUpdatedSeq: 0,
-        bootstrapAfterVisitId: '',
-        updatedAt: 0
-      };
-    }
+    let restarted = forceRestart;
     for (let page = 0; page < HISTORY_SYNC_MAX_NETWORK_ROUNDS; page += 1) {
       this.assertRunIdentity(identity, generation);
-      const response = await this.runHistoryRequest<HistorySyncBootstrapResponse>(identity, generation, () =>
-        remoteStore.bootstrap({
-          clientId: identity.clientId,
-          bootstrapHead: state.bootstrapHead > 0 ? state.bootstrapHead : undefined,
-          afterUpdatedSeq: state.bootstrapAfterUpdatedSeq > 0 ? state.bootstrapAfterUpdatedSeq : undefined,
-          afterVisitId: state.bootstrapAfterVisitId.length > 0 ? state.bootstrapAfterVisitId : undefined,
-          pageLimit: HISTORY_SYNC_BOOTSTRAP_PAGE_SIZE
-        })
-      );
+      let response: HistorySyncBootstrapResponse;
+      try {
+        response = await this.runHistoryRequest<HistorySyncBootstrapResponse>(identity, generation, () =>
+          remoteStore.bootstrap({
+            clientId: identity.clientId,
+            bootstrapHead: !firstPage && state.bootstrapHead > 0 ? state.bootstrapHead : undefined,
+            afterUpdatedSeq: !firstPage && state.bootstrapAfterUpdatedSeq > 0 ? state.bootstrapAfterUpdatedSeq : undefined,
+            afterVisitId: !firstPage && state.bootstrapAfterVisitId.length > 0 ? state.bootstrapAfterVisitId : undefined,
+            pageLimit: HISTORY_SYNC_BOOTSTRAP_PAGE_SIZE
+          })
+        );
+      } catch (error) {
+        // A restored server can explicitly reject an old page position. Keep the
+        // durable cursor, projection and outbox until a fresh first page commits.
+        if (firstPage || restarted || state.bootstrapHead <= 0 ||
+          !(error instanceof HistorySyncRemoteError) || error.code !== 'invalid_bootstrap_head' ||
+          error.status === 401 || error.status === 403 || error.status === 429) {
+          throw error as Error;
+        }
+        restarted = true;
+        firstPage = true;
+        continue;
+      }
       this.assertRunIdentity(identity, generation);
       applied += await this.database.applyHistorySyncBootstrap(
         identity.accountUid,

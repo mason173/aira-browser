@@ -1,6 +1,26 @@
 {
   "string": [
     {
+      "name": "settings_native_web_check",
+      "value": "微博原生测试"
+    },
+    {
+      "name": "settings_native_web_help",
+      "value": "此页与普通标签页共用 Cookie，跳过 Aira 网页增强和广告过滤。可直接打开微博，或粘贴公开微博正文链接，链接参数会被移除。"
+    },
+    {
+      "name": "settings_native_web_blocked",
+      "value": "仅支持微博和新浪的 HTTPS 页面，请检查站点权限。"
+    },
+    {
+      "name": "settings_native_web_post",
+      "value": "公开微博正文链接（可选）"
+    },
+    {
+      "name": "settings_native_web_open_post",
+      "value": "打开这条微博"
+    },
+    {
       "name": "settings_http_trace_export",
       "value": "导出网络诊断日志"
     },
@@ -3375,6 +3395,22 @@
     {
       "name": "settings_sync_history_huawei_incremental",
       "value": "历史记录已完成华为云空间增量同步。"
+    },
+    {
+      "name": "settings_sync_history_huawei_deferred",
+      "value": "可用的历史记录已同步。旧快照缺少部分数据，稍后会自动复查。"
+    },
+    {
+      "name": "settings_sync_history_huawei_missing",
+      "value": "华为云空间历史记录快照缺少数据，已保留同步进度，稍后将自动重试。"
+    },
+    {
+      "name": "settings_sync_history_huawei_waiting",
+      "value": "华为云空间历史记录快照仍缺少数据，已暂停重复下载，稍后将自动重试。"
+    },
+    {
+      "name": "settings_sync_history_huawei_unconfirmed",
+      "value": "华为云空间旧快照尚未恢复，已暂停导入无法确认删除状态的历史记录。"
     },
     {
       "name": "settings_sync_history_webdav_unsupported",
@@ -7029,16 +7065,28 @@
       "value": "关闭资源嗅探"
     },
     {
+      "name": "media_resource_deep_scan",
+      "value": "深度嗅探"
+    },
+    {
+      "name": "media_deep_scan_unavailable",
+      "value": "当前页面暂不支持深度嗅探"
+    },
+    {
+      "name": "media_resource_scanning",
+      "value": "扫描中"
+    },
+    {
       "name": "media_resource_scanning_title",
       "value": "正在扫描页面资源"
     },
     {
       "name": "media_resource_scanning_message",
-      "value": "先展示已捕获的网络资源，页面隐藏链接会在扫描完成后补充。"
+      "value": "找到的视频和其他资源会分开显示。"
     },
     {
       "name": "media_resource_empty_message",
-      "value": "部分网站会加密、延迟加载或隐藏真实资源地址。"
+      "value": "可以先播放视频或加载更多内容，再点击“深度嗅探”。"
     },
     {
       "name": "media_resource_empty_video",

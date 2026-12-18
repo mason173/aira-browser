@@ -38,8 +38,8 @@ export default function huaweiSpaceHistoryCloudReadGateTest(): void {
       expect(hasHuaweiHistoryLocalWork(1, false, false, false)).assertTrue();
     });
 
-    it('skips History when the local replica already matches a newer Head', 0, () => {
-      expect(resolveHuaweiHistoryRemoteReadPlan(false, false, 'new-head', true)).assertEqual('skip');
+    it('merges a downloaded replica until the browser has checkpointed its Head', 0, () => {
+      expect(resolveHuaweiHistoryRemoteReadPlan(false, false, 'new-head', true)).assertEqual('replica');
       expect(resolveHuaweiHistoryRemoteReadPlan(false, true, 'abc', false)).assertEqual('skip');
     });
 

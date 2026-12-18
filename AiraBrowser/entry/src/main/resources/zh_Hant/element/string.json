@@ -1,6 +1,26 @@
 {
   "string": [
     {
+      "name": "settings_native_web_check",
+      "value": "微博原生測試"
+    },
+    {
+      "name": "settings_native_web_help",
+      "value": "此頁與一般分頁共用 Cookie，略過 Aira 網頁增強和廣告過濾。可直接開啟微博，或貼上公開微博貼文連結，連結參數會被移除。"
+    },
+    {
+      "name": "settings_native_web_blocked",
+      "value": "僅支援微博和新浪的 HTTPS 頁面，請檢查網站權限。"
+    },
+    {
+      "name": "settings_native_web_post",
+      "value": "公開微博貼文連結（選填）"
+    },
+    {
+      "name": "settings_native_web_open_post",
+      "value": "開啟這則微博"
+    },
+    {
       "name": "settings_http_trace_export",
       "value": "匯出網路診斷記錄"
     },
@@ -3375,6 +3395,22 @@
     {
       "name": "settings_sync_history_huawei_incremental",
       "value": "歷史記錄已完成華為雲空間增量同步。"
+    },
+    {
+      "name": "settings_sync_history_huawei_deferred",
+      "value": "可用的歷史記錄已同步。舊快照缺少部分資料，稍後會自動複查。"
+    },
+    {
+      "name": "settings_sync_history_huawei_missing",
+      "value": "華為雲空間歷史記錄快照缺少資料，已保留同步進度，稍後將自動重試。"
+    },
+    {
+      "name": "settings_sync_history_huawei_waiting",
+      "value": "華為雲空間歷史記錄快照仍缺少資料，已暫停重複下載，稍後將自動重試。"
+    },
+    {
+      "name": "settings_sync_history_huawei_unconfirmed",
+      "value": "華為雲空間舊快照尚未恢復，已暫停匯入無法確認刪除狀態的歷史記錄。"
     },
     {
       "name": "settings_sync_history_webdav_unsupported",
@@ -7029,16 +7065,28 @@
       "value": "關閉資源嗅探"
     },
     {
+      "name": "media_resource_deep_scan",
+      "value": "深度嗅探"
+    },
+    {
+      "name": "media_deep_scan_unavailable",
+      "value": "當前頁面暫不支援深度嗅探"
+    },
+    {
+      "name": "media_resource_scanning",
+      "value": "掃描中"
+    },
+    {
       "name": "media_resource_scanning_title",
       "value": "正在掃描頁面資源"
     },
     {
       "name": "media_resource_scanning_message",
-      "value": "先展示已捕獲的網路資源，頁面隱藏連結會在掃描完成後補充。"
+      "value": "找到的影片和其他資源會分開顯示。"
     },
     {
       "name": "media_resource_empty_message",
-      "value": "部分網站會加密、延遲載入或隱藏真實資源地址。"
+      "value": "可以先播放影片或載入更多內容，再點選「深度嗅探」。"
     },
     {
       "name": "media_resource_empty_video",

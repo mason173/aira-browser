@@ -102,7 +102,9 @@ export class AdBlockRepository {
   private engineEpochMigrationPromise?: Promise<void>;
   private nativeRuleArtifactCleanupPromise?: Promise<void>;
   private pendingStatsPersistCount: number = 0;
-  private lastStatsPersistAt: number = 0;
+  private statsPersistTimer: number = -1;
+  private settingsWrite: Promise<void> = Promise.resolve();
+
   async initialize(): Promise<AdBlockSettings> {
     return this.initializeMetadata();
   }
@@ -340,81 +342,63 @@ export class AdBlockRepository {
   }
 
   async clearStats(): Promise<AdBlockSettings> {
-    await this.initializeMetadata();
-    this.pendingStatsPersistCount = 0;
-    this.lastStatsPersistAt = Date.now();
+    if (!this.metadataInitialized) {
+      await this.initializeMetadata();
+    }
+    // Establish the clear boundary before waiting for storage. Later actions
+    // belong to the new counters, even if a previous flush is still running.
     const now = Date.now();
-    const nextSettings: AdBlockSettings = {
-      preferences: this.clonePreferences(this.settings.preferences),
-      siteExceptions: this.settings.siteExceptions.map((item: AdBlockSiteException) => this.cloneSiteException(item)),
-      customRuleSources: this.settings.customRuleSources.map((item: AdBlockCustomRuleSource) => this.cloneCustomRuleSource(item)),
-      stats: {
-        statisticsVersion: AD_BLOCK_STATS_VERSION,
-        totalBlockedCount: 0,
-        networkBlockedCount: 0,
-        urlParameterRemovedCount: 0,
-        cosmeticElementHiddenCount: 0,
-        manualElementHiddenCount: 0,
-        totalProtectionActionCount: 0,
-        dailyProtectionActivity: [],
-        updatedAt: now
-      },
-      lastRuleUpdateAt: this.settings.lastRuleUpdateAt,
-      engineUnavailableReason: this.settings.engineUnavailableReason,
-      updatedAt: now
-    };
-    return this.persistSettings(nextSettings);
+    this.settings.stats = this.cloneStats(DEFAULT_AD_BLOCK_STATS);
+    this.settings.stats.updatedAt = now;
+    this.settings.updatedAt = now;
+    this.pendingStatsPersistCount = 1;
+    await this.flushStats();
+    return this.getSettings();
   }
 
-  async recordBlockedRequest(
+  recordBlockedRequest(
     _profileId: BrowserProfileId = DEFAULT_BROWSER_PROFILE_ID,
     dataScope: string = 'profile_persistent'
-  ): Promise<AdBlockSettings> {
+  ): Promise<void> {
     if (dataScope === 'session_ephemeral') {
-      return this.getSettings();
+      return Promise.resolve();
     }
     return this.recordStatsDelta(1, 0, 0, 0);
   }
 
-  async recordUrlParametersRemoved(
+  recordUrlParametersRemoved(
     _profileId: BrowserProfileId = DEFAULT_BROWSER_PROFILE_ID,
     dataScope: string = 'profile_persistent',
     _removedParameterCount: number = 1
-  ): Promise<AdBlockSettings> {
+  ): Promise<void> {
     if (dataScope === 'session_ephemeral') {
-      return this.getSettings();
+      return Promise.resolve();
     }
     // The user-visible unit is one cleaned navigation URL, not the number of
     // query parameters that happened to be removed from it.
     return this.recordStatsDelta(0, 1, 0, 0);
   }
 
-  async recordCosmeticElementsHidden(
+  recordCosmeticElementsHidden(
     _profileId: BrowserProfileId = DEFAULT_BROWSER_PROFILE_ID,
     dataScope: string = 'profile_persistent',
     hiddenElementCount: number = 1
-  ): Promise<AdBlockSettings> {
-    if (dataScope === 'session_ephemeral') {
-      return this.getSettings();
-    }
-    const count = Math.max(0, Math.floor(hiddenElementCount));
-    if (count <= 0) {
-      return this.getSettings();
+  ): Promise<void> {
+    const count = this.normalizeCount(hiddenElementCount);
+    if (dataScope === 'session_ephemeral' || count <= 0) {
+      return Promise.resolve();
     }
     return this.recordStatsDelta(0, 0, count, 0);
   }
 
-  async recordManualElementsHidden(
+  recordManualElementsHidden(
     _profileId: BrowserProfileId = DEFAULT_BROWSER_PROFILE_ID,
     dataScope: string = 'profile_persistent',
     hiddenElementCount: number = 1
-  ): Promise<AdBlockSettings> {
-    if (dataScope === 'session_ephemeral') {
-      return this.getSettings();
-    }
-    const count = Math.max(0, Math.floor(hiddenElementCount));
-    if (count <= 0) {
-      return this.getSettings();
+  ): Promise<void> {
+    const count = this.normalizeCount(hiddenElementCount);
+    if (dataScope === 'session_ephemeral' || count <= 0) {
+      return Promise.resolve();
     }
     return this.recordStatsDelta(0, 0, 0, count);
   }
@@ -598,12 +582,11 @@ export class AdBlockRepository {
     manualHiddenDelta: number
   ): AdBlockDailyProtectionActivity[] {
     const dayStartedAt = this.resolveLocalDayStart(now);
-    const normalized = this.normalizeDailyProtectionActivity(values, now);
-    const existingIndex = normalized.findIndex((item: AdBlockDailyProtectionActivity): boolean => {
-      return item.dayStartedAt === dayStartedAt;
-    });
-    const current = existingIndex >= 0
-      ? normalized[existingIndex]
+    // Metadata is normalized on load. The usual path only replaces today's
+    // bucket; apply the retention boundary when the local day actually changes.
+    const sameDay = values.length > 0 && values[values.length - 1].dayStartedAt === dayStartedAt;
+    const current = sameDay
+      ? values[values.length - 1]
       : this.buildDailyProtectionActivity(dayStartedAt, 0, 0, 0, 0);
     const next = this.buildDailyProtectionActivity(
       dayStartedAt,
@@ -612,12 +595,12 @@ export class AdBlockRepository {
       current.cosmeticElementHiddenCount + this.normalizeCount(cosmeticHiddenDelta),
       current.manualElementHiddenCount + this.normalizeCount(manualHiddenDelta)
     );
-    if (existingIndex >= 0) {
-      normalized[existingIndex] = next;
-    } else {
-      normalized.push(next);
+    if (sameDay) {
+      const updated = values.slice();
+      updated[updated.length - 1] = next;
+      return updated;
     }
-    return this.normalizeDailyProtectionActivity(normalized, now);
+    return this.normalizeDailyProtectionActivity(values.concat([next]), now);
   }
 
   private buildDailyProtectionActivity(
@@ -734,8 +717,11 @@ export class AdBlockRepository {
       await this.persistSettings(this.settings);
       return this.getSettings();
     }
-    this.writeRuntimeBootSettings(store, this.settings);
-    store.flushSync();
+    const bootPayload = JSON.stringify(this.settings);
+    if (store.getSync(AD_BLOCK_RUNTIME_BOOT_SETTINGS_KEY, '') !== bootPayload) {
+      store.putSync(AD_BLOCK_RUNTIME_BOOT_SETTINGS_KEY, bootPayload);
+      store.flushSync();
+    }
     this.metadataInitialized = true;
     this.runtimeBootStateInitialized = true;
     return this.getSettings();
@@ -767,18 +753,31 @@ export class AdBlockRepository {
     return this.getSettings();
   }
 
-  private async persistSettings(settings: AdBlockSettings): Promise<AdBlockSettings> {
+  private enqueueSettingsWrite<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.settingsWrite.then(operation);
+    this.settingsWrite = result.then((_value: T): void => {}, (_error: Error): void => {});
+    return result;
+  }
+
+  private persistSettings(settings: AdBlockSettings): Promise<AdBlockSettings> {
     const committedSettings = this.cloneSettings(settings);
-    const store = await this.getStore();
-    store.putSync(AD_BLOCK_SETTINGS_KEY, JSON.stringify(committedSettings));
-    this.writeRuntimeBootSettings(store, committedSettings);
-    store.flushSync();
-    this.settings = committedSettings;
-    this.pendingStatsPersistCount = 0;
-    this.lastStatsPersistAt = Date.now();
-    this.metadataInitialized = true;
-    this.runtimeBootStateInitialized = true;
-    return this.getSettings();
+    return this.enqueueSettingsWrite(async (): Promise<AdBlockSettings> => {
+      const store = await this.getStore();
+      // A prepared preferences/rules change owns configuration only. Counters
+      // may have advanced or been cleared since it was prepared.
+      committedSettings.stats = this.settings.stats;
+      committedSettings.updatedAt = Math.max(committedSettings.updatedAt, committedSettings.stats.updatedAt);
+      const payload = JSON.stringify(committedSettings);
+      store.putSync(AD_BLOCK_SETTINGS_KEY, payload);
+      store.putSync(AD_BLOCK_RUNTIME_BOOT_SETTINGS_KEY, payload);
+      store.flushSync();
+      this.settings = committedSettings;
+      this.cancelStatsTimer();
+      this.pendingStatsPersistCount = 0;
+      this.metadataInitialized = true;
+      this.runtimeBootStateInitialized = true;
+      return this.getSettings();
+    });
   }
 
   private ensureRustV1EngineEpochMigration(store: preferences.Preferences): Promise<void> {
@@ -941,7 +940,7 @@ export class AdBlockRepository {
     cleanedUrlDelta: number,
     cosmeticHiddenDelta: number,
     manualHiddenDelta: number
-  ): Promise<AdBlockSettings> {
+  ): Promise<void> {
     if (!this.metadataInitialized) {
       await this.initializeMetadata();
     }
@@ -972,12 +971,11 @@ export class AdBlockRepository {
     };
     this.settings.updatedAt = now;
     this.pendingStatsPersistCount += 1;
-    if (!this.shouldPersistStats(now)) {
-      return this.getSettings();
+    if (this.pendingStatsPersistCount === AD_BLOCK_STATS_PERSIST_BATCH_SIZE) {
+      this.scheduleStatsPersist(0);
+    } else if (this.statsPersistTimer < 0) {
+      this.scheduleStatsPersist(AD_BLOCK_STATS_PERSIST_INTERVAL_MS);
     }
-    this.pendingStatsPersistCount = 0;
-    this.lastStatsPersistAt = now;
-    return this.persistSettings(this.settings);
   }
 
   private preparedSettingsCommit(
@@ -994,13 +992,60 @@ export class AdBlockRepository {
     store.putSync(AD_BLOCK_RUNTIME_BOOT_SETTINGS_KEY, JSON.stringify(settings));
   }
 
-  private shouldPersistStats(now: number): boolean {
-    if (this.lastStatsPersistAt <= 0) {
-      this.lastStatsPersistAt = now;
-      return this.pendingStatsPersistCount >= AD_BLOCK_STATS_PERSIST_BATCH_SIZE;
+  private cancelStatsTimer(): void {
+    if (this.statsPersistTimer >= 0) {
+      clearTimeout(this.statsPersistTimer);
+      this.statsPersistTimer = -1;
     }
-    return this.pendingStatsPersistCount >= AD_BLOCK_STATS_PERSIST_BATCH_SIZE ||
-      now - this.lastStatsPersistAt >= AD_BLOCK_STATS_PERSIST_INTERVAL_MS;
+  }
+
+  private scheduleStatsPersist(delayMs: number, retry: boolean = true): void {
+    this.cancelStatsTimer();
+    this.statsPersistTimer = setTimeout((): void => {
+      this.statsPersistTimer = -1;
+      this.flushPendingStats(retry).catch((_error: Error): void => {});
+    }, delayMs);
+  }
+
+  flushStats(): Promise<void> {
+    return this.flushPendingStats(true);
+  }
+
+  private async flushPendingStats(retry: boolean): Promise<void> {
+    if (!this.metadataInitialized && this.metadataInitializationPromise !== undefined) {
+      await this.initializeMetadata();
+    }
+    if (this.pendingStatsPersistCount <= 0) {
+      await this.settingsWrite;
+      if (this.pendingStatsPersistCount <= 0) {
+        return;
+      }
+    }
+    return this.enqueueSettingsWrite(async (): Promise<void> => {
+      if (this.pendingStatsPersistCount <= 0) {
+        return;
+      }
+      this.cancelStatsTimer();
+      const count = this.pendingStatsPersistCount;
+      this.pendingStatsPersistCount = 0;
+      try {
+        // Store one immutable snapshot under both keys. Do not install it back
+        // into memory after awaiting I/O: new hits already belong to the next batch.
+        const payload = JSON.stringify(this.settings);
+        const store = await this.getStore();
+        await store.put(AD_BLOCK_SETTINGS_KEY, payload);
+        await store.put(AD_BLOCK_RUNTIME_BOOT_SETTINGS_KEY, payload);
+        await store.flush();
+      } catch (error) {
+        this.pendingStatsPersistCount += count;
+        // A lifecycle flush can drain the timer too. Retry once, then keep the
+        // dirty counters for the next action or explicit flush.
+        if (retry && this.statsPersistTimer < 0) {
+          this.scheduleStatsPersist(AD_BLOCK_STATS_PERSIST_INTERVAL_MS, false);
+        }
+        throw error as Error;
+      }
+    });
   }
 
   private cloneSettings(settings: AdBlockSettings): AdBlockSettings {

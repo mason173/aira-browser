@@ -1,3 +1,7 @@
+import { sharedSyncRecoveryJournal, SyncRecoveryTask } from './SyncRecoveryJournal';
+import { PersonalizationSyncRecovery } from './PersonalizationSyncRecovery';
+import { PersonalizationSyncComputeExecutor } from './PersonalizationSyncComputeExecutor';
+import { PersonalizationSyncMergeResult, PersonalizationSyncMergeService } from './PersonalizationSyncMergeService';
 import {
   PERSONALIZATION_SYNC_WRITE_CONFLICT
 } from '../../common/constants/SyncFlowErrorCodes';
@@ -16,14 +20,14 @@ import {
 import {
   AiraSyncProviderKind,
   AiraSyncSettings,
-  resolveAiraHuaweiAccountIdentity,
-  resolveAiraSyncDomainRuntimeState
+  resolveAiraHuaweiAccountIdentity
 } from '../../common/models/AiraSyncModels';
 import { MembershipFeature } from '../../features/membership/MembershipFeature';
 import { PersonalizationSyncConfigStore } from '../../data/sync/PersonalizationSyncConfigStore';
 import { AiraSyncConfigStore } from './AiraSyncConfigStore';
 import { createAiraCloudPersonalizationRemoteStore } from './AiraCloudPersonalizationRemoteStore';
 import {
+  PersonalizationCoreApplyProgress,
   PersonalizationSyncMergeIntent,
   PersonalizationSyncSnapshotService
 } from './PersonalizationSyncSnapshotService';
@@ -49,6 +53,14 @@ export type PersonalizationSyncRemoteStoreFactory = (
   settings: AiraSyncSettings
 ) => PersonalizationSyncRemoteStore;
 
+interface PersonalizationBackupProgress {
+  revision: string;
+  fingerprint: string;
+  withBookshelf: boolean;
+  bookshelfRevision?: string;
+  bookshelfChecksum?: string;
+}
+
 export interface PersonalizationSyncOptions {
   allowWithoutActiveSync?: boolean;
   targetRemoteKind?: AiraSyncProviderKind;
@@ -69,6 +81,8 @@ export class PersonalizationSyncService {
   private snapshotValidationService: PersonalizationSyncSnapshotValidationService =
     new PersonalizationSyncSnapshotValidationService();
   private novelBookshelfSyncModule?: NovelBookshelfSyncModule;
+  private readonly compute: PersonalizationSyncComputeExecutor = new PersonalizationSyncComputeExecutor();
+  private readonly mergeService: PersonalizationSyncMergeService = new PersonalizationSyncMergeService();
   private workThrottle: AiraSyncWorkThrottleService = new AiraSyncWorkThrottleService();
 
   constructor(
@@ -136,11 +150,11 @@ export class PersonalizationSyncService {
     let appliedCount = 0;
     for (let index = 0; index < PERSONALIZATION_SYNC_ITEM_IDS.length; index += 1) {
       const id = PERSONALIZATION_SYNC_ITEM_IDS[index];
-      const incomingSection = this.activatePortableSection(id, incoming.sections[id]);
+      const incomingSection = this.mergeService.activatePortableSection(id, incoming.sections[id]);
       if (incomingSection === undefined) {
         continue;
       }
-      const localSection = this.activatePortableSection(id, local.sections[id]);
+      const localSection = this.mergeService.activatePortableSection(id, local.sections[id]);
       if (id === 'activity_heatmap') {
         await this.snapshotService.applyLocalBackupActivityHeatmapPayload(
           incomingSection.payload as PersonalizationActivityHeatmapPayload,
@@ -215,7 +229,10 @@ export class PersonalizationSyncService {
       await this.novelBookshelfSyncModule.sync(
         settings.remoteKind,
         settings,
-        this.buildDeviceId(settings)
+        this.buildDeviceId(settings),
+        'active',
+        'ordinary',
+        () => this.assertCurrentTarget(settings, settings.remoteKind as AiraSyncProviderKind)
       );
     }
     return this.novelBookshelfSyncModule.setSelection(enabled);
@@ -264,53 +281,29 @@ export class PersonalizationSyncService {
     if (activeProvider === undefined) {
       throw new Error('请先选择主同步方式。');
     }
+    const assertCurrent = (): void => {
+      this.assertCurrentTarget(settings, remoteKind);
+      this.assertCurrentTarget(settings, activeProvider);
+    };
+    assertCurrent();
     const activeRemoteStore = this.remoteStoreFactory(activeProvider, currentSettings);
     const activeRemoteState = await this.readValidatedRemoteState(activeRemoteStore, '当前同步方式');
-    const remoteStore = this.remoteStoreFactory(remoteKind, currentSettings);
-    const remoteState = await this.readValidatedRemoteState(remoteStore, '附加备份位置');
     const config = this.configStore.getConfig();
     const deviceId = this.buildDeviceId(currentSettings);
-    const localSnapshot = this.buildActiveProviderSnapshot(await this.snapshotService.buildLocalSnapshot(
+    const localSnapshot = await this.compute.project(await this.snapshotService.buildLocalSnapshot(
       deviceId,
       config,
       Date.now(),
       this.resolveAccountUid(currentSettings)
     ));
     const activeMergeResult = await this.mergeRemoteHeads(localSnapshot, activeRemoteState, config);
-    const snapshot = this.snapshotValidationService.validate(
-      this.buildActiveProviderSnapshot(activeMergeResult.snapshot),
-      '待写入附加备份的'
-    );
     try {
-      const writeResult = await remoteStore.writeSnapshot(deviceId, snapshot, remoteState.revision);
-      const writtenRevision = this.requireConfirmedRevision(writeResult.revision, '附加备份位置');
-      const confirmedState = await this.confirmRemoteSnapshot(
-        remoteStore,
-        snapshot,
-        writtenRevision,
-        '附加备份位置'
-      );
-      const completedRevision = confirmedState.revision;
-      const bookshelfSelection: NovelBookshelfSyncSelectionState =
-        await this.initializeNovelBookshelfSelection();
-      if (bookshelfSelection.enabled && this.novelBookshelfSyncModule !== undefined) {
-        await this.novelBookshelfSyncModule.writeBackup(
-          remoteKind,
-          currentSettings,
-          deviceId,
-          await this.novelBookshelfSyncModule.buildLocalSnapshot(deviceId)
-        );
-      }
-      await this.syncConfigStore.saveProviderRuntimeState(
-        remoteKind,
-        'healthy',
-        '',
-        true,
-        'personalization_backup',
-        completedRevision
-      );
+      const selection = await this.initializeNovelBookshelfSelection();
+      const shelf = selection.enabled ? await this.novelBookshelfSyncModule?.buildLocalSnapshot(deviceId) : undefined;
+      await this.writeBackupPair(currentSettings, remoteKind, deviceId, activeMergeResult.snapshot, assertCurrent, shelf);
     } catch (error) {
       const message = error instanceof Error ? error.message : JSON.stringify(error);
+      assertCurrent();
       await this.syncConfigStore.saveProviderRuntimeState(
         remoteKind,
         'degraded',
@@ -325,7 +318,7 @@ export class PersonalizationSyncService {
   private async runSyncNow(options: PersonalizationSyncOptions): Promise<PersonalizationSyncRunResult> {
     await this.configStore.initialize();
     await this.syncConfigStore.initialize();
-    let settings = this.syncConfigStore.getSettings();
+    const settings = this.syncConfigStore.getSettings();
     if (settings.personalizationSyncEnabled !== true && options.allowWithoutActiveSync !== true) {
       return this.buildResult(false, '请先开启同步后再同步个性化设置。', 0, false);
     }
@@ -334,6 +327,8 @@ export class PersonalizationSyncService {
       return this.buildResult(false, '请先选择同步方式。', 0, false);
     }
     await this.assertProviderEligible(activeProvider);
+    const assertCurrent = (): void => this.assertCurrentTarget(settings, activeProvider);
+    assertCurrent();
     const mergeIntent: PersonalizationSyncMergeIntent = options.targetRemoteKind !== undefined &&
       settings.remoteKind !== 'none' && settings.remoteKind !== activeProvider
       ? 'provider-switch'
@@ -345,30 +340,41 @@ export class PersonalizationSyncService {
     let bookshelfResult: NovelBookshelfSyncRunResult | undefined = undefined;
     let completedLocalSnapshot: PersonalizationSyncSnapshot | undefined = undefined;
     let completedRevision: string = '';
+    const task = await sharedSyncRecoveryJournal.open(settings, activeProvider, 'personalization');
     try {
+      const recovery = new PersonalizationSyncRecovery(task);
       for (let attempt = 0; attempt < PERSONALIZATION_SYNC_WRITE_MAX_ATTEMPTS; attempt += 1) {
         const remoteState = await AiraSyncJankProbe.measure('personalization_remote_read', () => this.readValidatedRemoteState(remoteStore, '同步源'));
         await this.workThrottle.afterStage();
+        assertCurrent();
         config = this.configStore.getConfig();
-        const localBaseSnapshot = await AiraSyncJankProbe.measure('personalization_local_snapshot', () => this.snapshotService.buildLocalSnapshot(
+        const physicalSnapshot = await AiraSyncJankProbe.measure('personalization_local_snapshot', () => this.snapshotService.buildLocalSnapshot(
           deviceId,
           config,
           Date.now(),
           this.resolveAccountUid(settings)
         ));
-        completedLocalSnapshot = localBaseSnapshot;
+        completedLocalSnapshot = physicalSnapshot;
+        const localBaseSnapshot = recovery.rebase(physicalSnapshot, remoteState);
+        if (localBaseSnapshot !== physicalSnapshot) {
+          config = recovery.withCoreBaseline(config);
+        }
         await this.workThrottle.afterStage();
         mergeResult = await AiraSyncJankProbe.measure('personalization_merge', () => this.mergeRemoteHeads(localBaseSnapshot, remoteState, config, mergeIntent));
         await this.workThrottle.afterStage();
+        recovery.plan(physicalSnapshot, mergeResult.snapshot);
         if (!mergeResult.shouldUpload) {
           completedRevision = remoteState.revision;
           break;
         }
         try {
-          const outgoingSnapshot = this.snapshotValidationService.validate(
+          const outgoingSnapshot = await this.compute.validate(
             mergeResult.snapshot,
             '待写入同步源的'
           );
+          assertCurrent();
+          await recovery.beforeUpload(remoteState.snapshot === null);
+          assertCurrent();
           const writeResult = await AiraSyncJankProbe.measure('personalization_remote_write', () => remoteStore.writeSnapshot(
             deviceId,
             outgoingSnapshot,
@@ -382,6 +388,7 @@ export class PersonalizationSyncService {
             '同步源'
           ));
           completedRevision = confirmedState.revision;
+          await recovery.mark('remote_confirmed');
           break;
         } catch (error) {
           const message = error instanceof Error ? error.message : JSON.stringify(error);
@@ -395,24 +402,45 @@ export class PersonalizationSyncService {
         throw new Error('个性化同步并发更新较多，请稍后重试。');
       }
       const completedMergeResult = mergeResult as PersonalizationSyncMergeResult;
-      const localApplyItemIds = this.buildLocalApplyItemIds(
+      const localApplyItemIds = await this.compute.buildLocalApplyItemIds(
         completedLocalSnapshot,
         completedMergeResult.snapshot,
         config
       );
       if (localApplyItemIds.length > 0) {
-        await AiraSyncJankProbe.measure('personalization_local_apply', () => this.applyMergedSnapshot(completedMergeResult.snapshot, localApplyItemIds));
-      }
-      if (localApplyItemIds.length > 0 || completedMergeResult.shouldUpload) {
-        await AiraSyncJankProbe.measure('personalization_persist', () => this.configStore.saveSectionStates(
-          this.snapshotService.buildLocalSectionStates(completedMergeResult.snapshot, config),
-          Date.now(),
-          this.snapshotService.buildLocalDeletionStates(completedMergeResult.snapshot, config)
+        await this.workThrottle.beforeMainThreadWrite();
+        assertCurrent();
+        await recovery.mark('local_apply');
+        const observedCore = completedLocalSnapshot.sections.core_preferences;
+        await AiraSyncJankProbe.measure('personalization_local_apply', () => this.applyMergedSnapshot(
+          completedMergeResult.snapshot, localApplyItemIds, assertCurrent, observedCore,
+          async (payload): Promise<void> => {
+            await recovery.applied(payload);
+            assertCurrent();
+          }
         ));
+      }
+      if (localApplyItemIds.length > 0 || completedMergeResult.shouldUpload || recovery.needsCheckpoint()) {
+        await this.workThrottle.afterBatchItem(1);
+        await recovery.mark('checkpoint');
+        await AiraSyncJankProbe.measure('personalization_persist', async () => {
+          const states = await this.snapshotService.buildLocalSectionStates(completedMergeResult.snapshot, config);
+          assertCurrent();
+          return this.configStore.saveSectionStates(
+            states,
+            Date.now(),
+            this.snapshotService.buildLocalDeletionStates(completedMergeResult.snapshot, config),
+            assertCurrent
+          );
+        });
       }
       const bookshelfSelection: NovelBookshelfSyncSelectionState =
         await this.initializeNovelBookshelfSelection();
       if (bookshelfSelection.enabled && this.novelBookshelfSyncModule !== undefined) {
+        await this.workThrottle.afterBatchItem(1);
+        assertCurrent();
+        await task.mark('bookshelf', '');
+        assertCurrent();
         const bookshelfSpan = AiraSyncJankProbe.beginStage('novel_bookshelf_sync');
         try {
           bookshelfResult = await this.novelBookshelfSyncModule.sync(
@@ -420,12 +448,14 @@ export class PersonalizationSyncService {
             settings,
             deviceId,
             'active',
-            mergeIntent
+            mergeIntent,
+            assertCurrent
           );
         } finally {
           AiraSyncJankProbe.endStage(bookshelfSpan);
         }
       }
+      assertCurrent();
       await this.syncConfigStore.saveProviderRuntimeState(
         activeProvider,
         'healthy',
@@ -436,6 +466,7 @@ export class PersonalizationSyncService {
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : JSON.stringify(error);
+      assertCurrent();
       await this.syncConfigStore.saveProviderRuntimeState(activeProvider, 'unavailable', message, false, 'personalization');
       throw new Error(message);
     }
@@ -446,10 +477,10 @@ export class PersonalizationSyncService {
         settings,
         deviceId,
         completedMergeResult.snapshot,
-        config,
         options.forceBackupWrites === true,
         bookshelfResult?.snapshot
       ));
+    await task.complete();
     const appliedRemoteCount: number = completedMergeResult.appliedRemoteCount +
       (bookshelfResult?.appliedRemoteCount ?? 0);
     const uploaded: boolean = completedMergeResult.shouldUpload || bookshelfResult?.uploaded === true;
@@ -471,101 +502,6 @@ export class PersonalizationSyncService {
     );
   }
 
-  private async mergeSnapshots(
-    localSnapshot: PersonalizationSyncSnapshot,
-    remoteSnapshot: PersonalizationSyncSnapshot | null,
-    config: PersonalizationSyncConfig,
-    preferRemoteWithoutBaseline: boolean = false,
-    intent: PersonalizationSyncMergeIntent = 'ordinary'
-  ): Promise<PersonalizationSyncMergeResult> {
-    if (remoteSnapshot === null) {
-      return {
-        snapshot: this.buildActiveProviderSnapshot(localSnapshot),
-        appliedRemoteCount: 0,
-        shouldUpload: true
-      };
-    }
-    const remoteNeedsCleanup = this.hasNonPortableRemoteContent(remoteSnapshot);
-    const activeRemoteSnapshot = this.buildActiveProviderSnapshot(remoteSnapshot);
-    const mergedSections: Record<string, PersonalizationSyncSection> = {};
-    let appliedRemoteCount = 0;
-    for (let index = 0; index < PERSONALIZATION_SYNC_ITEM_IDS.length; index += 1) {
-      const id = PERSONALIZATION_SYNC_ITEM_IDS[index];
-      const localSection = localSnapshot.sections[id];
-      const remoteSection = activeRemoteSnapshot.sections[id];
-      if (!this.isItemSelected(config, id)) {
-        const preservedSection = this.preserveUnselectedSection(id, localSection, remoteSection, intent);
-        if (preservedSection !== undefined) {
-          mergedSections[id] = preservedSection;
-        }
-        continue;
-      }
-      const activeRemoteSection = this.activatePortableSection(id, remoteSection);
-      if (localSection === undefined && remoteSection === undefined) {
-        continue;
-      }
-      if (localSection !== undefined && activeRemoteSection !== undefined) {
-        if (id === 'core_preferences') {
-          const useRemote = this.shouldUseRemoteSection(
-            id,
-            localSection,
-            activeRemoteSection,
-            config,
-            preferRemoteWithoutBaseline
-          );
-          const preferredSection = useRemote ? activeRemoteSection : localSection;
-          const alternateSection = useRemote ? localSection : activeRemoteSection;
-          const mergedSection = this.snapshotService.mergePreferredCorePreferencesSection(
-            preferredSection,
-            alternateSection
-          );
-          mergedSections[id] = mergedSection;
-          if (useRemote) {
-            appliedRemoteCount += 1;
-          }
-          continue;
-        }
-        const mergedSection = this.snapshotService.mergeConcurrentSection(
-          id,
-          localSection,
-          activeRemoteSection,
-          intent
-        );
-        if (mergedSection !== undefined) {
-          mergedSections[id] = mergedSection;
-          continue;
-        }
-      }
-      if (activeRemoteSection !== undefined &&
-        this.shouldUseRemoteSection(
-          id,
-          localSection,
-          activeRemoteSection,
-          config,
-          preferRemoteWithoutBaseline
-        )) {
-        mergedSections[id] = activeRemoteSection;
-        appliedRemoteCount += 1;
-        continue;
-      }
-      if (localSection !== undefined) {
-        mergedSections[id] = localSection;
-      }
-    }
-    const snapshot: PersonalizationSyncSnapshot = {
-      meta: localSnapshot.meta,
-      sections: mergedSections,
-      checksum: JSON.stringify(mergedSections)
-    };
-    const activeSnapshot = this.buildActiveProviderSnapshot(snapshot);
-    const contentDiffers = !this.snapshotService.areSnapshotContentsEqual(activeSnapshot, activeRemoteSnapshot);
-    return {
-      snapshot: activeSnapshot,
-      appliedRemoteCount: appliedRemoteCount,
-      shouldUpload: contentDiffers || remoteNeedsCleanup
-    };
-  }
-
   private async mergeRemoteHeads(
     localSnapshot: PersonalizationSyncSnapshot,
     remoteState: PersonalizationSyncRemoteState,
@@ -576,13 +512,14 @@ export class PersonalizationSyncService {
       ? remoteState.headSnapshots
       : (remoteState.snapshot === null ? [] : [remoteState.snapshot]);
     if (headSnapshots.length <= 0) {
-      return this.mergeSnapshots(localSnapshot, null, config);
+      return this.compute.mergeSnapshots(localSnapshot, null, config);
     }
     let aggregateSnapshot = localSnapshot;
     let appliedRemoteCount = 0;
     let shouldUpload = headSnapshots.length > 1;
     for (let index = 0; index < headSnapshots.length; index += 1) {
-      const result = await this.mergeSnapshots(
+      await this.workThrottle.afterBatchItem(index + 1);
+      const result = await this.compute.mergeSnapshots(
         aggregateSnapshot,
         headSnapshots[index],
         config,
@@ -600,82 +537,10 @@ export class PersonalizationSyncService {
     };
   }
 
-  private shouldUseRemoteSection(
-    id: PersonalizationSyncItemId,
-    localSection: PersonalizationSyncSection | undefined,
-    remoteSection: PersonalizationSyncSection,
-    config: PersonalizationSyncConfig,
-    preferRemoteWithoutBaseline: boolean
-  ): boolean {
-    if (localSection === undefined) {
-      return true;
-    }
-    const localItem = config.items.find((item) => item.id === id);
-    const localToggleExplicitAt = this.normalizeTimestamp(localItem?.updatedAt);
-    if (preferRemoteWithoutBaseline && localToggleExplicitAt <= 0 &&
-      config.sections.find((section) => section.id === id) === undefined) {
-      return true;
-    }
-    return this.normalizeTimestamp(remoteSection.updatedAt) > this.normalizeTimestamp(localSection.updatedAt);
-  }
-
-  private preserveUnselectedSection(
-    id: PersonalizationSyncItemId,
-    localSection: PersonalizationSyncSection | undefined,
-    remoteSection: PersonalizationSyncSection | undefined,
-    intent: PersonalizationSyncMergeIntent = 'ordinary'
-  ): PersonalizationSyncSection | undefined {
-    if (localSection === undefined) {
-      return remoteSection;
-    }
-    if (remoteSection === undefined) {
-      return localSection;
-    }
-    const localContent = this.activatePortableSection(id, localSection);
-    const remoteContent = this.activatePortableSection(id, remoteSection);
-    if (localContent === undefined) {
-      return remoteSection;
-    }
-    if (remoteContent === undefined) {
-      return localSection;
-    }
-    const mergedSection = this.snapshotService.mergeConcurrentSection(id, localContent, remoteContent, intent);
-    if (mergedSection !== undefined) {
-      return mergedSection;
-    }
-    return this.normalizeTimestamp(remoteContent.updatedAt) > this.normalizeTimestamp(localContent.updatedAt)
-      ? remoteContent
-      : localContent;
-  }
-
-  private activatePortableSection(
-    id: PersonalizationSyncItemId,
-    section: PersonalizationSyncSection | undefined
-  ): PersonalizationSyncSection | undefined {
-    if (section === undefined) {
-      return undefined;
-    }
-    if (section.enabled !== false) {
-      return section;
-    }
-    if (!this.snapshotValidationService.canUseSectionAsEnabled(id, section)) {
-      return undefined;
-    }
-    return {
-      enabled: true,
-      updatedAt: section.updatedAt,
-      payload: section.payload
-    };
-  }
-
-  private isItemSelected(config: PersonalizationSyncConfig, id: PersonalizationSyncItemId): boolean {
-    const item = config.items.find((candidate) => candidate.id === id);
-    return item === undefined || item.enabled !== false;
-  }
-
   private async applyRemoteSection(
     id: PersonalizationSyncItemId,
-    section: PersonalizationSyncSection
+    section: PersonalizationSyncSection,
+    onCoreApplied: PersonalizationCoreApplyProgress
   ): Promise<void> {
     if (section.enabled === false) {
       return;
@@ -685,46 +550,40 @@ export class PersonalizationSyncService {
       id,
       section,
       this.buildDeviceId(settings),
-      this.resolveAccountUid(settings)
+      this.resolveAccountUid(settings),
+      onCoreApplied
     );
   }
 
   private async applyMergedSnapshot(
     snapshot: PersonalizationSyncSnapshot,
-    itemIds: PersonalizationSyncItemId[]
+    itemIds: PersonalizationSyncItemId[],
+    assertCurrent: () => void,
+    observedCore: PersonalizationSyncSection,
+    onCoreApplied: PersonalizationCoreApplyProgress
   ): Promise<void> {
     const startedAt = Date.now();
     AiraSyncJankProbe.markExtra('personalization_local_apply_start', `items=${itemIds.length}`);
     for (let index = 0; index < itemIds.length; index += 1) {
+      await this.workThrottle.afterBatchItem(index + 1);
+      assertCurrent();
       const id = itemIds[index];
-      const section = this.activatePortableSection(id, snapshot.sections[id]);
+      const section = this.mergeService.activatePortableSection(id, snapshot.sections[id]);
       if (section !== undefined) {
-        await this.applyRemoteSection(id, section);
+        if (id === 'core_preferences' &&
+          this.snapshotService.buildCorePreferencesFingerprint() !== JSON.stringify(observedCore.payload)) {
+          throw new Error('本机个性化设置已更新，请重新同步。');
+        }
+        await this.applyRemoteSection(id, section, onCoreApplied);
       }
     }
     AiraSyncJankProbe.endExtra('personalization_local_apply', startedAt, `items=${itemIds.length}`);
   }
 
-  private buildLocalApplyItemIds(
-    localSnapshot: PersonalizationSyncSnapshot,
-    mergedSnapshot: PersonalizationSyncSnapshot,
-    config: PersonalizationSyncConfig
-  ): PersonalizationSyncItemId[] {
-    const itemIds: PersonalizationSyncItemId[] = [];
-    for (let index = 0; index < PERSONALIZATION_SYNC_ITEM_IDS.length; index += 1) {
-      const id = PERSONALIZATION_SYNC_ITEM_IDS[index];
-      if (!this.isItemSelected(config, id)) {
-        continue;
-      }
-      const localSection = this.activatePortableSection(id, localSnapshot.sections[id]);
-      const mergedSection = this.activatePortableSection(id, mergedSnapshot.sections[id]);
-      const payloadSame = this.snapshotService.areSectionPayloadsEqual(id, localSection, mergedSection);
-      const applyRequired = mergedSection !== undefined && !payloadSame;
-      if (applyRequired) {
-        itemIds.push(id);
-      }
+  private assertCurrentTarget(settings: AiraSyncSettings, target: AiraSyncProviderKind): void {
+    if (!this.syncConfigStore.isPersonalizationTargetCurrent(settings, target)) {
+      throw new Error('同步账号或配置已更改，请重新同步。');
     }
-    return itemIds;
   }
 
   private buildDeviceId(settings: AiraSyncSettings): string {
@@ -787,63 +646,36 @@ export class PersonalizationSyncService {
     settings: AiraSyncSettings,
     deviceId: string,
     snapshot: PersonalizationSyncSnapshot,
-    config: PersonalizationSyncConfig,
     forceBackupWrites: boolean = false,
     bookshelfSnapshot?: NovelBookshelfSyncSnapshot
   ): Promise<number> {
     const backupKinds = (settings.additionalBackupRemoteKinds ?? []).filter(
       (kind: AiraSyncProviderKind): boolean => kind === 'webdav'
     );
-    if (!this.additionalBackupPolicyService.shouldWriteBackups(
-      settings,
-      'personalization',
-      forceBackupWrites
-    )) {
+    const due = this.additionalBackupPolicyService.shouldWriteBackups(settings, 'personalization', forceBackupWrites);
+    if (!due && !this.additionalBackupPolicyService.isEnabled(settings)) {
       return 0;
     }
     let failureCount = 0;
     for (let index = 0; index < backupKinds.length; index += 1) {
       const remoteKind = backupKinds[index];
-      try {
-        await this.assertProviderEligible(remoteKind);
-        const currentSettings = this.syncConfigStore.getSettings();
-        const store = this.remoteStoreFactory(remoteKind, currentSettings);
-        const remoteState = await this.readValidatedRemoteState(store, '附加备份位置');
-        const backupSnapshot = this.snapshotValidationService.validate(
-          this.buildActiveProviderSnapshot(snapshot),
-          '待写入附加备份的'
-        );
-        const writeResult = await store.writeSnapshot(
-          deviceId,
-          backupSnapshot,
-          remoteState.revision
-        );
-        const writtenRevision = this.requireConfirmedRevision(writeResult.revision, '附加备份位置');
-        const confirmedState = await this.confirmRemoteSnapshot(
-          store,
-          backupSnapshot,
-          writtenRevision,
-          '附加备份位置'
-        );
-        const completedRevision = confirmedState.revision;
-        if (bookshelfSnapshot !== undefined && this.novelBookshelfSyncModule !== undefined) {
-          await this.novelBookshelfSyncModule.writeBackup(
-            remoteKind,
-            currentSettings,
-            deviceId,
-            bookshelfSnapshot
-          );
+      const assertCurrent = (): void => {
+        this.assertCurrentTarget(settings, remoteKind);
+        if (settings.remoteKind !== 'none') {
+          this.assertCurrentTarget(settings, settings.remoteKind);
         }
-        await this.syncConfigStore.saveProviderRuntimeState(
-          remoteKind,
-          'healthy',
-          '',
-          true,
-          'personalization_backup',
-          completedRevision
-        );
+      };
+      try {
+        if (!due && !await sharedSyncRecoveryJournal.peek(settings, remoteKind, 'personalization_backup')) {
+          continue;
+        }
+        await this.assertProviderEligible(remoteKind);
+        await this.writeBackupPair(settings, remoteKind, deviceId, snapshot, assertCurrent, bookshelfSnapshot);
       } catch (error) {
         failureCount += 1;
+        if (!this.syncConfigStore.isPersonalizationTargetCurrent(settings, remoteKind)) {
+          continue;
+        }
         const message = error instanceof Error ? error.message : JSON.stringify(error);
         await this.syncConfigStore.saveProviderRuntimeState(
           remoteKind,
@@ -857,12 +689,86 @@ export class PersonalizationSyncService {
     return failureCount;
   }
 
-  private normalizeTimestamp(value: number | undefined): number {
-    const numberValue = Number(value ?? 0);
-    if (!Number.isFinite(numberValue) || numberValue < 0) {
-      return 0;
+  private readBackupProgress(task: SyncRecoveryTask): PersonalizationBackupProgress | undefined {
+    const record = task.previous;
+    if (!record || (record.stage === 'reading' && !record.detail)) {
+      return undefined;
     }
-    return Math.floor(numberValue);
+    const previous = JSON.parse(record.detail || 'null') as PersonalizationBackupProgress;
+    if ((record.stage !== 'remote_write' && record.stage !== 'bookshelf') ||
+      !previous || typeof previous.revision !== 'string' || typeof previous.fingerprint !== 'string' ||
+      !/^[A-Za-z0-9+/]{43}=$/.test(previous.fingerprint) || typeof previous.withBookshelf !== 'boolean' ||
+      (record.stage === 'bookshelf' && (!previous.withBookshelf || !previous.revision.trim())) ||
+      (previous.withBookshelf && (typeof previous.bookshelfRevision !== 'string' ||
+        typeof previous.bookshelfChecksum !== 'string' || !/^[a-f0-9]{64}$/.test(previous.bookshelfChecksum)))) {
+      throw new Error('附加备份恢复记录不完整，已暂停覆盖。');
+    }
+    return previous;
+  }
+
+  private async writeBackupPair(
+    settings: AiraSyncSettings,
+    remoteKind: AiraSyncProviderKind,
+    deviceId: string,
+    snapshot: PersonalizationSyncSnapshot,
+    assertCurrent: () => void,
+    bookshelfSnapshot?: NovelBookshelfSyncSnapshot
+  ): Promise<void> {
+    const assertBackupCurrent = (): void => {
+      assertCurrent();
+      const current = this.syncConfigStore.getSettings();
+      if (current.additionalBackupEnabled !== settings.additionalBackupEnabled ||
+        current.additionalBackupRemoteKinds.includes(remoteKind) !== settings.additionalBackupRemoteKinds.includes(remoteKind)) {
+        throw new Error('附加备份配置已更改，请重新同步。');
+      }
+    };
+    assertBackupCurrent();
+    const task: SyncRecoveryTask = await sharedSyncRecoveryJournal.open(settings, remoteKind, 'personalization_backup');
+    const store = this.remoteStoreFactory(remoteKind, settings);
+    const remote = await this.readValidatedRemoteState(store, '附加备份位置');
+    const target = await this.compute.validate(await this.compute.project(snapshot), '待写入附加备份的');
+    const bookshelf = bookshelfSnapshot !== undefined && this.novelBookshelfSyncModule !== undefined
+      ? await this.novelBookshelfSyncModule.prepareBackup(
+        remoteKind, settings, deviceId, bookshelfSnapshot, assertBackupCurrent
+      ) : undefined;
+    // A response can be lost after the server commits. Accept the observed revision or
+    // a validated copy of our last target, never an unrelated newer file on either side.
+    const previous = this.readBackupProgress(task);
+    if (previous !== undefined) {
+      const settingsChanged = previous.revision !== remote.revision &&
+        (remote.snapshot === null || await this.compute.backupFingerprint(remote.snapshot) !== previous.fingerprint);
+      const shelfChanged = bookshelf !== undefined && previous.bookshelfRevision !== undefined &&
+        previous.bookshelfRevision !== bookshelf.revision && previous.bookshelfChecksum !== bookshelf.checksum;
+      if (settingsChanged || shelfChanged) {
+        throw new Error('WebDAV 附加备份版本已变化，已暂停覆盖。');
+      }
+    }
+    const progress: PersonalizationBackupProgress = {
+      revision: remote.revision,
+      fingerprint: await this.compute.backupFingerprint(target),
+      withBookshelf: bookshelf !== undefined,
+      bookshelfRevision: bookshelf?.revision,
+      bookshelfChecksum: bookshelfSnapshot?.checksum
+    };
+    if (previous === undefined || remote.snapshot === null ||
+      !await this.compute.sectionsExactlyEqual(remote.snapshot, target)) {
+      await task.mark('remote_write', JSON.stringify(progress));
+      assertBackupCurrent();
+      const written = await store.writeSnapshot(deviceId, target, remote.revision);
+      const revision = this.requireConfirmedRevision(written.revision, '附加备份位置');
+      const confirmedState = await this.confirmRemoteSnapshot(store, target, revision, '附加备份位置');
+      progress.revision = confirmedState.revision;
+    }
+    if (bookshelf !== undefined) {
+      await task.mark('bookshelf', JSON.stringify(progress));
+      assertBackupCurrent();
+      await bookshelf.write();
+    }
+    assertBackupCurrent();
+    await this.syncConfigStore.saveProviderRuntimeState(
+      remoteKind, 'healthy', '', true, 'personalization_backup', progress.revision
+    );
+    await task.complete();
   }
 
   private buildLocalBackupConfig(config: PersonalizationSyncConfig): PersonalizationSyncConfig {
@@ -900,11 +806,14 @@ export class PersonalizationSyncService {
       throw new Error(`${sourceLabel}返回的个性化同步快照和版本标识不完整。`);
     }
     if (state.snapshot !== null) {
-      this.snapshotValidationService.validate(state.snapshot, sourceLabel);
+      await this.compute.validate(state.snapshot, sourceLabel);
     }
     const headSnapshots = state.headSnapshots ?? [];
     for (let index = 0; index < headSnapshots.length; index += 1) {
-      this.snapshotValidationService.validate(headSnapshots[index], sourceLabel);
+      // Huawei returns the last head as the primary snapshot by reference.
+      if (headSnapshots[index] !== state.snapshot) {
+        await this.compute.validate(headSnapshots[index], sourceLabel);
+      }
     }
     return {
       snapshot: state.snapshot,
@@ -929,38 +838,10 @@ export class PersonalizationSyncService {
   ): Promise<PersonalizationSyncRemoteState> {
     const confirmedState = await this.readValidatedRemoteState(store, sourceLabel);
     if (confirmedState.revision !== expectedRevision || confirmedState.snapshot === null ||
-      !this.snapshotService.areSnapshotSectionsExactlyEqual(confirmedState.snapshot, expectedSnapshot)) {
+      !await this.compute.sectionsExactlyEqual(confirmedState.snapshot, expectedSnapshot)) {
       throw new Error(`${sourceLabel}写入后未能回读确认完整的个性化同步快照。`);
     }
     return confirmedState;
-  }
-
-  private buildActiveProviderSnapshot(snapshot: PersonalizationSyncSnapshot): PersonalizationSyncSnapshot {
-    const sections: Record<string, PersonalizationSyncSection> = {};
-    PERSONALIZATION_SYNC_ITEM_IDS.forEach((id: PersonalizationSyncItemId): void => {
-      const activeSection = snapshot.sections[id];
-      if (activeSection !== undefined) {
-        sections[id] = this.snapshotService.sanitizeSectionForProvider(id, activeSection);
-      }
-    });
-    return {
-      meta: snapshot.meta,
-      sections: sections,
-      checksum: JSON.stringify(sections)
-    };
-  }
-
-  private hasNonPortableRemoteContent(snapshot: PersonalizationSyncSnapshot): boolean {
-    const sectionIds = Object.keys(snapshot.sections);
-    if (sectionIds.some((id: string): boolean => {
-      return PERSONALIZATION_SYNC_ITEM_IDS.indexOf(id as PersonalizationSyncItemId) < 0;
-    })) {
-      return true;
-    }
-    const activeSnapshot = this.buildActiveProviderSnapshot(snapshot);
-    return PERSONALIZATION_SYNC_ITEM_IDS.some((id: PersonalizationSyncItemId): boolean => {
-      return !this.snapshotService.isSectionCanonicalForProvider(id, snapshot.sections[id]);
-    });
   }
 
   private buildResult(
@@ -978,10 +859,4 @@ export class PersonalizationSyncService {
     };
   }
 
-}
-
-interface PersonalizationSyncMergeResult {
-  snapshot: PersonalizationSyncSnapshot;
-  appliedRemoteCount: number;
-  shouldUpload: boolean;
 }

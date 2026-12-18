@@ -23,9 +23,12 @@ export class MediaVideoDeepProbeService {
 
   async probe(
     controller: webview.WebviewController | undefined,
-    allowBlockingFallback: boolean = false,
+    userInitiated: boolean = false,
     replacedGenericStrategyIds: MediaDeepProbeStrategyId[] = []
   ): Promise<MediaVideoDeepProbePayload> {
+    if (userInitiated !== true) {
+      return { ok: false, results: [], error: 'explicit_scan_required' };
+    }
     if (controller === undefined) {
       return { ok: false, results: [], error: 'no_controller' };
     }
@@ -42,7 +45,7 @@ export class MediaVideoDeepProbeService {
         playerMethodNames: policy.playerMethodNames.slice()
       };
       const raw: string = await controller.runJavaScript(
-        this.script.build(allowBlockingFallback, configuration)
+        this.script.build(userInitiated, configuration)
       );
       if (raw === null || raw === undefined) {
         return { ok: false, results: [], error: 'no_result' };

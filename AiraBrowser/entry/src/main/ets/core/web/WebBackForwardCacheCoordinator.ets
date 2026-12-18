@@ -92,7 +92,7 @@ export class WebBackForwardCacheCoordinator {
   buildCompatibilityDocumentStartScriptItem(): ScriptItem {
     return {
       script: BING_BROADCAST_CHANNEL_BFCACHE_COMPATIBILITY_SCRIPT,
-      scriptRules: ['*']
+      scriptRules: ['https://cn.bing.com', 'https://www.bing.com']
     };
   }
 

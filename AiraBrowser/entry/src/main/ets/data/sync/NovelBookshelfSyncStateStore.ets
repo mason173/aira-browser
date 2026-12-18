@@ -90,7 +90,8 @@ export class NovelBookshelfSyncStateStore {
     remoteKind: AiraSyncProviderKind,
     role: NovelBookshelfSyncLineageRole,
     providerIdentity: string,
-    revision: string
+    revision: string,
+    assertCurrent?: () => void
   ): Promise<void> {
     await this.initialize();
     const state: NovelBookshelfSyncLineageState = {
@@ -105,14 +106,18 @@ export class NovelBookshelfSyncStateStore {
         return candidate.remoteKind !== remoteKind || candidate.role !== role;
       });
       document.lineages.push(state);
-    });
+    }, assertCurrent);
   }
 
-  private mutate(operation: (document: NovelBookshelfSyncStateDocument) => void): Promise<void> {
+  private mutate(
+    operation: (document: NovelBookshelfSyncStateDocument) => void,
+    assertCurrent?: () => void
+  ): Promise<void> {
     const task: Promise<void> = this.mutationTail.then(async (): Promise<void> => {
       const next: NovelBookshelfSyncStateDocument = this.cloneDocument(this.document);
       operation(next);
       const store = await this.getStore();
+      assertCurrent?.();
       store.putSync(NOVEL_BOOKSHELF_SYNC_STATE_KEY, JSON.stringify(next));
       await store.flush();
       this.document = next;

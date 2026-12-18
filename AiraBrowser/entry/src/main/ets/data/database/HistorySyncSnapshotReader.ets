@@ -20,11 +20,15 @@ const HISTORY_SYNC_CANONICAL_READ_BATCH_SIZE: number = 128;
 // (which the platform explicitly recommends running on a taskpool thread). Row mapping is
 // shared so both paths agree on identity/validation rules.
 export class HistorySyncSnapshotReader {
-  static async readState(store: relationalStore.RdbStore, uid: string): Promise<HuaweiSpaceHistorySyncState> {
+  static async readState(
+    store: relationalStore.RdbStore,
+    uid: string,
+    yieldBatch?: () => Promise<void>
+  ): Promise<HuaweiSpaceHistorySyncState> {
     return {
-      visits: await HistorySyncSnapshotReader.readVisits(store, uid, 0),
-      tombstones: await HistorySyncSnapshotReader.readTombstones(store, uid),
-      deleteRanges: await HistorySyncSnapshotReader.readDeleteRanges(store, uid),
+      visits: await HistorySyncSnapshotReader.readVisits(store, uid, 0, yieldBatch),
+      tombstones: await HistorySyncSnapshotReader.readTombstones(store, uid, yieldBatch),
+      deleteRanges: await HistorySyncSnapshotReader.readDeleteRanges(store, uid, yieldBatch),
       clearBefore: await HistorySyncSnapshotReader.readClearBefore(store, uid),
       retentionFrontier: await HistorySyncSnapshotReader.readRetentionFrontier(store, uid)
     };
@@ -94,7 +98,8 @@ export class HistorySyncSnapshotReader {
 
   static async readTombstones(
     store: relationalStore.RdbStore,
-    accountUid: string
+    accountUid: string,
+    yieldBatch?: () => Promise<void>
   ): Promise<HistorySyncExactTombstone[]> {
     const resultSet = await store.queryWithoutRowCount(
       HistorySyncSnapshotReader.accountPredicates(HISTORY_SYNC_TOMBSTONES_TABLE, accountUid, 'deleted_at'),
@@ -109,6 +114,9 @@ export class HistorySyncSnapshotReader {
           visitId: resultSet.getString(visitIdIndex),
           deletedAt: resultSet.getLong(deletedAtIndex)
         });
+        if (yieldBatch !== undefined && values.length % HISTORY_SYNC_CANONICAL_READ_BATCH_SIZE === 0) {
+          await yieldBatch();
+        }
       }
     } finally {
       resultSet.close();
@@ -142,7 +150,8 @@ export class HistorySyncSnapshotReader {
 
   static async readDeleteRanges(
     store: relationalStore.RdbStore,
-    accountUid: string
+    accountUid: string,
+    yieldBatch?: () => Promise<void>
   ): Promise<HistorySyncDeleteRange[]> {
     const resultSet = await store.queryWithoutRowCount(
       HistorySyncSnapshotReader.accountPredicates(HISTORY_SYNC_DELETE_RANGES_TABLE, accountUid),
@@ -150,14 +159,22 @@ export class HistorySyncSnapshotReader {
     );
     const ranges: HistorySyncDeleteRange[] = [];
     try {
+      const rangeIdIndex = resultSet.getColumnIndex('range_id');
+      const urlIndex = resultSet.getColumnIndex('url');
+      const startedAtIndex = resultSet.getColumnIndex('started_at');
+      const endedAtIndex = resultSet.getColumnIndex('ended_at');
+      const seqIndex = resultSet.getColumnIndex('seq');
       while (resultSet.goToNextRow()) {
         ranges.push({
-          rangeId: resultSet.getString(resultSet.getColumnIndex('range_id')),
-          url: resultSet.getString(resultSet.getColumnIndex('url')),
-          startedAt: resultSet.getLong(resultSet.getColumnIndex('started_at')),
-          endedAt: resultSet.getLong(resultSet.getColumnIndex('ended_at')),
-          seq: resultSet.getLong(resultSet.getColumnIndex('seq'))
+          rangeId: resultSet.getString(rangeIdIndex),
+          url: resultSet.getString(urlIndex),
+          startedAt: resultSet.getLong(startedAtIndex),
+          endedAt: resultSet.getLong(endedAtIndex),
+          seq: resultSet.getLong(seqIndex)
         });
+        if (yieldBatch !== undefined && ranges.length % HISTORY_SYNC_CANONICAL_READ_BATCH_SIZE === 0) {
+          await yieldBatch();
+        }
       }
     } finally {
       resultSet.close();

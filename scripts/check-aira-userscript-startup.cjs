@@ -587,6 +587,68 @@ test('deleting a package with an empty GM document removes its manifest entry wi
   assert.equal(data.files.has(filename), false);
 });
 
+test('the document bundle stays empty until the first enable and empties again on last disable or deletion', async () => {
+  for (const options of [{ count: 0 }, { ...small, enabled: false, hint: false }]) {
+    const e = await boot(options);
+    const { coordinator } = e.runtime();
+    const empty = coordinator.buildDocumentStartScriptBundle(false);
+    assert.equal(empty.items.length, 0);
+    assert.deepEqual(coordinator.buildDocumentStartScriptBundle(false), empty);
+    assert.equal(e.metrics.fileAccesses, 0);
+    if (options.count === 0) continue;
+    const lifecycle = e.lifecycle();
+    await lifecycle.setScriptEnabled('script-0', true);
+    const active = coordinator.buildDocumentStartScriptBundle(false);
+    assert.notEqual(active.key, empty.key);
+    assert.equal(active.items.length, 3);
+    assert.match(active.items[2].script, /fixture-token-script-0/);
+    await lifecycle.setScriptEnabled('script-0', false);
+    assert.deepEqual(coordinator.buildDocumentStartScriptBundle(false), empty);
+    await lifecycle.setScriptEnabled('script-0', true);
+    assert.match(coordinator.buildDocumentStartScriptBundle(false).items[2].script, /fixture-token-script-0/);
+    await lifecycle.deleteScript('script-0');
+    assert.deepEqual(coordinator.buildDocumentStartScriptBundle(false), empty);
+  }
+});
+
+test('startup keeps lifecycle retries until readiness and late-only scripts still receive document signals', async () => {
+  function runBootstrap(bundle) {
+    const phases = [];
+    const window = {
+      location: { href: 'https://example.com/' },
+      requestAnimationFrame: callback => callback(),
+      __airaUserScriptNativeBridge: { request: payload => phases.push(JSON.parse(payload).name) }
+    };
+    window.top = window;
+    const document = Object.create({ get readyState() { return 'complete'; } });
+    for (const item of bundle.items) vm.runInNewContext(item.script, { window, document });
+    assert.deepEqual(phases, ['document_start', 'document_end', 'post_paint']);
+    return typeof window.__airaUserScriptRuntimeFactoryV1 === 'function';
+  }
+
+  const e = environment(storage({ ...small, enabled: false, hint: false }));
+  const { coordinator } = e.runtime();
+  const initializing = e.readiness.initializeExecutionState();
+  const pending = coordinator.buildDocumentStartScriptBundle(false);
+  assert.equal(runBootstrap(pending), false);
+  assert.equal(coordinator.buildDocumentStartScriptBundle(true).items.length, 0);
+  await initializing;
+  const empty = coordinator.buildDocumentStartScriptBundle(false);
+  assert.notEqual(empty.key, pending.key);
+  assert.equal(empty.items.length, 0);
+  assertNoExecutionPayload(e);
+
+  await e.repository.initialize();
+  const script = e.repository.findScript('script-0');
+  script.runAt = 'document-idle';
+  await e.repository.saveInstalledState(script);
+  await e.lifecycle().setScriptEnabled(script.id, true);
+  const late = coordinator.buildDocumentStartScriptBundle(false);
+  assert.notEqual(late.key, empty.key);
+  assert.notEqual(late.key, pending.key);
+  assert.equal(runBootstrap(late), true);
+});
+
 test('unchanged document-start bundle reuses its GM snapshot without rescanning a large value', async () => {
   const e = environment(storage({ ...small, enabled: true, hint: true, valueBytes: 5 * MiB }));
   await e.readiness.initializeExecutionState();

@@ -119,6 +119,9 @@ export class HomeShortcutLogicService {
   }
 
   resolveDestinationIdentity(kind: ShortcutKind | undefined, url: string): string {
+    if (kind === 'folder') {
+      return '';
+    }
     if (resolveHomeShortcutKind(kind) === 'system') {
       const target = resolveHomeSystemShortcutTarget(url);
       return target === undefined ? '' : `system:${target}`;
@@ -406,6 +409,8 @@ export class HomeShortcutLogicService {
       id: shortcut.id,
       scenarioId: shortcut.scenarioId,
       kind: shortcut.kind,
+      parentId: shortcut.parentId,
+      folderDisplayMode: shortcut.folderDisplayMode,
       title: shortcut.title,
       url: shortcut.url,
       folderName: shortcut.folderName,

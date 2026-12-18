@@ -3,6 +3,8 @@
 Accepted: 2026-07-30
 Status: Superseded for current clients on 2026-09-01
 
+[ADR 0090](0090-resource-scans-and-video-playback-have-independent-triggers.md) supersedes the automatic scan and acquisition triggers described below.
+
 ## Package-owned revision
 
 The current App reads one immutable copy of `DEFAULT_MEDIA_DETECTION_POLICY` from the package. Manifest fetch, watch,

@@ -57,13 +57,7 @@ export interface YoutubePageProbeResult {
   ok: boolean;
   videoId?: string;
   pageUrl: string;
-  title?: string;
   playerResponseJson?: string;
-  innertubeApiKey?: string;
-  innertubeClientName?: string;
-  innertubeClientVersion?: string;
-  playerJsUrl?: string;
-  visitorData?: string;
   userAgent?: string;
   error?: string;
 }

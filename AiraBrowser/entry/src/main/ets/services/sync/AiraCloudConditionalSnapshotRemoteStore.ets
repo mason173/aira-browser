@@ -1,3 +1,4 @@
+import { AiraSyncSnapshotJson } from './AiraSyncSnapshotJson';
 import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -95,7 +96,8 @@ class NetworkAiraCloudConditionalSnapshotHttpAdapter implements AiraCloudConditi
           'Content-Type': 'application/json; charset=utf-8',
           'User-Agent': 'AiraBrowser/1.0'
         },
-        extraData: JSON.stringify(body)
+        extraData: (body as AiraCloudConditionalSnapshotWriteRequest<Object>).snapshot !== undefined
+          ? await AiraSyncSnapshotJson.stringify(body) : JSON.stringify(body)
       });
       if (response.responseCode < 200 || response.responseCode >= 300) {
         const responseBody = `${response.result ?? ''}`.trim();
@@ -218,7 +220,7 @@ export class AiraCloudConditionalSnapshotRemoteStore<T extends Object> {
         authorization,
         AIRA_CLOUD_CONDITIONAL_SNAPSHOT_TIMEOUT_MS
       );
-      const response = this.parseResponseValue(value);
+      const response = await this.parseResponseValue(value);
       if (response.ok !== true) {
         if (response.code === this.options.conflictResponseCode) {
           throw new Error(this.options.conflictErrorMessage);
@@ -242,9 +244,9 @@ export class AiraCloudConditionalSnapshotRemoteStore<T extends Object> {
     }
   }
 
-  private parseResponseValue(
+  private async parseResponseValue(
     value: Object | string | null | undefined
-  ): AiraCloudConditionalSnapshotResponseBody<T> {
+  ): Promise<AiraCloudConditionalSnapshotResponseBody<T>> {
     if (value === undefined || value === null) {
       return {
         ok: false,
@@ -254,7 +256,7 @@ export class AiraCloudConditionalSnapshotRemoteStore<T extends Object> {
     }
     if (typeof value === 'string') {
       try {
-        return this.parseResponseObject(JSON.parse(value) as Object);
+        return await this.parseResponseObject(await AiraSyncSnapshotJson.parse<Object>(value));
       } catch (_error) {
         return {
           ok: false,
@@ -266,12 +268,12 @@ export class AiraCloudConditionalSnapshotRemoteStore<T extends Object> {
     return this.parseResponseObject(value);
   }
 
-  private parseResponseObject(value: Object): AiraCloudConditionalSnapshotResponseBody<T> {
+  private async parseResponseObject(value: Object): Promise<AiraCloudConditionalSnapshotResponseBody<T>> {
     const raw = value as AiraCloudConditionalSnapshotResponseEnvelope<T>;
     const body = raw.body;
     if (typeof body === 'string') {
       try {
-        const parsedBody = JSON.parse(body) as AiraCloudConditionalSnapshotResponseBody<T>;
+        const parsedBody = await AiraSyncSnapshotJson.parse<AiraCloudConditionalSnapshotResponseBody<T>>(body);
         if (parsedBody.status === undefined && raw.status !== undefined) {
           parsedBody.status = raw.status;
         }

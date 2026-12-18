@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
 import { loginComponentManager } from '@kit.AccountKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { AIRA_MEDIA_DISCOVERY_ENABLED, AIRA_VIDEO_TAKEOVER_ENABLED } from '../../common/config/BuildVariantFlags';
 import { AiraNavForensicsProbe } from '../../common/debug/AiraNavForensicsProbe';
 import { curves, FrameCallback, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
@@ -411,7 +412,6 @@ import {
   BrowserSiteControlsRuntimeCoordinator
 } from '../../core/browser/BrowserSiteControlsRuntimeCoordinator';
 import { BrowserMediaDiscoveryCoordinator } from '../../core/browser/media/BrowserMediaDiscoveryCoordinator';
-import { BrowserMediaDiscoveryRuntimeContextFactory } from '../../core/browser/media/BrowserMediaDiscoveryRuntimeContextFactory';
 import {
   BrowserMediaDiscoveryHost,
   BrowserMediaDiscoveryRuntimeContext,
@@ -429,7 +429,8 @@ import {
 } from '../../core/browser/media/BrowserArkWebMediaTakeoverCoordinator';
 import {
   BrowserMediaRuntimeObservationApplicationCoordinator,
-  BrowserMediaRuntimeObservationApplicationHost
+  BrowserMediaRuntimeObservationApplicationHost,
+  resolveMediaPageUrl
 } from '../../core/browser/media/BrowserMediaRuntimeObservationApplicationCoordinator';
 import {
   BrowserPhonePagePushCoordinator,
@@ -1990,7 +1991,8 @@ struct BrowserShellPage {
       this.userScriptRuntimeCoordinator,
       sharedSitePolicyService,
       this.browserMediaDiscoveryRuntime.mediaFrameRuntimeCoordinator,
-      (): boolean => sharedPreferencesRepository.getPreferences().experiments.swipeNavigationEnabled
+      (): boolean => sharedPreferencesRepository.getPreferences().experiments.swipeNavigationEnabled,
+      (): boolean => this.isWebVideoTakeoverExperimentEnabled()
     );
   private tabScopedEventContextHost: BrowserTabScopedEventContextHost = {
     readFacts: (): BrowserTabScopedEventContextFacts => ({
@@ -3686,6 +3688,7 @@ struct BrowserShellPage {
           this.phoneWebZoomForceEnabled
         ),
         textZoomRatio: this.resolveEffectiveWebTextZoomRatio(),
+        networkInterceptEnabled: this.browserSiteControlsRuntimeCoordinator.isNetworkInterceptEnabled(),
         userScriptNativeBridge: this.userScriptRuntimeCoordinator.createNativeBridge(
           runtime.controller,
           tab.id,
@@ -4171,12 +4174,10 @@ struct BrowserShellPage {
   };
   private browserMediaDiscoveryCoordinator: BrowserMediaDiscoveryCoordinator =
     this.browserMediaDiscoveryRuntime.mediaDiscoveryCoordinator;
-  private browserMediaDiscoveryRuntimeContextFactory: BrowserMediaDiscoveryRuntimeContextFactory =
-    new BrowserMediaDiscoveryRuntimeContextFactory(sharedPreferencesRepository);
   private browserMediaDiscoveryHost: BrowserMediaDiscoveryHost = {
     resolveActiveTabId: (): string => this.activeTabId,
     isActiveTab: (tabId: string): boolean => tabId === this.activeTabId,
-    resolvePageUrlForTab: (tabId: string): string => this.tabScopedEventContextCoordinator.resolvePageUrl(tabId),
+    resolvePageUrlForTab: (tabId: string): string => this.resolveMediaUrlForTab(tabId),
     resolvePageTitleForTab: (tabId: string): string => this.tabManager.getTab(this.tabs, tabId)?.title ?? '',
     resolvePrivacyModeForTab: (tabId: string): BrowserSessionPrivacyMode => this.tabScopedEventContextCoordinator.resolvePrivacyMode(tabId),
     buildRuntimeContext: (): BrowserMediaDiscoveryRuntimeContext => this.buildMediaDiscoveryRuntimeContext(),
@@ -4188,7 +4189,10 @@ struct BrowserShellPage {
     showToast: (message: string): void => this.showNativeToast(message)
   };
   private browserMediaRuntimeObservationApplicationHost: BrowserMediaRuntimeObservationApplicationHost = {
-    resolvePageUrl: (tabId: string): string => this.tabScopedEventContextCoordinator.resolvePageUrl(tabId),
+    isVideoTakeoverEnabled: (): boolean => this.isWebVideoTakeoverExperimentEnabled(),
+    resolveCastMedia: (tabId: string, playbackTargetId: string) =>
+      this.browserMediaDiscoveryCoordinator.resolveActivePlaybackCastMedia(tabId, playbackTargetId),
+    resolvePageUrl: (tabId: string): string => this.resolveMediaUrlForTab(tabId),
     resolvePageTitle: (tabId: string): string => this.tabManager.getTab(this.tabs, tabId)?.title ?? '',
     resolvePrivateMode: (tabId: string): boolean => this.browserPrivateProfileLifecycleCoordinator
       .isSessionEphemeralTabState(this.tabManager.getTab(this.tabs, tabId)),
@@ -4209,7 +4213,7 @@ struct BrowserShellPage {
   private browserMediaRuntimeObservationApplicationCoordinator:
     BrowserMediaRuntimeObservationApplicationCoordinator =
     new BrowserMediaRuntimeObservationApplicationCoordinator(
-      this.browserMediaDiscoveryCoordinator,
+      this.browserMediaDiscoveryRuntime.evidenceCoordinator,
       this.arkWebMediaTakeoverCoordinator,
       this.browserTabBackgroundSessionSyncCoordinator,
       this.browserMediaDiscoveryRuntime.mediaFrameRuntimeCoordinator,
@@ -4779,6 +4783,7 @@ struct BrowserShellPage {
     });
   private browserWebToolbarClearanceCoordinator: BrowserWebToolbarClearanceCoordinator =
     new BrowserWebToolbarClearanceCoordinator({
+      resolvePageUrl: (tabId: string): string => this.browserRuntimeLifecyclePort.resolvePageUrl(tabId),
       readFacts: () => ({
         tabId: this.activeTabId,
         overlayActive: this.isFloatingWebToolbarOverlayActive(),
@@ -6310,8 +6315,8 @@ struct BrowserShellPage {
       addressFocused: this.webBottomAddressFocused,
       currentDetent: this.rootBottomAddressPanelDetent,
       currentPresentation: this.rootBottomPanelPresentationSnapshot.scrollPresentation,
-      bottomToolbarPinnedBySafeArea: !this.shouldUseSplitToolbarChrome() &&
-        this.webViewportPresentation.reservedBottomInsetPx > 0,
+      bottomToolbarPinnedBySafeArea: this.webViewportPresentation.reservedBottomInsetPx > 0 &&
+        !this.shouldUseSplitToolbarChrome(),
       tabsSheetVisible: this.showTabsSheet,
       webAppImmersiveMode: this.isWebAppImmersiveMode(),
       fullScreenModeEnabled: this.browserFullscreenSessionPresentation.fullScreenModeEnabled,
@@ -6762,6 +6767,7 @@ struct BrowserShellPage {
     setBrowserShellVisible: (visible: boolean): void => {
       this.isBrowserShellVisible = visible;
       if (!visible) {
+        this.browserMediaDiscoveryCoordinator.cancelResourceScan(this.browserMediaDiscoveryHost);
         this.browserAddressBarTabSwipeCoordinator.cancel();
       }
       this.browserWebBottomSafeAreaCoordinator.setVisible(visible);
@@ -6808,7 +6814,12 @@ struct BrowserShellPage {
       this.noteBottomToolbarGuideBrowsingSurface();
     },
     applyExperimentSettings: (settings: BrowserExperimentSettings): void => {
+      const wasEnabled = this.webScrollExperimentSettings.webVideoTakeoverEnabled;
       this.webScrollExperimentSettings = settings;
+      if (wasEnabled && !settings.webVideoTakeoverEnabled) {
+        this.browserWebHostCoordinator.disableVideoTakeover();
+        this.browserMediaRuntimeObservationApplicationCoordinator.disableVideoTakeover();
+      }
       this.browserWebSwipeNavigationCoordinator.sync(this.tabs.map((tab: BrowserTabState): string => tab.id));
       this.syncWebBottomSafeAreaEnabled();
       this.webScrollSmoothModeRuntimeEnabled = settings.pauseWebAnimationsDuringScroll ||
@@ -6896,7 +6907,6 @@ struct BrowserShellPage {
       proxyAuthRefreshCoordinator: this.browserProxyAuthRefreshCoordinator,
       proxyRuntimeRefreshHost: this.browserProxyRuntimeRefreshHost,
       runtimeRefreshStateSink: this.browserRuntimeRefreshStateSink,
-      mediaDiscoveryRuntimeContextFactory: this.browserMediaDiscoveryRuntimeContextFactory,
       smartGripCoordinator: this.browserSmartGripCoordinator,
       webLayerGeometryStore: this.browserWebLayerGeometryStore,
       runtimeCoolingTickMs: RUNTIME_COOLING_TICK_MS,
@@ -6964,6 +6974,7 @@ struct BrowserShellPage {
 
   aboutToDisappear(): void {
     this.browserPageForeground = false;
+    this.browserMediaDiscoveryCoordinator.cancelResourceScan(this.browserMediaDiscoveryHost);
     this.cancelWindowInsetRequests();
     this.featureGatePurchaseCoordinator.cancelPurchaseConsent();
     this.browserWebCapabilityPromptApplicationCoordinator.dismissPendingSystemPermissionSettingsPrompt();
@@ -7035,6 +7046,7 @@ struct BrowserShellPage {
     this.homeWallpaperPageForeground = false;
     this.browserWebTopImmersionSessionCoordinator.cancelCoveredStatusBarHold();
     this.browserPageForeground = false;
+    this.browserMediaDiscoveryCoordinator.cancelResourceScan(this.browserMediaDiscoveryHost);
     this.cancelWindowInsetRequests();
     this.browserWebSwipeNavigationCoordinator.reset();
     this.homeWallpaperPlaybackGate.handlePageHide((enabled: boolean): void => {
@@ -7152,32 +7164,34 @@ struct BrowserShellPage {
         })
       }
 
-      BrowserArkWebMediaTakeoverFloatingButtonHost({
-        state: this.arkWebMediaTakeoverCoordinator.buildNativeActionToolbarState(
-          this.activeTabId,
-          this.isWebPageVisible() && this.browserPageForeground && this.isWebVideoTakeoverExperimentEnabled() &&
-            !this.showTabsSheet && !this.isVideoTakeoverBlockingSurfaceVisible() &&
-            !this.browserFullscreenSessionPresentation.fullScreenModeEnabled &&
-            !this.manualElementHideSelectionPresentation.active && !this.sitePermissionPromptVisible &&
-            !this.clientUpdatePolicyState.required &&
-            !this.browserPrivateModeLockCoordinator.shouldShowOverlay(
-              this.privateModeLockSessionSnapshot, this.tabScopedEventContextCoordinator.isCurrentBoundaryPrivate()),
-          this.resolveEffectiveWebLayerRect(),
-          resolveVideoActionToolbarBottomInset(this.resolveEffectiveWebLayerRect(), this.rootViewportHeight,
-            this.resolveErrorDocumentBottomInsetVp(this.activeTabId), resolveWebToolbarClearanceVp({
-              overlayActive: this.isFloatingWebToolbarOverlayActive(),
-              viewportReserved: false,
-              bottomLiftVp: this.resolveCockpitFloatingChromeBottomLiftVp()
-            })),
-          this.arkWebMediaTakeoverRevision
-        ),
-        layerIndex: 5,
-        onAction: (identity, action): void => {
-          void this.arkWebMediaTakeoverCoordinator.handleNativeActionToolbarAction(
-            this.activeTabId, identity, action, this.isWebVideoTakeoverExperimentEnabled(),
-            this.arkWebMediaLaunchHost, this.arkWebMediaAssistantPlayerHost);
-        }
-      })
+      if (AIRA_VIDEO_TAKEOVER_ENABLED) {
+        BrowserArkWebMediaTakeoverFloatingButtonHost({
+          state: this.arkWebMediaTakeoverCoordinator.buildNativeActionToolbarState(
+            this.activeTabId,
+            this.isWebPageVisible() && this.browserPageForeground && this.isWebVideoTakeoverExperimentEnabled() &&
+              !this.showTabsSheet && !this.isVideoTakeoverBlockingSurfaceVisible() &&
+              !this.browserFullscreenSessionPresentation.fullScreenModeEnabled &&
+              !this.manualElementHideSelectionPresentation.active && !this.sitePermissionPromptVisible &&
+              !this.clientUpdatePolicyState.required &&
+              !this.browserPrivateModeLockCoordinator.shouldShowOverlay(
+                this.privateModeLockSessionSnapshot, this.tabScopedEventContextCoordinator.isCurrentBoundaryPrivate()),
+            this.resolveEffectiveWebLayerRect(),
+            resolveVideoActionToolbarBottomInset(this.resolveEffectiveWebLayerRect(), this.rootViewportHeight,
+              this.resolveErrorDocumentBottomInsetVp(this.activeTabId), resolveWebToolbarClearanceVp({
+                overlayActive: this.isFloatingWebToolbarOverlayActive(),
+                viewportReserved: false,
+                bottomLiftVp: this.resolveCockpitFloatingChromeBottomLiftVp()
+              })),
+            this.arkWebMediaTakeoverRevision
+          ),
+          layerIndex: 5,
+          onAction: (identity, action): void => {
+            void this.arkWebMediaTakeoverCoordinator.handleNativeActionToolbarAction(
+              this.activeTabId, identity, action, this.isWebVideoTakeoverExperimentEnabled(),
+              this.arkWebMediaLaunchHost, this.arkWebMediaAssistantPlayerHost);
+          }
+        })
+      }
 
       if (this.clientUpdatePolicyState.required) {
         ClientUpdateRequiredOverlay({
@@ -9292,14 +9306,16 @@ struct BrowserShellPage {
     .zIndex(TABS_OVERVIEW_OVERLAY_Z_INDEX - 2)
   }
 
-  private shouldUseSplitToolbarChrome(
-    documentViewerActive: boolean = this.buildCurrentDocumentViewerChromeContext().policy.active
-  ): boolean {
-    return !this.isWebAppSurfaceActive() && isSplitToolbarChromeActive({
+  private shouldUseSplitToolbarChrome(documentViewerActive?: boolean): boolean {
+    // The floating toolbar never needs document classification to answer this question.
+    if (this.toolbarChromeStyle === 'floating' || this.isWebAppSurfaceActive()) {
+      return false;
+    }
+    return isSplitToolbarChromeActive({
       style: this.toolbarChromeStyle,
       largeScreenShellActive: this.isLargeScreenShellFamilyActive(),
       immersiveChromeHidden: this.shouldHideRootBottomChromeForImmersion(),
-      documentViewerActive: documentViewerActive,
+      documentViewerActive: documentViewerActive ?? this.buildCurrentDocumentViewerChromeContext().policy.active,
       readerVisible: this.readerModeSessionSnapshot.state.visible,
       novelReaderVisible: this.novelReaderSnapshot.visible
     });
@@ -9319,12 +9335,16 @@ struct BrowserShellPage {
     new SplitAddressBarImmersionScrollCoordinator();
 
   private canCollapseSplitAddressBarForTopImmersion(): boolean {
+    // Always-on immersion is ineligible whenever the split chrome is active.
+    if (!this.webScrollGlobalImmersionEnabled || this.toolbarChromeStyle !== 'split') {
+      return false;
+    }
     return canCollapseSplitAddressBarForTopImmersion({
-      splitChromeActive: !this.usesDockToolbarChrome() && this.shouldUseSplitToolbarChrome(),
+      splitChromeActive: this.shouldUseSplitToolbarChrome(),
       homeScene: this.showHomePage,
       addressFocused: this.webBottomAddressFocused,
       keyboardInsetVp: this.rootKeyboardInsetVp,
-      topImmersionEnabled: this.webScrollGlobalImmersionEnabled || this.isAlwaysTopImmersionEnabled()
+      topImmersionEnabled: this.webScrollGlobalImmersionEnabled
     });
   }
 
@@ -10850,7 +10870,8 @@ struct BrowserShellPage {
   }
 
   private isWebVideoTakeoverExperimentEnabled(): boolean {
-    return this.webScrollExperimentSettings.webVideoTakeoverEnabled;
+    return AIRA_VIDEO_TAKEOVER_ENABLED && this.isFullAppServiceMode() &&
+      this.webScrollExperimentSettings.webVideoTakeoverEnabled;
   }
 
   private parseAreaDimension(value: Length): number {
@@ -11202,12 +11223,12 @@ struct BrowserShellPage {
     // doing it there spun a render -> write -> render loop (the tabs overview froze
     // the app whenever it stayed mounted).
     const capturedAt = Date.now();
-    this.tabsOverviewSnapshotPipelineCoordinator.publishPreviewStatesToThumbnailStore(
+    this.tabsOverviewPreviewStates = this.tabsOverviewSnapshotPipelineCoordinator.publishGalleryPreviewStates(
       this.tabsOverviewSnapshotPipelineState,
       this.browserTabPreviewCoordinator.listPreviewStates(this.tabs),
+      this.tabs,
       capturedAt
     );
-    this.refreshTabPreviewStates(capturedAt);
     this.tabPreviewRenderVersion += 1;
     // The card screenshots are the swipe fallback, so a refreshed cache can improve an active gesture.
     this.refreshSwipePreviewFromCache();
@@ -12203,8 +12224,9 @@ struct BrowserShellPage {
       return htmlFileResponse;
     }
     const response = this.browserSiteControlsRuntimeCoordinator.handleInterceptRequest(tabId, event.request);
-    if (response === null) {
-      const pageUrlForObserve = this.tabScopedEventContextCoordinator.resolvePageUrl(tabId);
+    if (response === null && AIRA_MEDIA_DISCOVERY_ENABLED && tabId === this.activeTabId &&
+      this.isBrowserShellVisible && this.browserPageForeground && this.isResourcePanelVisible()) {
+      const pageUrlForObserve = this.resolveMediaUrlForTab(tabId);
       const pageTitleForObserve = this.tabManager.getTab(this.tabs, tabId)?.title ?? '';
       const privacyModeForObserve = this.tabScopedEventContextCoordinator.resolvePrivacyMode(tabId);
       this.browserMediaDiscoveryCoordinator.handleInterceptRequest({
@@ -12250,13 +12272,23 @@ struct BrowserShellPage {
     return '';
   }
 
+  private isResourcePanelVisible(): boolean {
+    return this.browserTransientSurfaceSnapshot.activeCustomBottomSurfaceId === 'resource_candidates' &&
+      this.browserTransientSurfaceSnapshot.activeCustomBottomSurfaceVisible;
+  }
+
+  private resolveMediaUrlForTab(tabId: string): string {
+    const context = this.tabScopedEventContextCoordinator.resolveContext(tabId);
+    return resolveMediaPageUrl(context.pageUrl, context.tab?.pendingUrl ?? '');
+  }
+
   private buildMediaDiscoveryRuntimeContext(): BrowserMediaDiscoveryRuntimeContext {
-    return this.browserMediaDiscoveryRuntimeContextFactory.build({
+    return {
       fullAppServiceMode: this.isFullAppServiceMode(),
-      cachedExperimentSettings: this.webScrollExperimentSettings,
-      mediaResourcesPanelOpen: this.browserTransientSurfaceCoordinator.isMounted('resource_candidates'),
-      webPageVisible: this.isWebPageVisible()
-    });
+      privateMode: this.tabScopedEventContextCoordinator.isTabPrivate(this.activeTabId),
+      mediaResourcesPanelOpen: this.isResourcePanelVisible(),
+      webPageVisible: this.isBrowserShellVisible && this.browserPageForeground && !this.showTabsSheet && this.isWebPageVisible()
+    };
   }
 
   private shouldStrengthenAdBlockingForSmoothScroll(): boolean {
@@ -12879,14 +12911,20 @@ struct BrowserShellPage {
         if (event.type === TouchType.Down || event.type === TouchType.Up || event.type === TouchType.Cancel) {
           this.browserWebBottomSafeAreaCoordinator.handleTouch(tabId, event.type === TouchType.Down);
         }
-        this.browserWebScrollInteractionCoordinator.handleTouchEvent(tabId, event.type);
+        if (this.shouldHandleActiveWebTab(tabId)) {
+          this.browserWebScrollInteractionCoordinator.handleTouchEvent(tabId, event.type);
+        }
       },
       onScaleChange: (tabId: string, event: OnScaleChangeEvent): void => {
         this.browserLargeScreenShellIntentApplication.handleObservedWebPageScale(tabId, event.newScale);
       },
       onNavigationEntryCommitted: (tabId: string, details: LoadCommittedDetails) => {
         if (details.isMainFrame) this.browserWebSwipeNavigationCoordinator.reset(tabId);
-        this.browserWebPageLifecycleApplicationCoordinator.handleNavigationEntryCommitted(tabId, details);
+        if (!this.browserWebPageLifecycleApplicationCoordinator.handleNavigationEntryCommitted(tabId, details)) {
+          return;
+        }
+        this.browserWebBottomSafeAreaCoordinator.requestCheck(tabId);
+        this.browserWebToolbarClearanceCoordinator.apply(tabId, true);
         this.novelReaderApplication.handleNavigationEntryCommitted(this.novelReaderSession, {
           tabId: tabId,
           activeTabId: this.activeTabId,
@@ -12940,9 +12978,10 @@ struct BrowserShellPage {
       onUserScriptInstallRequest: (_tabId: string, url: string) =>
         this.browserUserScriptApplicationCoordinator.handleInstallCandidate(url),
       onHistoryApiUrlChange: (tabId: string, payloadJson: string) => {
-        this.browserWebPageLifecycleApplicationCoordinator.handleHistoryApiUrlChange(tabId, payloadJson);
-        this.browserWebBottomSafeAreaCoordinator.requestCheck(tabId);
-        this.browserWebToolbarClearanceCoordinator.apply(tabId, true);
+        if (this.browserWebPageLifecycleApplicationCoordinator.handleHistoryApiUrlChange(tabId, payloadJson)) {
+          this.browserWebBottomSafeAreaCoordinator.requestCheck(tabId);
+          this.browserWebToolbarClearanceCoordinator.apply(tabId, true);
+        }
       },
       onPageChromeThemeSignal: (tabId: string, payloadJson: string) => {
         this.browserPageChromeThemeSamplingCoordinator.handleThemeSignal(
@@ -13130,9 +13169,8 @@ struct BrowserShellPage {
   }
 
   /**
-   * Leave-capture for a new tab, a background open, a site popup, and a tab
-   * switch. Writes a new image file before returning. The tab-manager button
-   * does not use this; that path snapshots and opens first, then writes the file.
+   * Keep the outgoing surface mounted only until its pixels arrive. Publish the
+   * file-backed gallery card when the preview owner finishes encoding it.
    */
   private async replaceVisibleTabCardImage(
     tabId: string,
@@ -13166,16 +13204,19 @@ struct BrowserShellPage {
         !visibleTabPreviewMustBeReplaced(reason, this.addressBarTabSwipeState.stage !== 'idle')) {
         return false;
       }
-      const persisted = await this.browserTabPreviewCoordinator.persistImmediateSharedSnapshot(
+      const adopted = this.browserTabPreviewCoordinator.adoptExternalTransitionSnapshot(
         tab,
         pixelMap,
-        this.tabsOverviewSnapshotPipelineCoordinator.buildCurrentWebVisibleTabSurfaceTransitionSource()
+        this.tabsOverviewSnapshotPipelineCoordinator.buildCurrentWebVisibleTabSurfaceTransitionSource(),
+        (): void => {
+          void this.tabsOverviewSnapshotPipelineCoordinator.publishOutgoingPreview(normalizedTabId);
+        }
       );
-      if (!persisted) {
+      // Ownership transfers even if the coordinator rejects the transition source.
+      pixelMap = undefined;
+      if (!adopted) {
         return false;
       }
-      pixelMap = undefined;
-      this.notifyTabPreviewChanged();
       this.recordRuntimeEvent('tab_preview_visible_replaced', `reason=${reason}`, normalizedTabId);
       return true;
     } catch (error) {
@@ -13266,7 +13307,7 @@ struct BrowserShellPage {
   }
 
   private isAlwaysTopImmersionEnabled(): boolean {
-    return shouldApplyAlwaysTopImmersion(
+    return this.webScrollAlwaysTopImmersionEnabled && shouldApplyAlwaysTopImmersion(
       this.webScrollAlwaysTopImmersionEnabled,
       this.shouldUseSplitToolbarChrome()
     );

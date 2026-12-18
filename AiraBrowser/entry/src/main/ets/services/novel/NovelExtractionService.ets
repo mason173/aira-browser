@@ -1,5 +1,7 @@
 import { webview } from '@kit.ArkWeb';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { isRestrictedWebDocument, WEB_DOCUMENT_RESTRICTED_EXPRESSION } from '../web/WebDocumentInjectionPolicy';
+import { buildNovelDetectionProbe, NOVEL_DETECTION_RESTRICTED, NovelDetectionSignal } from './NovelDetectionProbe';
 import {
   NovelBookOverview,
   NovelCatalogEntry,
@@ -1396,8 +1398,27 @@ export class NovelExtractionService {
     return NOVEL_JS_HELPERS + this.comicChapterAcquisitionEngine.buildRuntimeHelpers();
   }
 
-  /** 轻量探测当前页类型:'chapter' / 'book' / ''。用于自动接管前的快速判断。 */
-  async detectNovelPage(controller: webview.WebviewController, pageUrl: string = ''): Promise<string> {
+  /** A candidate only authorizes the regular detector. It never grants reader eligibility. */
+  async probeAutomaticPage(controller: webview.WebviewController, pageUrl: string): Promise<NovelDetectionSignal> {
+    if (isRestrictedWebDocument(pageUrl) || this.ruleCatalog.isBlocked(pageUrl)) {
+      return 'restricted';
+    }
+    const knownSite: boolean = this.ruleCatalog.resolveRule(pageUrl) !== undefined;
+    try {
+      const raw: string = await controller.runJavaScript(buildNovelDetectionProbe(knownSite));
+      const signal: string = this.normalizeRawScriptResult(raw);
+      return signal === 'candidate' || signal === 'none' ? signal : 'restricted';
+    } catch (_error) {
+      return 'restricted';
+    }
+  }
+
+  /** 完整判定当前页类型。手动阅读直接进入，自动探测先做轻量检查。 */
+  async detectNovelPage(
+    controller: webview.WebviewController,
+    pageUrl: string = '',
+    automatic: boolean = false
+  ): Promise<string> {
     const blocked: boolean = this.ruleCatalog.isBlocked(pageUrl);
     if (blocked) {
       return '';
@@ -1416,8 +1437,7 @@ export class NovelExtractionService {
         overview.startChapterUrl.length > 0;
       return detected ? 'book' : '';
     }
-    const script: string = this.ruleHeader(pageUrl) + this.runtimeHelpers() + `
-(function(){
+    const probe: string = `(function(){
   try {
     try { delete window.${NOVEL_DETECTION_GLOBAL}; } catch (cleanupError){ }
     var pageRule = airaNovelRule();
@@ -1452,7 +1472,6 @@ export class NovelExtractionService {
         return 'book';
       }
     }
-    var body = airaNovelPickContent(document);
     var profileContentElement = pageRule && pageRule.contentSelector
       ? airaNovelQOne(document, pageRule.contentSelector) : null;
     var profileContentReady = !!(pageRule && pageRule.kind === 'novel' && profileContentElement &&
@@ -1478,16 +1497,29 @@ export class NovelExtractionService {
     var siteProfileChapterStructure = profileContentReady && profileTitleReady && hasProfileChapterNeighbor;
     var chapterStructure = airaNovelLooksChapter(title) || ordinalChapterIdentity || hasCatalogLink ||
       siteProfileChapterStructure;
-    if (hasPrevOrNext && chapterStructure && body &&
-      airaNovelClean(airaNovelNodeToText(body)).length > 400){ return 'chapter'; }
+    if (hasPrevOrNext && chapterStructure){
+      var body = airaNovelPickContent(document);
+      if (body && airaNovelClean(airaNovelNodeToText(body)).length > 400){ return 'chapter'; }
+    }
     // 漫画引擎保持规则优先,小说页上的推荐封面不能触发漫画模式。
     if (airaComicRecognizesChapter(pageRule, document, location.href, hasPrevOrNext)){ return 'chapter'; }
     return '';
   } catch (e){ return ''; }
 })();`;
+    // A redirect can happen after dispatch. Scope the helpers inside the function
+    // so declarations cannot leak into a sign-in document before this check.
+    const helpers = this.ruleHeader(pageUrl) + this.runtimeHelpers();
+    const script = automatic ? `(function(){
+      if (${WEB_DOCUMENT_RESTRICTED_EXPRESSION}) return '${NOVEL_DETECTION_RESTRICTED}';
+      ${helpers}
+      return ${probe}
+    })();` : helpers + probe;
     try {
       const raw: string = await controller.runJavaScript(script);
       const normalized: string = this.normalizeRawScriptResult(raw);
+      if (automatic && normalized === NOVEL_DETECTION_RESTRICTED) {
+        return NOVEL_DETECTION_RESTRICTED;
+      }
       return (normalized === 'chapter' || normalized === 'book') ? normalized : '';
     } catch (_error) {
       return '';

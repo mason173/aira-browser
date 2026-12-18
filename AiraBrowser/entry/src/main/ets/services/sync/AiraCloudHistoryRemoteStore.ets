@@ -1,3 +1,4 @@
+import { AiraSyncSnapshotJson } from './AiraSyncSnapshotJson';
 import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -126,7 +127,8 @@ class NetworkAiraCloudHistoryApiHttpAdapter implements AiraCloudHistoryApiHttpAd
           'Content-Type': 'application/json; charset=utf-8',
           'User-Agent': 'AiraBrowser/1.0'
         },
-        extraData: JSON.stringify(body)
+        extraData: ((body as HistorySyncExchangeRequestBody).mutations?.length ?? 0) > 0
+          ? await AiraSyncSnapshotJson.stringify(body) : JSON.stringify(body)
       });
       const retryAfterMs = readHistoryRetryAfterMs(response.header);
       const responseBody = response.result as string | Object;
@@ -199,15 +201,28 @@ export class NetworkAiraCloudHistoryRemoteStore implements AiraCloudHistoryRemot
     const response = await this.post('/exchange', body);
     const acknowledgements = response.acknowledgements;
     const changes = response.changes;
-    if (!Array.isArray(acknowledgements) || !Array.isArray(changes)) {
+    if (!Array.isArray(acknowledgements) || !Array.isArray(changes) || typeof response.hasMore !== 'boolean') {
       throw new HistorySyncRemoteError('invalid_history_exchange', 'Aira 云返回的历史记录增量不完整。');
+    }
+    // A stale receipt must never acknowledge a newer mutation still waiting
+    // in another batch. Only receipts for this exact request can be committed.
+    const submitted = new Set<string>(body.mutations.map((mutation: HistorySyncMutation): string => mutation.mutationId));
+    for (const receipt of acknowledgements) {
+      if (!receipt || !submitted.delete(receipt.mutationId)) {
+        throw new HistorySyncRemoteError('invalid_history_exchange', 'Aira 云返回的历史记录回执无效。');
+      }
+    }
+    const nextCursor = this.requireNonNegativeInteger(response.nextCursor, 'nextCursor');
+    const headCursor = this.requireNonNegativeInteger(response.headCursor, 'headCursor');
+    if (nextCursor < body.cursor || nextCursor > headCursor || (response.hasMore && nextCursor === body.cursor)) {
+      throw new HistorySyncRemoteError('invalid_history_exchange', 'Aira 云返回的历史记录增量位置无效。');
     }
     return {
       acknowledgements: acknowledgements,
       changes: changes,
-      nextCursor: this.requireNonNegativeInteger(response.nextCursor, 'nextCursor'),
-      headCursor: this.requireNonNegativeInteger(response.headCursor, 'headCursor'),
-      hasMore: response.hasMore === true
+      nextCursor: nextCursor,
+      headCursor: headCursor,
+      hasMore: response.hasMore
     };
   }
 
@@ -233,23 +248,29 @@ export class NetworkAiraCloudHistoryRemoteStore implements AiraCloudHistoryRemot
     const visits = response.visits;
     const deletedVisitIds = response.deletedVisitIds;
     const deleteRanges = response.deleteRanges;
-    if (!Array.isArray(visits) || !Array.isArray(deletedVisitIds) || !Array.isArray(deleteRanges)) {
+    if (!Array.isArray(visits) || !Array.isArray(deletedVisitIds) || !Array.isArray(deleteRanges) ||
+      typeof response.hasMore !== 'boolean') {
       throw new HistorySyncRemoteError('invalid_history_bootstrap', 'Aira 云返回的历史记录初始化数据不完整。');
     }
+    const bootstrapHead = this.requireNonNegativeInteger(response.bootstrapHead, 'bootstrapHead');
+    const headCursor = this.requireNonNegativeInteger(response.headCursor, 'headCursor');
     const nextKey = response.nextKey ?? undefined;
-    if (response.hasMore === true &&
-      (nextKey === undefined || nextKey.visitId.trim().length <= 0 || nextKey.updatedSeq <= 0)) {
+    if (bootstrapHead > headCursor || (body.bootstrapHead !== undefined && bootstrapHead !== body.bootstrapHead) ||
+      (response.hasMore && (nextKey === undefined || typeof nextKey.visitId !== 'string' ||
+        nextKey.visitId.trim().length <= 0 || !Number.isSafeInteger(nextKey.updatedSeq) ||
+        nextKey.updatedSeq <= 0 || nextKey.updatedSeq > bootstrapHead ||
+        (nextKey.updatedSeq === body.afterUpdatedSeq && nextKey.visitId === body.afterVisitId)))) {
       throw new HistorySyncRemoteError('invalid_history_bootstrap', 'Aira 云返回的历史记录分页位置无效。');
     }
     return {
-      bootstrapHead: this.requireNonNegativeInteger(response.bootstrapHead, 'bootstrapHead'),
-      headCursor: this.requireNonNegativeInteger(response.headCursor, 'headCursor'),
+      bootstrapHead: bootstrapHead,
+      headCursor: headCursor,
       visits: visits,
       deletedVisitIds: deletedVisitIds,
       clearBefore: this.requireNonNegativeInteger(response.clearBefore, 'clearBefore'),
       deleteRanges: deleteRanges,
       nextKey: nextKey,
-      hasMore: response.hasMore === true
+      hasMore: response.hasMore
     };
   }
 
@@ -292,7 +313,7 @@ export class NetworkAiraCloudHistoryRemoteStore implements AiraCloudHistoryRemot
         authorization,
         HISTORY_API_TIMEOUT_MS
       );
-      const response = this.parseResponseValue(value);
+      const response = await this.parseResponseValue(value);
       if (response.ok !== true) {
         throw new HistorySyncRemoteError(
           (response.code ?? 'history_sync_failed').trim(),
@@ -319,7 +340,7 @@ export class NetworkAiraCloudHistoryRemoteStore implements AiraCloudHistoryRemot
     }
   }
 
-  private parseResponseValue(value: Object | string | null | undefined): AiraCloudHistoryApiResponseBody {
+  private async parseResponseValue(value: Object | string | null | undefined): Promise<AiraCloudHistoryApiResponseBody> {
     if (value === undefined || value === null) {
       return {
         ok: false,
@@ -329,7 +350,7 @@ export class NetworkAiraCloudHistoryRemoteStore implements AiraCloudHistoryRemot
     }
     if (typeof value === 'string') {
       try {
-        return this.parseResponseObject(JSON.parse(value) as Object);
+        return await this.parseResponseObject(await AiraSyncSnapshotJson.parse<Object>(value));
       } catch (_error) {
         return {
           ok: false,
@@ -341,13 +362,13 @@ export class NetworkAiraCloudHistoryRemoteStore implements AiraCloudHistoryRemot
     return this.parseResponseObject(value);
   }
 
-  private parseResponseObject(value: Object): AiraCloudHistoryApiResponseBody {
+  private async parseResponseObject(value: Object): Promise<AiraCloudHistoryApiResponseBody> {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
       return { ok: false, code: 'invalid_response', message: 'Aira 云历史记录同步返回的数据无效。' };
     }
     const raw = value as AiraCloudHistoryApiResponseEnvelope;
     if (raw.body !== undefined && raw.body !== null) {
-      const payload = this.parseResponseValue(raw.body);
+      const payload = await this.parseResponseValue(raw.body);
       if (raw.status !== undefined && (raw.status < 200 || raw.status >= 300)) {
         payload.ok = false;
         payload.status = raw.status === 401 || raw.status === 429 ? raw.status : (payload.status ?? raw.status);

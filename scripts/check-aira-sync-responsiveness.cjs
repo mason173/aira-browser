@@ -53,13 +53,23 @@ function scenario() {
             } }) }
           },
           taskpool: {
-            Task: class { setTransferList() {} }, Priority: { LOW: 2 },
-            async execute(_task, priority) { assert.equal(priority, 2); return workerOutcome; }
+            Task: class {
+              constructor(_name, _worker, ...args) { this.args = args; }
+              setTransferList(buffers) { this.buffers = buffers; }
+            }, Priority: { LOW: 2 },
+            async execute(task, priority) {
+              assert.equal(priority, 2);
+              if (typeof workerOutcome !== 'function') return workerOutcome;
+              const moved = structuredClone(task.args, { transfer: task.buffers });
+              return workerOutcome(moved);
+            }
           }
         };
         if (name === '@kit.PerformanceAnalysisKit') return { hilog: { info() {}, error() {} } };
         if (name === '@kit.BasicServicesKit' || name === '@kit.ArkData') return {};
         if (name === '@kit.AbilityKit') return { application: { getApplicationContext: () => ({}) } };
+        if (name.endsWith('/HuaweiSpaceBookmarkBlockCodec') || name.endsWith('/AiraBookmarkSnapshotCompute')) return {};
+        if (name.endsWith('/AiraBookmarkMergeService')) return { AiraBookmarkMergeService: class {} };
         if (name.endsWith('/HuaweiSpaceHistorySnapshotCodec') || name.endsWith('/HistorySyncMergeService')) {
           return {}; // These worker-side algorithms are outside this transfer test.
         }
@@ -161,7 +171,7 @@ test('receiving a changed worker result yields while decoding the snapshot', asy
   assert.ok(decode.clock.longest() <= 26, `worker result decoding blocked for ${decode.clock.longest().toFixed(1)} ms`);
 });
 
-test('an unchanged merge yields during preflight and does not decode or apply a result', async () => {
+test('an unchanged merge yields during packing and does not decode or apply a result', async () => {
   const s = scenario();
   const { AiraSyncComputeExecutor } = s.load('services/sync/AiraSyncComputeExecutor.ets');
   s.setWorkerOutcome({ errorMessage: '', mergedBuffer: new ArrayBuffer(0),
@@ -173,6 +183,35 @@ test('an unchanged merge yields during preflight and does not decode or apply a 
   assert.equal(plan.remoteWriteRequired, false);
   assert.ok(s.clock.longest() <= 26, `unchanged sync blocked for ${s.clock.longest().toFixed(1)} ms`);
 });
+
+for (const phase of ['read', 'write', 'confirm', 'merge']) {
+  test('a rejected large Huawei History ' + phase + ' leaves the main thread free for retry', async () => {
+    const s = scenario();
+    const { AiraSyncComputeExecutor } = s.load('services/sync/AiraSyncComputeExecutor.ets');
+    const executor = new AiraSyncComputeExecutor();
+    const large = new ArrayBuffer(24 * 1024 * 1024 + 1);
+    const state = historyState();
+    let dispatched = 0;
+    s.setWorkerOutcome(args => {
+      dispatched++;
+      assert.ok(args.some(arg => arg?.byteLength === 24 * 1024 * 1024 + 1));
+      throw new Error('synthetic worker rejection');
+    });
+    // Control the transfer size without having to parse 24 MiB of unrelated data.
+    executor.packHuaweiHistoryRowsForTransfer = async () => large;
+    if (phase === 'merge') {
+      let calls = 0;
+      executor.packHuaweiHistoryStateForTransfer = async () => ++calls === 1 ? large : new ArrayBuffer(4);
+    }
+    const work = phase === 'read' ? executor.decodePackedHuaweiHistoryRemoteState('uid', 'device', large)
+      : phase === 'write' ? executor.planHuaweiHistoryRemoteWrite('uid', 'device', [], state, large)
+      : phase === 'confirm' ? executor.confirmHuaweiHistoryRemoteWrite('uid', 'device', [], {}, state)
+      : executor.planHuaweiHistoryInitialMerge(state, state);
+    await assert.rejects(work, /synthetic worker rejection/);
+    assert.equal(dispatched, 1, 'do not process the mirror locally or retry a detached buffer');
+    assert.equal(large.byteLength, 0);
+  });
+}
 
 test('state frames preserve Unicode, visits, deletions and retention in both transfer directions', async () => {
   const s = scenario();
@@ -304,4 +343,138 @@ test('small batch boundaries during scrolling do not each incur a full-frame sle
   const sleptMs = s.clock.sleeps.reduce((a, b) => a + b, 0);
   assert.ok(sleptMs <= 400, `tiny batches accumulated ${sleptMs} ms of artificial frame waiting`);
   assert.ok(s.clock.longest() <= 8);
+});
+
+function bookmarkFixture(count = 2400) {
+  const time = '2026-11-01T00:00:00.000Z';
+  const items = Array.from({ length: count }, (_, i) => ({
+    type: 'bookmark-item', id: 'bookmark-' + i, parentId: null, title: '资料 📖 ' + i + '文'.repeat(32),
+    url: 'https://example.test/' + i, createdAt: time, updatedAt: time, updatedBy: 'fixture', revision: 1
+  }));
+  const order = { type: 'bookmark-order', parentId: null, ids: items.map(item => item.id),
+    updatedAt: time, updatedBy: 'fixture', revision: 1 };
+  return { meta: { version: 2, deviceId: 'fixture', generatedAt: time }, bookmarkFolders: [],
+    bookmarkItems: items, bookmarkOrders: [order], tombstones: [],
+    appPrivateBookmarks: { bookmarkFolders: [], bookmarkItems: [], bookmarkOrders: [], tombstones: [] } };
+}
+
+test('Huawei bookmark publication allows scrolling during both sides of the worker transfer', async t => {
+  const s = scenario();
+  const { AiraHuaweiSpaceBookmarkComputeExecutor: Executor } =
+    s.load('services/sync/AiraHuaweiSpaceBookmarkComputeExecutor.ets');
+  const { AiraHuaweiSpaceBookmarkTaskpoolTransferCodec: Codec } =
+    scenario().load('services/sync/AiraHuaweiSpaceBookmarkTaskpoolTransferCodec.ets');
+  const snapshot = bookmarkFixture();
+  const request = { snapshot, commitId: 'test', parentCommitIds: ['first'], storageEpoch: 1,
+    history: { version: 1, epochId: 'a', retainedFrom: snapshot.meta.generatedAt },
+    generatedAt: snapshot.meta.generatedAt, deviceId: 'fixture', updatedAt: 1 };
+  const projection = { commitId: 'test', storageEpoch: 1, deviceId: 'fixture', updatedAt: 1,
+    manifestJson: '{}', chunks: Array.from({ length: 90 }, (_, i) => ({ id: '' + i, encoded: 'a'.repeat(8000) })),
+    indexes: [{ id: 'index', encoded: '🔖' }] };
+  let received;
+  s.setWorkerOutcome(([buffer]) => {
+    received = Codec.decodeProjectionRequest(buffer);
+    return { projectionBuffer: Codec.encodeProjection(projection), computeMs: 5, errorMessage: '' };
+  });
+  s.signal.markBrowsingInteraction();
+  const result = await new Executor().buildWriteProjection(request);
+  assert.deepEqual(received, request);
+  assert.deepEqual(result, projection);
+  t.diagnostic('publication simulated longest slice ' + s.clock.longest().toFixed(2) + ' ms');
+  assert.ok(s.clock.longest() <= 12, 'Huawei transfer blocked the caller for ' + s.clock.longest().toFixed(1) + ' simulated ms');
+});
+
+test('bookmark merge does not block a scroll across three snapshots or a large order returned by the worker', async t => {
+  const s = scenario();
+  const { AiraBookmarkComputeExecutor: Executor } = s.load('services/sync/AiraBookmarkComputeExecutor.ets');
+  const { AiraBookmarkTaskpoolTransferCodec: Codec } = scenario().load('services/sync/AiraBookmarkTaskpoolTransferCodec.ets');
+  const local = bookmarkFixture();
+  const remote = bookmarkFixture(600);
+  const expected = { snapshot: local, hasConflicts: false, conflictCount: 0, localChangeCount: 12, remoteChangeCount: 0,
+    localApplyRequired: false, remoteWriteRequired: true, conflictDetails: [], summary: 'fixture' };
+  let received;
+  s.setWorkerOutcome(([baseline, localBuffer, remoteBuffer]) => {
+    received = [Codec.decodeOptionalSnapshot(baseline), Codec.decodeSnapshot(localBuffer),
+      Codec.decodeOptionalSnapshot(remoteBuffer)];
+    return { resultBuffer: Codec.encodeMergeResult(expected), errorMessage: '' };
+  });
+  s.signal.markBrowsingInteraction();
+  const result = await new Executor().mergeCooperatively(null, local, remote, s.throttle);
+  assert.deepEqual(received, [null, local, remote]);
+  assert.deepEqual(structuredClone(result), expected);
+  t.diagnostic('merge simulated longest slice ' + s.clock.longest().toFixed(2) + ' ms');
+  assert.ok(s.clock.longest() <= 12, 'merge blocked the caller for ' + s.clock.longest().toFixed(1) + ' simulated ms');
+});
+
+test('bookmark capture and origin repairs share the browsing budget across both partitions', async t => {
+  const s = scenario();
+  const { AiraBookmarkComputeExecutor: Executor } = s.load('services/sync/AiraBookmarkComputeExecutor.ets');
+  const { AiraBookmarkTaskpoolTransferCodec: Codec } = scenario().load('services/sync/AiraBookmarkTaskpoolTransferCodec.ets');
+  const snapshot = bookmarkFixture();
+  const nodes = snapshot.bookmarkItems.map(node => ({ ...node, parentId: '', sync: { deviceId: 'fixture' } }));
+  snapshot.appPrivateBookmarks = { bookmarkFolders: [], bookmarkItems: nodes.slice(0, 4), bookmarkOrders: [],
+    tombstones: [{ id: 'x', type: 'bookmark-folder', deletedAt: '2026-10-01', deletedBy: 'fixture', lastKnownRevision: 2 }] };
+  let received;
+  s.setWorkerOutcome(([regular, privateBuffer, baseline]) => {
+    received = [Codec.decodeNodes(regular), Codec.decodeNodes(privateBuffer), Codec.decodeOptionalSnapshot(baseline)];
+    return { snapshotBuffer: Codec.encodeSnapshot(snapshot), originRepairBuffer: Codec.encodeOriginRepairs(nodes),
+      errorMessage: '' };
+  });
+  s.signal.markBrowsingInteraction();
+  const result = await new Executor().buildFreshSnapshot(nodes, [], 'fixture', snapshot);
+  assert.deepEqual(structuredClone(received), [nodes, [], snapshot]);
+  assert.deepEqual(result.snapshot, snapshot);
+  assert.deepEqual(structuredClone(result.originRepairs), nodes);
+  t.diagnostic('capture simulated longest slice ' + s.clock.longest().toFixed(2) + ' ms');
+  assert.ok(s.clock.longest() <= 12, 'capture blocked the caller for ' + s.clock.longest().toFixed(1) + ' simulated ms');
+});
+
+test('a fresh gesture shortens the compute slice and idle work recovers throughput', async () => {
+  const { clock, signal, throttle } = scenario();
+  signal.markBrowsingInteraction();
+  for (let i = 1; i <= 25; i++) {
+    clock.work(1);
+    await throttle.afterBatchItem(i);
+  }
+  assert.ok(clock.longest() <= 3, 'a sync slice consumed ' + clock.longest() + ' ms while scrolling');
+  await clock.sleep(3000);
+  await throttle.afterStage();
+  const before = clock.sleeps.length;
+  for (let i = 1; i <= 7; i++) {
+    clock.work(1);
+    await throttle.afterBatchItem(i);
+  }
+  assert.equal(clock.sleeps.length, before);
+});
+
+test('long bookmark URLs are not joined into a large uninterruptible transfer page', async () => {
+  const s = scenario();
+  const { AiraBookmarkTaskpoolTransferCodec: Codec } = s.load('services/sync/AiraBookmarkTaskpoolTransferCodec.ets');
+  const snapshot = bookmarkFixture(64);
+  for (const row of snapshot.bookmarkItems) row.url += '/a'.repeat(4096);
+  const buffer = await Codec.encodeSnapshotCooperatively(snapshot, s.throttle);
+  assert.deepEqual(await Codec.decodeSnapshotCooperatively(buffer, s.throttle), snapshot);
+  assert.ok(s.clock.longest() <= 12, 'long-URL page cost ' + s.clock.longest().toFixed(1) + ' simulated ms');
+});
+
+test('many short orders stay compact and round-trip alongside split orders, empty folders and both partitions', () => {
+  const { AiraBookmarkTaskpoolTransferCodec: Codec } = scenario().load('services/sync/AiraBookmarkTaskpoolTransferCodec.ets');
+  const snapshot = bookmarkFixture(3000);
+  snapshot.bookmarkFolders = snapshot.bookmarkItems.map(({url, ...item}) => ({ ...item, type: 'bookmark-folder' }));
+  snapshot.bookmarkItems = [];
+  for (const folder of snapshot.bookmarkFolders) {
+    snapshot.bookmarkOrders.push({ ...snapshot.bookmarkOrders[0], ids: [], parentId: folder.id });
+  }
+  const extra = bookmarkFixture(128);
+  snapshot.appPrivateBookmarks.bookmarkItems = extra.bookmarkItems.map(item => ({ ...item, id: 'p-' + item.id }));
+  snapshot.appPrivateBookmarks.bookmarkOrders = [{ ...extra.bookmarkOrders[0],
+    ids: snapshot.appPrivateBookmarks.bookmarkItems.map(item => item.id) }];
+  const buffer = Codec.encodeSnapshot(snapshot);
+  const original = Buffer.byteLength(JSON.stringify(snapshot));
+  assert.ok(buffer.byteLength < original * 1.025, 'framing overhead ' + (buffer.byteLength / original - 1).toFixed(3));
+  assert.deepEqual(Codec.decodeSnapshot(buffer), snapshot);
+  assert.throws(() => Codec.decodeSnapshot(buffer.slice(0, -1)));
+  const extended = new Uint8Array(buffer.byteLength + 1);
+  extended.set(new Uint8Array(buffer));
+  assert.throws(() => Codec.decodeSnapshot(extended.buffer));
 });

@@ -53,6 +53,7 @@ export interface BrowserHostedRuntimePreviewSurfaceConfig {
   userScriptNativeBridge?: Object;
   forceEnableWebZoom?: boolean;
   textZoomRatio?: number;
+  networkInterceptEnabled: boolean;
   callbacks: HostedWebNodeCallbacks;
 }
 
@@ -384,6 +385,7 @@ export class BrowserHostedRuntimeSurfacePort {
       userScriptNativeBridge: config.userScriptNativeBridge,
       forceEnableWebZoom: config.forceEnableWebZoom,
       textZoomRatio: config.textZoomRatio,
+      networkInterceptEnabled: config.networkInterceptEnabled,
       callbacks: config.callbacks
     });
   }

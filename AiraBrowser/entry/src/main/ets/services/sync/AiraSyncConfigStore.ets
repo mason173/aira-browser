@@ -1039,6 +1039,24 @@ export class AiraSyncConfigStore {
     return this.buildProviderRuntimeIdentity(this.cachedSettings, remoteKind, domain);
   }
 
+  // A provider transition may intentionally target a different provider. Compare the captured
+  // selection and the target separately so a late worker result cannot cross accounts.
+  isPersonalizationTargetCurrent(settings: AiraSyncSettings, target: AiraSyncProviderKind): boolean {
+    const current = this.cachedSettings;
+    if (settings.remoteKind !== current.remoteKind || settings.sourceId !== current.sourceId ||
+      settings.personalizationSyncEnabled !== current.personalizationSyncEnabled ||
+      resolveAiraHuaweiAccountIdentity(settings.huaweiCloud, settings.huaweiSpace).uid !==
+      resolveAiraHuaweiAccountIdentity(current.huaweiCloud, current.huaweiSpace).uid) {
+      return false;
+    }
+    if (target === 'self_hosted' &&
+      resolveAiraPersonalServerConfig(settings).credentialId !== resolveAiraPersonalServerConfig(current).credentialId) {
+      return false;
+    }
+    return this.buildProviderRuntimeIdentity(settings, target, 'personalization') ===
+      this.getProviderRuntimeIdentity(target, 'personalization');
+  }
+
   async readBaseline(providerId: string): Promise<AiraSyncBaselineRecord | undefined> {
     return this.storageAdapter.readBaseline(providerId);
   }

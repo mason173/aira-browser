@@ -1,9 +1,12 @@
+import { WEB_DOCUMENT_RESTRICTED_EXPRESSION } from './WebDocumentInjectionPolicy';
+
 // Touch recognition runs in the document so embedded controls can retain their gestures.
 // Navigation itself belongs to the native history owner, not window.history.
 export const WEB_SWIPE_NAVIGATION_BRIDGE: string = '__airaWebSwipeNavigationBridge';
 
 const INSTALL_SCRIPT: string = `
 (function () {
+  if (${WEB_DOCUMENT_RESTRICTED_EXPRESSION}) return;
   if (window.top !== window || !/^https?:$/.test(location.protocol) ||
       window.__airaSwipeNavigation) return;
   var gesture = null;

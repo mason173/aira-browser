@@ -214,7 +214,7 @@ if (process.argv[2]) {
     const attrs = {};
     const enums = new Proxy({}, { get: (_target, key) => key });
     const globals = {
-      exports: {}, Stack: probe,
+      exports: {}, Stack: probe, AIRA_VIDEO_TAKEOVER_ENABLED: true,
       Web: new Proxy({}, { get: (_target, key) => value => { attrs[key] = value; } }),
       SafeAreaType: enums, SafeAreaEdge: enums, OverScrollMode: enums,
       BrowserWebAttributeModifier: class {},

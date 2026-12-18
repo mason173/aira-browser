@@ -1,3 +1,4 @@
+import { BrowserMediaDiscoveryInterceptInput } from './BrowserMediaDiscoveryModels';
 import { webview } from '@kit.ArkWeb';
 import { BrowserSessionPrivacyMode } from '../../../common/models/BrowserModels';
 import { MediaSignal } from '../../../features/mediaDiscovery/MediaSignalModels';
@@ -6,7 +7,8 @@ import {
   MediaAcquisitionTrack,
   MediaAcquisitionTrackRole
 } from '../../../features/mediaDiscovery/MediaCandidateModels';
-import { buildVideoPlaybackDiagnosticSummary } from '../../../features/mediaDiscovery/MediaVideoDeepProbeScript';
+import { AIRA_MEDIA_DISCOVERY_ENABLED } from '../../../common/config/BuildVariantFlags';
+import { isSensitiveMediaPage } from '../../../features/mediaDiscovery/MediaDocumentPolicyScript';
 import { MediaResourceDomProbeService } from '../../../services/media/MediaResourceDomProbeService';
 import { MediaVideoDeepProbeService } from '../../../services/media/MediaVideoDeepProbeService';
 import { MediaVideoDomProbeService } from '../../../services/media/MediaVideoDomProbeService';
@@ -30,15 +32,7 @@ import {
 } from '../../../services/media/VideoCompatibilityProfileAcquisitionRecipeService';
 
 export type BrowserMediaProbeDomSignalKind = 'dom_probe' | 'userscript_request';
-export type BrowserMediaDeepProbeIntent = 'scheduled' | 'user_intent';
-
-export interface BrowserMediaProbeInterceptInput {
-  tabId: string;
-  pageUrl: string;
-  pageTitle: string;
-  privacyMode: BrowserSessionPrivacyMode;
-  request: WebResourceRequest;
-}
+export type BrowserMediaDeepProbeIntent = 'user_intent';
 
 export interface BrowserMediaProbePageInput {
   tabId: string;
@@ -55,12 +49,14 @@ export interface BrowserMediaDeepProbeInput extends BrowserMediaProbePageInput {
 }
 
 export interface BrowserMediaProbeReport {
+  ok: boolean;
   signals: MediaSignal[];
+  sensitiveDocument: boolean;
 }
 
 export interface BrowserMediaDeepProbeReport {
-  diagnosticSummary: string;
-  pendingAsyncWork: boolean;
+  ok: boolean;
+  sensitiveDocument: boolean;
   resultCount: number;
   signals: MediaSignal[];
 }
@@ -92,7 +88,7 @@ export class BrowserMediaProbeBridge {
     this.signalClassifier = signalClassifier;
   }
 
-  observeResourceIntercept(input: BrowserMediaProbeInterceptInput): MediaSignal | undefined {
+  observeResourceIntercept(input: BrowserMediaDiscoveryInterceptInput): MediaSignal | undefined {
     try {
       const url = input.request.getRequestUrl();
       if (url.length === 0) {
@@ -123,7 +119,7 @@ export class BrowserMediaProbeBridge {
     }
   }
 
-  observeVideoIntercept(input: BrowserMediaProbeInterceptInput): MediaSignal | undefined {
+  observeVideoIntercept(input: BrowserMediaDiscoveryInterceptInput): MediaSignal | undefined {
     try {
       const url = input.request.getRequestUrl();
       if (url.length === 0) {
@@ -158,8 +154,14 @@ export class BrowserMediaProbeBridge {
     if (input.controller === undefined) {
       return this.emptySignalReport();
     }
+    if (isSensitiveMediaPage(input.pageUrl)) {
+      return this.emptySignalReport(true);
+    }
     const payload = await this.resourceDomScanService.scan(input.controller);
-    if (!payload.ok) {
+    if (payload.sensitiveDocument === true) {
+      return this.emptySignalReport(true);
+    }
+    if (payload.ok !== true) {
       return this.emptySignalReport();
     }
     const options = this.probeSignalOptions(input.signalKind ?? 'dom_probe');
@@ -198,8 +200,14 @@ export class BrowserMediaProbeBridge {
     if (input.controller === undefined) {
       return this.emptySignalReport();
     }
+    if (isSensitiveMediaPage(input.pageUrl)) {
+      return this.emptySignalReport(true);
+    }
     const payload = await this.videoDomScanService.scan(input.controller);
-    if (!payload.ok) {
+    if (payload.sensitiveDocument === true) {
+      return this.emptySignalReport(true);
+    }
+    if (payload.ok !== true) {
       return this.emptySignalReport();
     }
     const options = this.probeSignalOptions(input.signalKind ?? 'dom_probe');
@@ -235,16 +243,19 @@ export class BrowserMediaProbeBridge {
   }
 
   async runDeepProbe(input: BrowserMediaDeepProbeInput): Promise<BrowserMediaDeepProbeReport> {
-    if (input.controller === undefined) {
+    if (!AIRA_MEDIA_DISCOVERY_ENABLED || input.intent !== 'user_intent' || input.controller === undefined) {
       return this.emptyDeepProbeReport();
+    }
+    if (isSensitiveMediaPage(input.pageUrl)) {
+      return this.emptyDeepProbeReport(true);
     }
     const payload = await this.videoDeepProbeService.probe(
       input.controller,
-      input.intent === 'user_intent',
+      true,
       input.replacedGenericDeepProbeStrategyIds ?? []
     );
-    if (!payload.ok) {
-      return this.emptyDeepProbeReport();
+    if (payload.ok !== true || payload.sensitiveDocument === true) {
+      return this.emptyDeepProbeReport(payload.sensitiveDocument === true);
     }
     const signals: MediaSignal[] = [];
     const deepOptions: MediaSignalClassificationOptions = {
@@ -325,8 +336,8 @@ export class BrowserMediaProbeBridge {
       }
     }
     return {
-      diagnosticSummary: buildVideoPlaybackDiagnosticSummary(payload.diagnostics),
-      pendingAsyncWork: payload.pendingAsyncWork === true,
+      ok: true,
+      sensitiveDocument: false,
       resultCount: payload.results.length,
       signals: signals
     };
@@ -546,23 +557,27 @@ export class BrowserMediaProbeBridge {
     return this.selectorProbeService.probe(controller, pageUrl, profileAttribution, plans);
   }
 
-  private emptyDeepProbeReport(): BrowserMediaDeepProbeReport {
+  private emptyDeepProbeReport(sensitiveDocument: boolean = false): BrowserMediaDeepProbeReport {
     return {
-      diagnosticSummary: '',
-      pendingAsyncWork: false,
+      ok: false,
+      sensitiveDocument: sensitiveDocument,
       resultCount: 0,
       signals: []
     };
   }
 
-  private emptySignalReport(): BrowserMediaProbeReport {
+  private emptySignalReport(sensitiveDocument: boolean = false): BrowserMediaProbeReport {
     return {
+      ok: false,
+      sensitiveDocument: sensitiveDocument,
       signals: []
     };
   }
 
   private buildSignalReport(signals: MediaSignal[]): BrowserMediaProbeReport {
     return {
+      ok: true,
+      sensitiveDocument: false,
       signals: signals
     };
   }

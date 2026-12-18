@@ -14,6 +14,7 @@
  * Lives in common/ because both the shell (app/), the sync owners (core/, services/) and the
  * database write path (data/) need it.
  */
+const ACTIVE_GESTURE_WINDOW_MS: number = 180;
 const RECENT_INTERACTION_WINDOW_MS: number = 2500;
 
 class BrowsingActivitySignal {
@@ -21,6 +22,10 @@ class BrowsingActivitySignal {
 
   markBrowsingInteraction(now: number = Date.now()): void {
     this.lastInteractionAt = now;
+  }
+
+  isInteracting(now: number = Date.now()): boolean {
+    return this.lastInteractionAt > 0 && now - this.lastInteractionAt < ACTIVE_GESTURE_WINDOW_MS;
   }
 
   isBrowsingRecently(now: number = Date.now()): boolean {

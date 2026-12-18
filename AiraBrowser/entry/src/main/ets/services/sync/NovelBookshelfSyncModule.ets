@@ -17,7 +17,6 @@ import { NovelLibraryRepository } from '../../data/novel/NovelLibraryRepository'
 import { NovelReadingCheckpointRepository } from '../../data/novel/NovelReadingCheckpointRepository';
 import {
   NovelBookshelfSyncLineageRole,
-  NovelBookshelfSyncLineageState,
   NovelBookshelfSyncStateStore
 } from '../../data/sync/NovelBookshelfSyncStateStore';
 import { HuaweiSpaceNovelBookshelfSyncStore } from '../../data/sync/HuaweiSpaceNovelBookshelfSyncStore';
@@ -29,37 +28,43 @@ import {
   NovelBookshelfSyncMergeService
 } from './NovelBookshelfSyncMergeService';
 import { NovelBookshelfSyncSnapshotService } from './NovelBookshelfSyncSnapshotService';
+import { NovelBookshelfSyncComputeExecutor } from './NovelBookshelfSyncComputeExecutor';
 import { AIRA_DISTRIBUTION_CAPABILITY_OWNER } from '../../common/config/AiraDistributionCapabilityOwner';
 import { AIRA_PERSONAL_SERVER_INSTANCE_SERVICE } from './AiraPersonalServerInstanceService';
 
 const NOVEL_BOOKSHELF_SYNC_WRITE_MAX_ATTEMPTS: number = 3;
+const NOVEL_BOOKSHELF_LOCAL_CHANGED: string = '本机小说书架已更改，请稍后重试。';
 
 export type NovelBookshelfSyncRemoteStoreFactory = (
   remoteKind: AiraSyncProviderKind,
   settings: AiraSyncSettings
 ) => NovelBookshelfSyncRemoteStore;
 
+export interface NovelBookshelfBackupPlan {
+  revision: string;
+  checksum: string;
+  write: () => Promise<void>;
+}
+
 export class NovelBookshelfSyncModule {
   private readonly repository: NovelLibraryRepository;
   private readonly checkpointRepository: NovelReadingCheckpointRepository;
   private readonly stateStore: NovelBookshelfSyncStateStore;
-  private readonly snapshotService: NovelBookshelfSyncSnapshotService;
-  private readonly mergeService: NovelBookshelfSyncMergeService;
+  private readonly compute: NovelBookshelfSyncComputeExecutor;
   private readonly remoteStoreFactory: NovelBookshelfSyncRemoteStoreFactory;
 
   constructor(
     repository: NovelLibraryRepository,
     stateStore: NovelBookshelfSyncStateStore,
     checkpointRepository: NovelReadingCheckpointRepository,
-    snapshotService: NovelBookshelfSyncSnapshotService = new NovelBookshelfSyncSnapshotService(),
+    snapshotService?: NovelBookshelfSyncSnapshotService,
     mergeService?: NovelBookshelfSyncMergeService,
     remoteStoreFactory?: NovelBookshelfSyncRemoteStoreFactory
   ) {
     this.repository = repository;
     this.stateStore = stateStore;
     this.checkpointRepository = checkpointRepository;
-    this.snapshotService = snapshotService;
-    this.mergeService = mergeService ?? new NovelBookshelfSyncMergeService(snapshotService);
+    this.compute = new NovelBookshelfSyncComputeExecutor(snapshotService, mergeService);
     this.remoteStoreFactory = remoteStoreFactory ?? ((remoteKind: AiraSyncProviderKind, settings: AiraSyncSettings) => {
       if (remoteKind === 'webdav') {
         return new WebdavNovelBookshelfSyncStore(settings.webdav);
@@ -97,7 +102,7 @@ export class NovelBookshelfSyncModule {
   async buildLocalSnapshot(deviceId: string): Promise<NovelBookshelfSyncSnapshot> {
     const localState = await this.repository.readSyncLocalState();
     const checkpoints = await this.checkpointRepository.listSyncable();
-    return this.snapshotService.buildLocalSnapshot(deviceId, localState, checkpoints);
+    return this.compute.buildLocalSnapshot(deviceId, localState, checkpoints);
   }
 
   async sync(
@@ -105,7 +110,8 @@ export class NovelBookshelfSyncModule {
     settings: AiraSyncSettings,
     deviceId: string,
     role: NovelBookshelfSyncLineageRole = 'active',
-    mergeIntent: NovelBookshelfSyncMergeIntent = 'ordinary'
+    mergeIntent: NovelBookshelfSyncMergeIntent = 'ordinary',
+    assertCurrent?: () => void
   ): Promise<NovelBookshelfSyncRunResult> {
     if (remoteKind === 'aira_cloud' && !AIRA_DISTRIBUTION_CAPABILITY_OWNER.isAvailable('aira_cloud')) {
       throw new Error(AIRA_DISTRIBUTION_CAPABILITY_OWNER.resolveUnavailableReason('aira_cloud'));
@@ -113,39 +119,68 @@ export class NovelBookshelfSyncModule {
     if (remoteKind === 'huawei_space' && !AIRA_DISTRIBUTION_CAPABILITY_OWNER.isAvailable('huawei_space')) {
       throw new Error(AIRA_DISTRIBUTION_CAPABILITY_OWNER.resolveUnavailableReason('huawei_space'));
     }
+    const initialRevision = this.repository.syncRevision;
     await this.stateStore.initialize();
+    assertCurrent?.();
     const remoteStore: NovelBookshelfSyncRemoteStore = this.remoteStoreFactory(remoteKind, settings);
     let completedResult: NovelBookshelfSyncMergeResult | undefined = undefined;
     let completedRevision: string = '';
+    let uploaded: boolean = false;
     for (let attempt: number = 0; attempt < NOVEL_BOOKSHELF_SYNC_WRITE_MAX_ATTEMPTS; attempt += 1) {
+      assertCurrent?.();
       const remoteState: NovelBookshelfSyncRemoteState = await this.readValidatedRemoteState(remoteStore, '同步源');
+      assertCurrent?.();
+      const expectedRevision = mergeIntent === 'provider-switch' ? initialRevision : this.repository.syncRevision;
+      const assertMergeCurrent = (): void => {
+        assertCurrent?.();
+        if (this.repository.syncRevision !== expectedRevision) {
+          throw new Error(NOVEL_BOOKSHELF_LOCAL_CHANGED);
+        }
+      };
       const localSnapshot: NovelBookshelfSyncSnapshot = await this.buildLocalSnapshot(deviceId);
-      const mergeResult: NovelBookshelfSyncMergeResult = this.mergeRemoteHeads(
+      const mergeResult: NovelBookshelfSyncMergeResult = await this.mergeRemoteHeads(
         localSnapshot,
         remoteState,
         mergeIntent
       );
-      if (!mergeResult.shouldUpload) {
-        completedResult = mergeResult;
-        completedRevision = remoteState.revision;
-        break;
-      }
       try {
-        const writeResult = await remoteStore.writeSnapshot(deviceId, mergeResult.snapshot, remoteState.revision);
+        assertMergeCurrent();
+        let revision = remoteState.revision;
+        if (mergeResult.shouldUpload) {
+          const writeResult = await remoteStore.writeSnapshot(deviceId, mergeResult.snapshot, remoteState.revision);
+          assertCurrent?.();
+          const writtenRevision = this.requireRevision(writeResult.revision, '同步源');
+          const confirmedState = await this.confirmRemoteSnapshot(
+            remoteStore,
+            mergeResult.snapshot,
+            writtenRevision,
+            '同步源'
+          );
+          revision = confirmedState.revision;
+          uploaded = true;
+          assertMergeCurrent();
+        }
+        if (mergeResult.shouldApplyLocal) {
+          await this.repository.applySyncedBookshelf(
+            this.compute.snapshots.toLocalBooks(mergeResult.snapshot),
+            this.compute.snapshots.toLocalTombstones(mergeResult.snapshot),
+            assertMergeCurrent
+          );
+          assertCurrent?.();
+          await this.checkpointRepository.applySynced(
+            this.compute.snapshots.toLocalReadingCheckpoints(mergeResult.snapshot)
+          );
+        }
         completedResult = mergeResult;
-        const writtenRevision = this.requireRevision(writeResult.revision, '同步源');
-        const confirmedState = await this.confirmRemoteSnapshot(
-          remoteStore,
-          mergeResult.snapshot,
-          writtenRevision,
-          '同步源'
-        );
-        completedRevision = confirmedState.revision;
+        completedRevision = revision;
         break;
       } catch (error) {
         const message: string = this.stringifyError(error as Error);
-        if (message !== NOVEL_BOOKSHELF_SYNC_WRITE_CONFLICT ||
-          attempt + 1 >= NOVEL_BOOKSHELF_SYNC_WRITE_MAX_ATTEMPTS) {
+        // Retrying a switch with a newly created local tombstone would let the
+        // old provider's live copy revive the book the user just removed.
+        const canRetry = message === NOVEL_BOOKSHELF_SYNC_WRITE_CONFLICT ||
+          (message === NOVEL_BOOKSHELF_LOCAL_CHANGED && mergeIntent === 'ordinary');
+        if (!canRetry || attempt + 1 >= NOVEL_BOOKSHELF_SYNC_WRITE_MAX_ATTEMPTS) {
           throw new Error(message);
         }
       }
@@ -153,24 +188,17 @@ export class NovelBookshelfSyncModule {
     if (completedResult === undefined) {
       throw new Error('小说书架并发更新较多，请稍后重试。');
     }
-    if (completedResult.shouldApplyLocal) {
-      await this.repository.applySyncedBookshelf(
-        this.snapshotService.toLocalBooks(completedResult.snapshot),
-        this.snapshotService.toLocalTombstones(completedResult.snapshot)
-      );
-      await this.checkpointRepository.applySynced(
-        this.snapshotService.toLocalReadingCheckpoints(completedResult.snapshot)
-      );
-    }
+    assertCurrent?.();
     await this.stateStore.saveLineage(
       remoteKind,
       role,
       this.buildProviderIdentity(remoteKind, settings),
-      completedRevision
+      completedRevision,
+      assertCurrent
     );
     return {
       appliedRemoteCount: completedResult.appliedRemoteCount,
-      uploaded: completedResult.shouldUpload,
+      uploaded: uploaded,
       snapshot: completedResult.snapshot,
       revision: completedRevision
     };
@@ -180,24 +208,61 @@ export class NovelBookshelfSyncModule {
     remoteKind: AiraSyncProviderKind,
     settings: AiraSyncSettings,
     deviceId: string,
-    snapshot: NovelBookshelfSyncSnapshot
+    snapshot: NovelBookshelfSyncSnapshot,
+    assertCurrent?: () => void
   ): Promise<void> {
+    const plan = await this.prepareBackup(remoteKind, settings, deviceId, snapshot, assertCurrent);
+    await plan.write();
+  }
+
+  // Observe both WebDAV files before either is changed. The closure retains exactly
+  // this validated read and ETag for the later conditional companion write.
+  async prepareBackup(
+    remoteKind: AiraSyncProviderKind,
+    settings: AiraSyncSettings,
+    deviceId: string,
+    snapshot: NovelBookshelfSyncSnapshot,
+    assertCurrent?: () => void
+  ): Promise<NovelBookshelfBackupPlan> {
     await this.stateStore.initialize();
+    assertCurrent?.();
     const remoteStore: NovelBookshelfSyncRemoteStore = this.remoteStoreFactory(remoteKind, settings);
     const remoteState: NovelBookshelfSyncRemoteState = await this.readValidatedRemoteState(
       remoteStore,
       '附加备份位置'
     );
-    if (remoteState.snapshot !== null && this.snapshotService.sameContent(remoteState.snapshot, snapshot)) {
+    return {
+      revision: remoteState.revision,
+      checksum: remoteState.snapshot?.checksum ?? '',
+      write: (): Promise<void> => this.writePreparedBackup(
+        remoteStore, remoteState, remoteKind, settings, deviceId, snapshot, assertCurrent
+      )
+    };
+  }
+
+  private async writePreparedBackup(
+    remoteStore: NovelBookshelfSyncRemoteStore,
+    remoteState: NovelBookshelfSyncRemoteState,
+    remoteKind: AiraSyncProviderKind,
+    settings: AiraSyncSettings,
+    deviceId: string,
+    snapshot: NovelBookshelfSyncSnapshot,
+    assertCurrent?: () => void
+  ): Promise<void> {
+    if (remoteState.snapshot !== null && await this.compute.sameContent(remoteState.snapshot, snapshot)) {
+      assertCurrent?.();
       await this.stateStore.saveLineage(
         remoteKind,
         'backup',
         this.buildProviderIdentity(remoteKind, settings),
-        remoteState.revision
+        remoteState.revision,
+        assertCurrent
       );
       return;
     }
+    assertCurrent?.();
     const writeResult = await remoteStore.writeSnapshot(deviceId, snapshot, remoteState.revision);
+    assertCurrent?.();
     const writtenRevision = this.requireRevision(writeResult.revision, '附加备份位置');
     const confirmedState = await this.confirmRemoteSnapshot(
       remoteStore,
@@ -205,27 +270,30 @@ export class NovelBookshelfSyncModule {
       writtenRevision,
       '附加备份位置'
     );
+    assertCurrent?.();
     await this.stateStore.saveLineage(
       remoteKind,
       'backup',
       this.buildProviderIdentity(remoteKind, settings),
-      confirmedState.revision
+      confirmedState.revision,
+      assertCurrent
     );
   }
 
-  private mergeRemoteHeads(
+  private async mergeRemoteHeads(
     localSnapshot: NovelBookshelfSyncSnapshot,
     remoteState: NovelBookshelfSyncRemoteState,
     intent: NovelBookshelfSyncMergeIntent = 'ordinary'
-  ): NovelBookshelfSyncMergeResult {
+  ): Promise<NovelBookshelfSyncMergeResult> {
+    const mergeService = this.compute;
     const headSnapshots: NovelBookshelfSyncSnapshot[] =
       Array.isArray(remoteState.headSnapshots) && remoteState.headSnapshots.length > 0
         ? remoteState.headSnapshots
         : (remoteState.snapshot === null ? [] : [remoteState.snapshot]);
     if (headSnapshots.length <= 0) {
-      return this.mergeService.merge(localSnapshot, null, intent);
+      return mergeService.merge(localSnapshot, null, intent);
     }
-    let aggregate: NovelBookshelfSyncMergeResult = this.mergeService.merge(
+    let aggregate: NovelBookshelfSyncMergeResult = await mergeService.merge(
       localSnapshot,
       headSnapshots[0],
       intent
@@ -234,7 +302,7 @@ export class NovelBookshelfSyncModule {
     let shouldApplyLocal: boolean = aggregate.shouldApplyLocal;
     let shouldUpload: boolean = aggregate.shouldUpload || headSnapshots.length > 1;
     for (let index: number = 1; index < headSnapshots.length; index += 1) {
-      aggregate = this.mergeService.merge(aggregate.snapshot, headSnapshots[index], intent);
+      aggregate = await mergeService.merge(aggregate.snapshot, headSnapshots[index], intent);
       appliedRemoteCount += aggregate.appliedRemoteCount;
       shouldApplyLocal = shouldApplyLocal || aggregate.shouldApplyLocal;
       shouldUpload = shouldUpload || aggregate.shouldUpload;
@@ -257,11 +325,13 @@ export class NovelBookshelfSyncModule {
       throw new Error(`${sourceLabel}返回的小说书架快照和版本标识不完整。`);
     }
     if (state.snapshot !== null) {
-      this.snapshotService.validate(state.snapshot, sourceLabel);
+      await this.compute.validate(state.snapshot, sourceLabel);
     }
     const heads: NovelBookshelfSyncSnapshot[] = state.headSnapshots ?? [];
     for (let index: number = 0; index < heads.length; index += 1) {
-      this.snapshotService.validate(heads[index], sourceLabel);
+      if (state.snapshot === null || heads[index] !== state.snapshot) {
+        await this.compute.validate(heads[index], sourceLabel);
+      }
     }
     return {
       snapshot: state.snapshot,
@@ -309,7 +379,7 @@ export class NovelBookshelfSyncModule {
   ): Promise<NovelBookshelfSyncRemoteState> {
     const confirmedState: NovelBookshelfSyncRemoteState = await this.readValidatedRemoteState(store, sourceLabel);
     if (confirmedState.revision !== expectedRevision || confirmedState.snapshot === null ||
-      !this.snapshotService.sameContent(confirmedState.snapshot, expectedSnapshot)) {
+      !await this.compute.sameContent(confirmedState.snapshot, expectedSnapshot)) {
       throw new Error(`${sourceLabel}写入后未能回读确认完整的小说书架同步快照。`);
     }
     return confirmedState;

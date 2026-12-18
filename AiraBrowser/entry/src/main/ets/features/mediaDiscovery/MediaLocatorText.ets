@@ -1,15 +1,18 @@
 // Decode a URL's outer wrapper, never the percent escapes inside an already usable
 // locator. Decoding an entire script/query corrupts signed paths and values such
 // as %26, %2B and %252F. The runtime fragment is shared by all three page probes.
+// Only attempt a run of escapes or a relative query prefix at the start of the run.
+// Retrying from every suffix makes long inline image data quadratic to scan.
 export function normalizeMediaLocatorText(value: string): string {
   const text = value.replace(/\\u002[fF]/g, '/')
-    .replace(/\\+\//g, '/')
+    .replace(/(?<!\\)\\+\//g, '/')
     .replace(/&amp;/g, '&')
     .replace(/\\u0026/g, '&')
     .replace(/\\u003[dD]/g, '=')
     .replace(/\\u003[fF]/g, '?');
+  if (text.indexOf('%') < 0) return text;
   return text.replace(
-    /(?:https?:\/\/|blob:|\/\/|[./A-Za-z0-9_%~-]+\?|https?%(?:25){0,2}3a|%(?:25){0,2}2f%(?:25){0,2}2f)[^"'<>\s]*/ig,
+    /(?:https?:\/\/|blob:|\/\/|(?<![./A-Za-z0-9_%~-])[./A-Za-z0-9_%~-]+\?|https?%(?:25){0,2}3a|%(?:25){0,2}2f%(?:25){0,2}2f)[^"'<>\s]*/ig,
     (locator: string): string => {
       for (let i = 0; i < 3 && /^(?:https?%|%)/i.test(locator); i++) {
         try {
@@ -43,13 +46,14 @@ export function mediaLocatorQueryValues(text: string, names: string[] = [
 export const MEDIA_LOCATOR_TEXT_RUNTIME: string = `
 function normalizeMediaLocatorText(value) {
   var text = String(value || '').replace(/\\\\u002[fF]/g, '/')
-    .replace(/\\\\+\\//g, '/')
+    .replace(/(?<!\\\\)\\\\+\\//g, '/')
     .replace(/&amp;/g, '&')
     .replace(/\\\\u0026/g, '&')
     .replace(/\\\\u003[dD]/g, '=')
     .replace(/\\\\u003[fF]/g, '?');
+  if (text.indexOf('%') < 0) return text;
   return text.replace(
-    /(?:https?:\\/\\/|blob:|\\/\\/|[./A-Za-z0-9_%~-]+\\?|https?%(?:25){0,2}3a|%(?:25){0,2}2f%(?:25){0,2}2f)[^"'<>\\s]*/ig,
+    /(?:https?:\\/\\/|blob:|\\/\\/|(?<![./A-Za-z0-9_%~-])[./A-Za-z0-9_%~-]+\\?|https?%(?:25){0,2}3a|%(?:25){0,2}2f%(?:25){0,2}2f)[^"'<>\\s]*/ig,
     function(locator) {
       for (var i = 0; i < 3 && /^(?:https?%|%)/i.test(locator); i++) {
         try {

@@ -253,3 +253,97 @@ and retention remain authoritative within the sync domain and never invoke nativ
 removal uses the browser's URL-wide deletion API, with that scope stated in its action label; native removal events keep
 the existing captured-visit deletion propagation. The native view is not a second persistent history store, a provider,
 or a new synchronization algorithm. Bookmark contracts, phone storage, and wire protocols are unchanged.
+
+## Interrupted History runs, 2026-12-18
+
+The App tracks unfinished History runs as described in ADR-0047. Aira Cloud and Personal Server resume from
+the last committed page. The client validates acknowledgements against the submitted batch and rejects
+inconsistent page positions. An explicit rejection of a saved bootstrap Head allows one restart from the
+first page. The preceding projection and pending edits survive until a valid replacement page commits.
+
+Huawei Space compares the complete set of device Heads with its durable local checkpoint. A downloaded mirror
+with changed Heads still requires a merge and local apply, even with no local edits. A run interrupted during
+publication refreshes cloud Heads and Blocks before merging again. A failed confirmation, incomplete newer
+snapshot or conflicting concurrent update leaves work pending. The client advances the checkpoint only after
+local application succeeds. These checks preserve the existing table-scoped transport and cannot make a
+multi-device publication atomic.
+
+For transitions involving Personal Server, the App stages the confirmed target identity before changing the
+active Provider. On restart the stored selection determines whether to keep the source binding or promote the
+target. Promotion requires a matching Provider and account. Personal Server uses the paired instance ID.
+WebDAV continues to exclude History.
+
+## Huawei History computation on large mirrors, 2026-12-18
+
+On a device running build `1000623`, the Huawei Cloud Space History mirror contained 10,220 physical rows
+(17 Heads and 10,203 Blocks). The 3 s and 6 s samples in the `THREAD_BLOCK_6S` report placed the UI thread in
+`HuaweiSpaceHistorySnapshotCodec.decodeRowsCooperatively` at the call to `parseChunk` on line 287.
+The samples included visit normalization (`normalizeVisit`) and hashing (`sha256Hex`). The previous 24 MiB
+application budget routed larger packed mirrors to the caller thread. Yielding between rows still left
+all validation and materialization on that thread.
+
+Physical mirror decoding, initial merge, write planning and full confirmation must run on LOW-priority
+TaskPool workers at every payload size. Each handoff transfers ownership of each input `ArrayBuffer` once.
+The worker returns framed logical records and hands back the physical buffer for reuse during write planning.
+This avoids retaining a second full buffer in anticipation of a write. The caller consumes the logical frames
+incrementally. The frame layout is process-local and leaves the H2 wire format and validation rules intact.
+
+If a required worker task fails, the run preserves unacknowledged work and resumes later from the last
+confirmed checkpoint. The UI thread must never retry the full computation inline. These requirements
+supersede the size-based fallback. Device verification of the fix is still pending.
+
+### Detached first publications and bounded retries, 2026-12-18
+
+An established Huawei account can have an old first-generation Head whose publishing device left
+no Blocks. The client may defer that single-slot origin only when all of the following hold.
+
+- It belongs to another client, uses the canonical initial slots, has consistent declared counts,
+  declares no range deletions and is at least 30 days old.
+- The local durable retention boundary has passed its publication time. Another device slot selected
+  by the same account's previous checkpoint must still match. Its fully materialized state must
+  validate that digest and independently carry a retention boundary beyond the detached publication.
+- The origin has no local fragments, a fresh cloud-first Blocks read still finds none, and the
+  cloud Heads remain unchanged. A partially present publication, a missing newer generation and
+  an incomplete local writer stay on the strict retry path.
+
+The physical rows remain intact. Only the eligible Heads are excluded from the strict merge input.
+All original Heads participate in concurrent publication checks. A local q1 envelope distinguishes the
+deferred Head fingerprints from the confirmed v2 slots. It records the first isolation time and a
+six-hour probe deadline. The first returning fragment, a changed Head or the deadline invalidates
+reuse. A complete restored publication rejoins the ordinary merge, including its deletion records.
+An unchanged check during isolation still reports that an older snapshot is pending.
+
+A retention date cannot establish which exact visits a missing tombstone targeted. During isolation
+the merge refuses to introduce previously absent visits dated at or before isolation. New activity
+can still synchronize. An ambiguous result keeps pending edits and the previous checkpoint. The
+mechanism cannot reconstruct lost Blocks and cannot defend against arbitrary future-dated visits
+from a device with an incorrect clock.
+
+For other unresolved gaps, the account-scoped reading journal may hold a missing physical row key,
+the observed Head key and a ten-minute deadline. A fresh Head read and a projected key lookup can then
+avoid reloading the same payloads. A changed Head, a restored key or expiry permits another attempt.
+This hint never replaces a pending publication or acknowledges an edit.
+
+### Count retention during ordinary Huawei history sync, 2026-12-18
+
+An unchanged confirmed Head permits a local publication after pruning overflow visits. The database
+must have removed only visits strictly older than the retained boundary in merge order. On a split
+timestamp the transaction reorders only that group using the merge comparator, since SQLite orders
+IDs differently. An ambiguous split or a group above 128 rows requires peer reconciliation.
+The worker checks the complete retained window, including the boundary visit, deletion facts and
+unique visit IDs. Every bucket still has to match the desired records. A range deletion, a clear,
+a missing record or an unexplained advance of the retention boundary requires the full plan.
+
+If another visit crosses the limit during the Head request, the owner can prune once more and
+recapture the pending IDs and local state. A second overflow falls back to the full plan. The
+worker never acknowledges a mutation. The runner acknowledges only captured IDs after confirmation.
+
+Strict decoding validates physical rows and materializes the newest generation of each device.
+Older slots stay available for recovery. Validated visit reuse lasts only for the current decode,
+and the worker shares normalization across both comparisons in a merge. A local-only apply skips
+publication planning. One read attempt can reuse the result of a Blocks repair, including a failure.
+New Head checks and writes invalidate that reuse. Publication still has its own confirmation barrier.
+
+Visits queued during a successful automatic run share a five-second delay after completion.
+An idle periodic check with no changes returns to the fifteen-minute interval. Foreground recovery,
+local edits, manual requests and provider changes keep their own scheduling rules.

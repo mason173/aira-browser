@@ -20,14 +20,22 @@ export interface AdBlockCosmeticInjectionSummary {
 }
 
 export class AdBlockCosmeticInjectionService {
+  // A registered script can survive redirects, a controller handoff or a
+  // back/forward restore. Once filtering could have run, always clean up.
+  private static mayNeedCleanup: boolean = false;
   private runtimeScriptService: AdBlockCosmeticRuntimeScriptService = new AdBlockCosmeticRuntimeScriptService();
   private discoveryScriptService: AdBlockCosmeticDiscoveryRuntimeScriptService =
     new AdBlockCosmeticDiscoveryRuntimeScriptService();
+
+  static noteDocumentStartScriptsPrepared(): void {
+    AdBlockCosmeticInjectionService.mayNeedCleanup = true;
+  }
 
   async installDiscoveryForPage(controller: webview.WebviewController | undefined): Promise<void> {
     if (controller === undefined) {
       return;
     }
+    AdBlockCosmeticInjectionService.mayNeedCleanup = true;
     try {
       await controller.runJavaScript(this.discoveryScriptService.buildDocumentStartScriptItem().script);
     } catch (_error) {
@@ -58,6 +66,7 @@ export class AdBlockCosmeticInjectionService {
     if (controller === undefined || injectedScript.trim().length <= 0) {
       return;
     }
+    AdBlockCosmeticInjectionService.mayNeedCleanup = true;
     try {
       await controller.runJavaScript(
         this.runtimeScriptService.buildInjectedScriptExecutionScript(injectedScript, '', pageUrl)
@@ -85,6 +94,7 @@ export class AdBlockCosmeticInjectionService {
     }
     let rawResult = '';
     const script = this.runtimeScriptService.buildInjectionScript(plan.rules, plan.cssSelectors, pageUrl);
+    AdBlockCosmeticInjectionService.mayNeedCleanup = true;
     try {
       rawResult = await controller.runJavaScript(script);
     } catch (_error) {
@@ -105,7 +115,7 @@ export class AdBlockCosmeticInjectionService {
   }
 
   async clearForPage(controller: webview.WebviewController | undefined, pageUrl: string = ''): Promise<void> {
-    if (controller === undefined) {
+    if (controller === undefined || !AdBlockCosmeticInjectionService.mayNeedCleanup) {
       return;
     }
     try {

@@ -14,6 +14,7 @@ export interface BrowserMediaDiscoverySurfaceState {
 }
 
 export interface BrowserMediaDiscoveryRuntimeContext extends MediaProbePolicyContext {
+  privateMode: boolean;
 }
 
 export interface BrowserMediaDiscoveryPageInput {
@@ -22,7 +23,6 @@ export interface BrowserMediaDiscoveryPageInput {
   pageTitle: string;
   privacyMode: BrowserSessionPrivacyMode;
   controller?: webview.WebviewController;
-  runtime: BrowserMediaDiscoveryRuntimeContext;
 }
 
 export interface BrowserMediaDiscoveryInterceptInput {
@@ -31,15 +31,7 @@ export interface BrowserMediaDiscoveryInterceptInput {
   pageTitle: string;
   privacyMode: BrowserSessionPrivacyMode;
   request: WebResourceRequest;
-  controller?: webview.WebviewController;
   runtime: BrowserMediaDiscoveryRuntimeContext;
-}
-
-export interface BrowserMediaDiscoveryUserScriptScanInput extends BrowserMediaDiscoveryPageInput {
-  isPrivateTab: boolean;
-}
-
-export interface BrowserMediaDiscoveryLaunchProbeInput extends BrowserMediaDiscoveryPageInput {
 }
 
 export interface BrowserMediaDiscoverySurfaceInput {

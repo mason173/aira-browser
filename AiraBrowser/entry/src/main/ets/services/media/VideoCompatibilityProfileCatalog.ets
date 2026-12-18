@@ -238,10 +238,6 @@ export class VideoCompatibilityProfileCatalog {
     }
     const tabId = input.scope.tabId.trim();
     if (tabId.length > 0) {
-      const previous = this.currentResolutionByTabId.get(tabId);
-      if (previous !== undefined && !this.sameScope(previous.getScope(), resolution.getScope())) {
-        this.clearAcquisitionScheduler(previous, tabId);
-      }
       this.currentResolutionByTabId.set(tabId, resolution);
     }
     return resolution;
@@ -260,7 +256,6 @@ export class VideoCompatibilityProfileCatalog {
     const keysToDelete: string[] = [];
     this.resolutionByScopeKey.forEach((resolution: VideoCompatibilityProfileResolution, key: string): void => {
       if (resolution.getScope().tabId === normalizedTabId) {
-        this.clearAcquisitionScheduler(resolution, normalizedTabId);
         keysToDelete.push(key);
       }
     });
@@ -676,10 +671,6 @@ export class VideoCompatibilityProfileCatalog {
       return undefined;
     }
     return value === 'bilibili_play_info' || value === 'youtube_player' || value === 'xlplayer_lines' ? value : null;
-  }
-
-  private clearAcquisitionScheduler(resolution: VideoCompatibilityProfileResolution, tabId: string): void {
-    resolution.getAcquisitionCapability()?.getScheduler()?.clearTab(tabId);
   }
 
   private normalizeDiagnosticProfileKey(value: string): string | undefined {

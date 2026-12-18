@@ -3,7 +3,6 @@ import http from '@ohos.net.http';
 import buffer from '@ohos.buffer';
 import {
   AIRA_SYNC_DEFAULT_ROOT,
-  AiraBookmarkHistoryDescriptor,
   AiraSyncCommitSummary,
   AiraSyncRemoteHead,
   AiraSyncRemoteState,
@@ -13,7 +12,13 @@ import {
   AiraSyncWriteStateParams,
   AiraSyncWriteStateResult
 } from '../../common/models/AiraSyncModels';
-import { AiraBookmarkSnapshotValidationService } from './AiraBookmarkSnapshotValidationService';
+import {
+  AiraBookmarkRemoteSnapshotCodec,
+  AiraWebdavBookmarkHeader,
+  AiraWebdavBookmarkSnapshotFile,
+  BOOKMARK_WEBDAV_FILE_VERSION
+} from './AiraBookmarkRemoteSnapshotCodec';
+import { AiraBookmarkRemoteSnapshotExecutor } from './AiraBookmarkRemoteSnapshotExecutor';
 import { AiraBookmarkTombstoneLifecycleService } from './AiraBookmarkTombstoneLifecycleService';
 
 type AiraWebdavMethod = 'GET' | 'PUT' | 'DELETE' | 'OPTIONS' | 'MKCOL' | 'MOVE' | 'LOCK' | 'UNLOCK';
@@ -57,22 +62,11 @@ interface AiraWebdavConditionalHeaders {
   ifNoneMatch?: string;
 }
 
-interface AiraWebdavBookmarkSnapshotFile {
-  version: number;
-  history: AiraBookmarkHistoryDescriptor;
-  commitId: string;
-  parentCommitId: string | null;
-  deviceId: string;
-  createdAt: string;
-  snapshot: AiraSyncSnapshot;
-}
-
 interface AiraWebdavSnapshotRead {
   file: AiraWebdavBookmarkSnapshotFile | null;
   etag: string;
 }
 
-const BOOKMARK_WEBDAV_FILE_VERSION: number = 2;
 const BOOKMARK_WEBDAV_SNAPSHOT_FILE: string = 'snapshot.json';
 const REQUEST_TIMEOUT_MS: number = 15000;
 const REMOTE_READ_MAX_ATTEMPTS: number = 3;
@@ -89,8 +83,7 @@ export class AiraWebdavRemoteStore implements AiraSyncRemoteStore {
   private config: AiraSyncWebdavConfig;
   private rootPath: string;
   private requestTimeoutMs: number;
-  private snapshotValidationService: AiraBookmarkSnapshotValidationService =
-    new AiraBookmarkSnapshotValidationService();
+  private readonly snapshots: AiraBookmarkRemoteSnapshotExecutor = new AiraBookmarkRemoteSnapshotExecutor();
   private historyService: AiraBookmarkTombstoneLifecycleService =
     new AiraBookmarkTombstoneLifecycleService();
   // Last parsed remote file and its validator, for conditional reads. `undefined` means "not read
@@ -149,9 +142,8 @@ export class AiraWebdavRemoteStore implements AiraSyncRemoteStore {
 
   async writeState(params: AiraSyncWriteStateParams): Promise<AiraSyncWriteStateResult> {
     this.assertConfigured();
-    const snapshot = this.snapshotValidationService.validate(params.snapshot, 'WebDAV ');
-    const history = this.historyService.validateHistory(params.history, 'WebDAV 书签墓碑历史纪元');
-    this.historyService.assertSnapshotWithinHistory(snapshot, history, 'WebDAV ');
+    const prepared = await this.snapshots.prepareWrite(params, 'WebDAV ');
+    const history = prepared.history;
     await this.ensureRemoteLayout();
     const conditionalWriteSupport = await this.ensureConditionalWriteSupport();
     const createMode = conditionalWriteSupport.createMode;
@@ -169,26 +161,26 @@ export class AiraWebdavRemoteStore implements AiraSyncRemoteStore {
         throw new Error('WebDAV 书签墓碑历史边界不能回退。');
       }
     }
-    const createdAt = params.createdAt ?? snapshot.meta.generatedAt;
-    const nextFile: AiraWebdavBookmarkSnapshotFile = {
+    const createdAt = params.createdAt ?? params.snapshot.meta.generatedAt;
+    const nextFile: AiraWebdavBookmarkHeader = {
       version: BOOKMARK_WEBDAV_FILE_VERSION,
       history: history,
       commitId: this.createCommitId(params.deviceId, createdAt),
       parentCommitId: expectedParentCommitId,
       deviceId: params.deviceId,
-      createdAt: createdAt,
-      snapshot: snapshot
+      createdAt: createdAt
     };
+    const body = AiraBookmarkRemoteSnapshotCodec.withSnapshot(nextFile, prepared);
     let response: AiraWebdavResponse;
     if (conditionalWriteSupport.lockSerialized) {
       response = await this.writeSnapshotWithLock(
         this.snapshotPath(),
-        JSON.stringify(nextFile),
+        body,
         expectedParentCommitId,
         overwriteExisting
       );
     } else if (expectedParentCommitId === null && createMode === 'move-no-overwrite') {
-      response = await this.createWithMoveNoOverwrite(this.snapshotPath(), JSON.stringify(nextFile));
+      response = await this.createWithMoveNoOverwrite(this.snapshotPath(), body);
     } else {
       let condition: AiraWebdavConditionalHeaders;
       if (expectedParentCommitId === null) {
@@ -202,7 +194,7 @@ export class AiraWebdavRemoteStore implements AiraSyncRemoteStore {
       response = await this.request(
         'PUT',
         this.snapshotPath(),
-        JSON.stringify(nextFile),
+        body,
         condition
       );
     }
@@ -449,7 +441,7 @@ export class AiraWebdavRemoteStore implements AiraSyncRemoteStore {
       return { file: null, etag: etag };
     }
     const read: AiraWebdavSnapshotRead = {
-      file: this.parseSnapshotFile(response.body),
+      file: await this.snapshots.readWebdav(response.body),
       etag: etag
     };
     this.rememberSnapshotRead(read.file, read.etag);
@@ -465,48 +457,6 @@ export class AiraWebdavRemoteStore implements AiraSyncRemoteStore {
   private invalidateSnapshotReadCache(): void {
     this.cachedSnapshotFile = undefined;
     this.cachedSnapshotEtag = '';
-  }
-
-  private parseSnapshotFile(payload: string): AiraWebdavBookmarkSnapshotFile {
-    let parsed: Object;
-    try {
-      parsed = JSON.parse(payload) as Object;
-    } catch (_error) {
-      throw new Error('WebDAV 书签同步快照无法解析。');
-    }
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('WebDAV 书签同步快照格式无效。');
-    }
-    const file = parsed as AiraWebdavBookmarkSnapshotFile;
-    if (file.version !== BOOKMARK_WEBDAV_FILE_VERSION ||
-      !this.isNonEmptyString(file.commitId) ||
-      (file.parentCommitId !== null && !this.isNonEmptyString(file.parentCommitId)) ||
-      !this.isNonEmptyString(file.deviceId) ||
-      !this.isNonEmptyString(file.createdAt) ||
-      !this.isValidBookmarkSnapshot(file.snapshot) ||
-      file.snapshot.meta.deviceId !== file.deviceId) {
-      throw new Error('WebDAV 书签同步快照格式无效。');
-    }
-    try {
-      file.history = this.historyService.validateHistory(file.history, 'WebDAV 书签墓碑历史纪元');
-      this.historyService.assertSnapshotWithinHistory(file.snapshot, file.history, 'WebDAV ');
-    } catch (_error) {
-      throw new Error('WebDAV 书签同步快照格式无效。');
-    }
-    return file;
-  }
-
-  private isValidBookmarkSnapshot(snapshot: AiraSyncSnapshot): boolean {
-    try {
-      this.snapshotValidationService.validate(snapshot, 'WebDAV ');
-      return true;
-    } catch (_error) {
-      return false;
-    }
-  }
-
-  private isNonEmptyString(value: string | undefined): boolean {
-    return typeof value === 'string' && value.trim().length > 0;
   }
 
   private assertExactParent(

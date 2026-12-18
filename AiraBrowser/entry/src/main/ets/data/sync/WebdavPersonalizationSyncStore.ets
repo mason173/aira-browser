@@ -1,3 +1,5 @@
+import { taskpool } from '@kit.ArkTS';
+import { AiraSyncSnapshotTask, AiraSyncSnapshotTaskResult } from '../../services/sync/AiraSyncSnapshotTask';
 import { PERSONALIZATION_SYNC_WRITE_CONFLICT } from '../../common/constants/SyncFlowErrorCodes';
 import { AiraSyncWebdavConfig } from '../../common/models/AiraSyncModels';
 import {
@@ -12,9 +14,20 @@ import { WebdavConditionalJsonSnapshotStore } from './WebdavConditionalJsonSnaps
 const PERSONALIZATION_WEBDAV_ROOT: string = 'aira/g2/personalization';
 const PERSONALIZATION_WEBDAV_FILE: string = `${PERSONALIZATION_WEBDAV_ROOT}/snapshot.json`;
 
+@Concurrent
+function readPersonalizationFile(
+  text: string,
+  label: string
+): AiraSyncSnapshotTaskResult<PersonalizationSyncSnapshot> {
+  try {
+    return { value: new PersonalizationSyncSnapshotValidationService().parseAndValidate(text, label) };
+  } catch (error) {
+    return { errorMessage: (error as Error).message };
+  }
+}
+
 export class WebdavPersonalizationSyncStore implements PersonalizationSyncRemoteStore {
-  private readonly snapshotValidationService: PersonalizationSyncSnapshotValidationService =
-    new PersonalizationSyncSnapshotValidationService();
+  private readonly tasks: AiraSyncSnapshotTask = new AiraSyncSnapshotTask();
   private readonly store: WebdavConditionalJsonSnapshotStore<PersonalizationSyncSnapshot>;
 
   constructor(config: AiraSyncWebdavConfig) {
@@ -24,14 +37,11 @@ export class WebdavPersonalizationSyncStore implements PersonalizationSyncRemote
       sourceLabel: 'WebDAV ',
       operationLabel: '个性化同步',
       writeConflictError: PERSONALIZATION_SYNC_WRITE_CONFLICT,
-      parse: (payload: string, sourceLabel: string): PersonalizationSyncSnapshot => {
-        let snapshot: PersonalizationSyncSnapshot;
-        try {
-          snapshot = JSON.parse(payload) as PersonalizationSyncSnapshot;
-        } catch (_error) {
-          throw new Error(`${sourceLabel}个性化同步快照无法解析。`);
-        }
-        return this.snapshotValidationService.validate(snapshot, sourceLabel);
+      parse: (payload: string, sourceLabel: string): Promise<PersonalizationSyncSnapshot> => {
+        return this.tasks.run<PersonalizationSyncSnapshot>(
+          () => new taskpool.Task('aira-webdav-personalization', readPersonalizationFile, payload, sourceLabel),
+          () => new PersonalizationSyncSnapshotValidationService().parseAndValidate(payload, sourceLabel)
+        );
       }
     });
   }

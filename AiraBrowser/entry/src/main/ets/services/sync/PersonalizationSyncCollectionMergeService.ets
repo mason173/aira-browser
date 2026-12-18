@@ -20,19 +20,33 @@ export class PersonalizationSyncCollectionMergeService {
     resolveUpdatedAt: PersonalizationSyncCollectionItemTimestampResolver<T>,
     intent: PersonalizationSyncCollectionMergeIntent = 'ordinary'
   ): PersonalizationSyncCollectionMergeResult<T> {
-    const ids = this.collectIds(localItems, remoteItems, localTombstones, remoteTombstones, resolveId);
+    // Preserve first-seen order and the first matching item on each side. Repeated find()
+    // and tombstone scans were quadratic, including when reapplying a merged search section.
+    const ids = new Set<string>();
+    const localById = this.indexItems(localItems, resolveId, ids);
+    const remoteById = this.indexItems(remoteItems, resolveId, ids);
+    const latestDeletion = new Map<string, number>();
+    const collect = (value: PersonalizationSyncItemTombstone): void => {
+      const id = value.id.trim();
+      if (id.length > 0) {
+        ids.add(id);
+        latestDeletion.set(id, Math.max(latestDeletion.get(id) ?? 0, this.normalizeTimestamp(value.deletedAt)));
+      }
+    };
+    localTombstones.forEach(collect);
+    remoteTombstones.forEach(collect);
     const items: T[] = [];
     const tombstones: PersonalizationSyncItemTombstone[] = [];
     ids.forEach((id: string) => {
-      const localItem = localItems.find((item: T): boolean => resolveId(item).trim() === id);
-      const remoteItem = remoteItems.find((item: T): boolean => resolveId(item).trim() === id);
-      const tombstone = this.resolveLatestTombstone(id, localTombstones, remoteTombstones);
+      const localItem = localById.get(id);
+      const remoteItem = remoteById.get(id);
+      const deletedAt = latestDeletion.get(id) ?? 0;
       const localUpdatedAt = localItem === undefined ? 0 : this.normalizeTimestamp(resolveUpdatedAt(localItem));
       const remoteUpdatedAt = remoteItem === undefined ? 0 : this.normalizeTimestamp(resolveUpdatedAt(remoteItem));
       const liveUpdatedAt = Math.max(localUpdatedAt, remoteUpdatedAt);
       const preservesLive = intent === 'provider-switch' && liveUpdatedAt > 0;
-      if (tombstone !== undefined && tombstone.deletedAt >= liveUpdatedAt && !preservesLive) {
-        tombstones.push(tombstone);
+      if (deletedAt > 0 && deletedAt >= liveUpdatedAt && !preservesLive) {
+        tombstones.push({ id: id, deletedAt: deletedAt });
         return;
       }
       if (localItem !== undefined) {
@@ -49,48 +63,20 @@ export class PersonalizationSyncCollectionMergeService {
     };
   }
 
-  private collectIds<T>(
-    localItems: T[],
-    remoteItems: T[],
-    localTombstones: PersonalizationSyncItemTombstone[],
-    remoteTombstones: PersonalizationSyncItemTombstone[],
-    resolveId: PersonalizationSyncCollectionItemIdResolver<T>
-  ): string[] {
-    const ids: string[] = [];
-    localItems.concat(remoteItems).forEach((item: T) => {
-      this.appendUniqueId(ids, resolveId(item));
-    });
-    localTombstones.concat(remoteTombstones).forEach((value: PersonalizationSyncItemTombstone) => {
-      this.appendUniqueId(ids, value.id);
-    });
-    return ids;
-  }
-
-  private appendUniqueId(ids: string[], value: string): void {
-    const normalized = value.trim();
-    if (normalized.length > 0 && ids.indexOf(normalized) < 0) {
-      ids.push(normalized);
-    }
-  }
-
-  private resolveLatestTombstone(
-    id: string,
-    localTombstones: PersonalizationSyncItemTombstone[],
-    remoteTombstones: PersonalizationSyncItemTombstone[]
-  ): PersonalizationSyncItemTombstone | undefined {
-    let deletedAt = 0;
-    localTombstones.concat(remoteTombstones).forEach((value: PersonalizationSyncItemTombstone) => {
-      if (value.id.trim() === id) {
-        deletedAt = Math.max(deletedAt, this.normalizeTimestamp(value.deletedAt));
+  private indexItems<T>(
+    items: T[],
+    resolveId: PersonalizationSyncCollectionItemIdResolver<T>,
+    ids: Set<string>
+  ): Map<string, T> {
+    const byId = new Map<string, T>();
+    items.forEach((item: T): void => {
+      const id = resolveId(item).trim();
+      if (id.length > 0 && !byId.has(id)) {
+        ids.add(id);
+        byId.set(id, item);
       }
     });
-    if (deletedAt <= 0) {
-      return undefined;
-    }
-    return {
-      id: id,
-      deletedAt: deletedAt
-    };
+    return byId;
   }
 
   private normalizeTimestamp(value: number): number {

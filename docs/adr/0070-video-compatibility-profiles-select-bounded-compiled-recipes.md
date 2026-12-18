@@ -5,6 +5,8 @@ Amended: 2026-08-09 — YouTube Acquisition Recipe authority cutover and known-s
 Amended: 2026-09-25 — packaged Weibo Presentation Recipe covers desktop and mobile Weibo hosts
 Status: Remote delivery superseded for current clients on 2026-09-01
 
+[ADR 0090](0090-resource-scans-and-video-playback-have-independent-triggers.md) supersedes the automatic scan and acquisition triggers described below.
+
 ## Package-owned catalog revision
 
 Video Compatibility Profiles remain the bounded declarative selector for compiled Recipes, but the current App resolves

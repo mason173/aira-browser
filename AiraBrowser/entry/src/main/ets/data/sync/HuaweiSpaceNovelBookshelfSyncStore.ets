@@ -9,7 +9,7 @@ import {
   NovelBookshelfSyncWriteResult
 } from '../../common/models/NovelBookshelfSyncModels';
 import { AIRA_HUAWEI_SPACE_BOOKMARK_DATABASE_NAME } from '../../services/sync/AiraSyncConfigStore';
-import { NovelBookshelfSyncSnapshotService } from '../../services/sync/NovelBookshelfSyncSnapshotService';
+import { NovelBookshelfSyncComputeExecutor } from '../../services/sync/NovelBookshelfSyncComputeExecutor';
 import {
   HuaweiSpaceConditionalSnapshotStore
 } from './HuaweiSpaceConditionalSnapshotStore';
@@ -18,8 +18,7 @@ import {
 } from './HuaweiSpaceRdbStoreOwner';
 
 export class HuaweiSpaceNovelBookshelfSyncStore implements NovelBookshelfSyncRemoteStore {
-  private readonly snapshotService: NovelBookshelfSyncSnapshotService =
-    new NovelBookshelfSyncSnapshotService();
+  private readonly compute: NovelBookshelfSyncComputeExecutor = new NovelBookshelfSyncComputeExecutor();
   private readonly store: HuaweiSpaceConditionalSnapshotStore<NovelBookshelfSyncSnapshot>;
 
   constructor(
@@ -34,11 +33,8 @@ export class HuaweiSpaceNovelBookshelfSyncStore implements NovelBookshelfSyncRem
         operationLabel: '小说书架同步',
         logTag: 'NovelShelfSyncDiag',
         writeConflictError: NOVEL_BOOKSHELF_SYNC_WRITE_CONFLICT,
-        parse: (snapshotJson: string): NovelBookshelfSyncSnapshot => {
-          return this.snapshotService.validate(
-            JSON.parse(snapshotJson) as NovelBookshelfSyncSnapshot,
-            '华为云空间'
-          );
+        parse: async (snapshotJson: string): Promise<NovelBookshelfSyncSnapshot> => {
+          return this.compute.parse(snapshotJson, '华为云空间');
         }
       },
       databaseName,

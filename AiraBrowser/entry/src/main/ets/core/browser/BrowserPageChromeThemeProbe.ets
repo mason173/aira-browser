@@ -1,4 +1,5 @@
-import { PAGE_CHROME_THEME_SNAPSHOT_SCRIPT } from '../../services/web/WebPageChromeThemeScript';
+import { isRestrictedWebDocument } from '../../services/web/WebDocumentInjectionPolicy';
+import { PAGE_CHROME_THEME_PROBE_SCRIPT } from '../../services/web/WebPageChromeThemeScript';
 import { webview } from '@kit.ArkWeb';
 import { BrowserTabState } from '../tabs/TabManager';
 
@@ -27,20 +28,25 @@ export class BrowserPageChromeThemeProbe {
   ): void {
     const tab = host.resolveTab(tabId);
     const controller = host.resolveController(tabId);
-    if (tab === undefined || controller === undefined || tab.isHome || tab.runtimeState === 'cold' ||
+    if (tab === undefined || controller === undefined || tab.isHome || isRestrictedWebDocument(tab.url) ||
+      isRestrictedWebDocument(tab.pendingUrl) || tab.runtimeState === 'cold' ||
       tab.runtimeState === 'discarded' || tab.runtimeState === 'suspended') {
       return;
     }
+    const url: string = tab.url;
+    const pendingUrl: string = tab.pendingUrl;
     try {
       controller.runJavaScript(this.buildProbeScript())
         .then((rawResult: string) => {
-          const result = this.parseProbeResult(rawResult);
-          host.applyPageChromeTheme(tabId, {
-            themeColor: result.themeColor,
-            pageBackgroundColor: result.pageBackgroundColor,
-            prefersDarkScheme: result.prefersDarkScheme,
-            supportsDarkAppearance: result.supportsDarkAppearance
-          });
+          const current = host.resolveTab(tabId);
+          if (!current || current.isHome || current.url !== url || current.pendingUrl !== pendingUrl ||
+            controller !== host.resolveController(tabId)) {
+            return;
+          }
+          const normalized = this.normalizeRawResult(rawResult);
+          if (normalized.length > 0) {
+            host.applyPageChromeTheme(tabId, this.parseProbeResult(normalized));
+          }
         })
         .catch((_error: Error) => {});
     } catch (_error) {
@@ -70,16 +76,7 @@ export class BrowserPageChromeThemeProbe {
   }
 
   buildProbeScript(): string {
-    return `
-(() => {
-  try {
-${PAGE_CHROME_THEME_SNAPSHOT_SCRIPT}
-    return JSON.stringify(buildSnapshot());
-  } catch (error) {
-    return '';
-  }
-})()
-`;
+    return PAGE_CHROME_THEME_PROBE_SCRIPT;
   }
 
   private normalizeRawResult(rawResult: string): string {

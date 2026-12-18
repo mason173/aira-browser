@@ -43,23 +43,25 @@ const boundaries = {
   deleteHistoryVisitsByHost: ['example.invalid', undefined],
   clearHistoryVisits: [undefined],
   seedHistoryStressFixture: [10],
-  applyHuaweiSpaceHistorySyncState: ['synthetic-account', {}],
+  applyHuaweiSpaceHistorySyncState: ['synthetic-account', {}, []],
   prepareHistorySyncEnrollment: ['synthetic-account', 'synthetic-client', 'test', 10],
   applyHistorySyncExchange: ['synthetic-account', 'synthetic-client', {}, true],
   applyHistorySyncBootstrap: ['synthetic-account', 'synthetic-client', {}, true],
   detachHistorySyncRemoteProjection: ['synthetic-account'],
-  pruneHistorySyncProjection: ['synthetic-account', 1800000000000],
+  pruneHistorySyncProjection: ['synthetic-account', 1800000000000, { verifiedBoundary: false }],
   detachHistorySyncRemoteProjectionsExcept: ['synthetic-account']
 };
 const signals = ['historyDataRevision', 'historyMutationPendingCount', 'getHistoryDataRevision',
-  'isHistoryMutationPending', 'runHistoryMutation'];
-const Database = extract(database, 'BrowserDatabase', [...signals,
+  'isHistoryMutationPending', 'runHistoryMutation', 'historyWriteTail', 'acquireHistoryWrite'];
+const Database = extract(database, 'BrowserDatabase', [...signals, 'verifyHistoryCountBoundary',
   ...Object.keys(boundaries).flatMap(name => [name, name + 'Mutation'])], {
   AiraSyncJankProbe: { mark() {}, endExtra() {} },
+  sharedBrowsingActivitySignal: { isInteracting: () => false },
   hilog: { error() {} }, DOMAIN: 0, TAG: 'synthetic',
-  HISTORY_VISITS_TABLE: 'history_visits', HISTORY_URLS_TABLE: 'history_urls',
+  HISTORY_VISITS_TABLE: 'history_visits', HISTORY_VISIT_COLUMNS: ['id', 'visited_at', 'sync_id'],
+  HISTORY_URLS_TABLE: 'history_urls',
   HISTORY_STRESS_VISIT_ID_PREFIX: 'fixture-visit-', HISTORY_STRESS_URL_ID_PREFIX: 'fixture-url-',
-  HISTORY_STRESS_INSERT_BATCH_SIZE: 100, HISTORY_SYNC_APPLY_YIELD_BUDGET_MS: Infinity,
+  HISTORY_STRESS_INSERT_BATCH_SIZE: 100,
   HISTORY_SYNC_RETENTION_MS: 1000, HISTORY_SYNC_RETENTION_FRONTIER_GRANULARITY_MS: 100
 });
 const Repository = extract(repositories, 'RdbHistoryRepository',
@@ -149,6 +151,98 @@ test('actual upsert transaction rollback and failed rollback both execute revisi
   }
 });
 
+// RdbStore.beginTransaction rejects nesting. Even an unsynced local write must
+// wait until the active transaction commits or rolls back on this shared store.
+function concurrentHistoryStore(db, events) {
+  let active = false;
+  const store = {
+    beginTransaction() {
+      if (active) throw new Error('nested history transaction');
+      active = true;
+      events.push('begin');
+    },
+    commit() { active = false; events.push('commit'); },
+    rollBack() { active = false; events.push('rollback'); },
+    async delete() { events.push('delete'); return 1; }
+  };
+  db.getStore = async () => store;
+  db.rollbackHistoryTransaction = (_, started) => { if (started) store.rollBack(); };
+  db.upsertHistoryVisitInStore = async (_, item) => { events.push(item.id); return item; };
+  db.enqueueHistoryVisitUpsert = db.enqueueHistoryVisitDelete = async () => {};
+  db.findHistoryVisitEventById = async () => undefined;
+  db.createHistoryVisitIdPredicates = () => ({});
+  return store;
+}
+
+test('enrollment and local capture/delete share a non-nesting writer even if sync is toggled', async () => {
+  const db = syntheticDatabase();
+  const events = [];
+  const store = concurrentHistoryStore(db, events);
+  const started = deferred();
+  const resume = deferred();
+  store.querySql = async sql => {
+    if (sql.startsWith('SELECT 1 ')) return { goToNextRow: () => true, close() {} };
+    started.resolve();
+    await resume.promise;
+    return { getColumnIndex: () => 0, goToNextRow: () => false, close() {} };
+  };
+  const enrollment = db.prepareHistorySyncEnrollment('account', 'device', 'phone', 500);
+  await started.promise;
+  const writes = Promise.allSettled([enrollment,
+    db.upsertHistoryVisit({ id: 'capture' }, { origin: 'local_capture' }),
+    db.deleteHistoryVisit('item', { origin: 'user_deletion' }),
+    db.upsertHistoryVisit({ id: 'unsynced' })]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ['begin']);
+  resume.resolve();
+  assert.deepEqual((await writes).map(w => w.status), Array(4).fill('fulfilled'));
+  assert.deepEqual(events, ['begin', 'commit', 'begin', 'capture', 'commit', 'begin', 'delete', 'commit', 'unsynced']);
+  assertState(db, 8, false);
+});
+
+test('gesture waits let captures through, and a failed cursor transaction releases queued local edits', async () => {
+  const db = syntheticDatabase();
+  const events = [];
+  concurrentHistoryStore(db, events);
+  const gesture = deferred();
+  const cursor = deferred();
+  const resume = deferred();
+  db.settleHistorySyncBeforeApply = () => gesture.promise;
+  db.applyHistorySyncChangesInStore = async () => 0;
+  db.deleteHistorySyncOutboxMutationsInStore = async () => {};
+  db.upsertHistorySyncState = async () => {
+    cursor.resolve();
+    await resume.promise;
+    throw new Error('cursor error');
+  };
+  const exchange = db.applyHistorySyncExchange('account', 'client', { changes: [], acknowledgements: [] });
+  await db.upsertHistoryVisit({ id: 'scroll' }, {});
+  assert.deepEqual(events, ['begin', 'scroll', 'commit']);
+  gesture.resolve();
+  await cursor.promise;
+  const result = Promise.allSettled([exchange, db.deleteHistoryVisit('item', {})]);
+  await new Promise(resolve => setImmediate(resolve));
+  resume.resolve();
+  assert.deepEqual((await result).map(w => w.status), ['rejected', 'fulfilled']);
+  assert.deepEqual(events, ['begin', 'scroll', 'commit', 'begin', 'rollback', 'begin', 'delete', 'commit']);
+  assertState(db, 6, false);
+});
+
+test('an empty enrollment probe and a nested import do not leave the writer blocked', async () => {
+  const db = syntheticDatabase();
+  const events = [];
+  const store = concurrentHistoryStore(db, events);
+  store.querySql = async () => ({ goToNextRow: () => false, close() {} });
+  assert.equal(await db.prepareHistorySyncEnrollment('account', 'client', 'phone', 500), 0);
+  const repo = new Repository();
+  repo.database = db;
+  repo.initialize = repo.refresh = async () => {};
+  repo.addVisit = item => db.upsertHistoryVisit({ id: item.title }, { origin: 'local_capture' });
+  assert.equal(await repo.importVisits([{ title: 'first' }, { title: 'second' }]), 2);
+  assert.deepEqual(events, ['begin', 'first', 'commit', 'begin', 'second', 'commit']);
+  assertState(db, 8, false);
+});
+
 test('bootstrap deletes projection but returns zero; completion still invalidates', async () => {
   const db = syntheticDatabase();
   let removed = 0;
@@ -158,6 +252,7 @@ test('bootstrap deletes projection but returns zero; completion still invalidate
   db.deleteRemoteHistoryProjectionInStore = async () => { removed = 9; return removed; };
   db.persistHistorySyncClearBefore = async () => {};
   db.applyHistorySyncChangesInStore = async () => 0;
+  db.applyHistorySyncVisitBatches = async () => 0;
   db.upsertHistorySyncState = async () => { assertState(db, 1, true); };
   assert.equal(await db.applyHistorySyncBootstrap('account', 'client', {
     clearBefore: 0, deleteRanges: [], deletedVisitIds: [], visits: [], hasMore: false, bootstrapHead: 1
@@ -188,8 +283,9 @@ test('Huawei apply includes retention prune within one revision boundary', async
   const db = syntheticDatabase();
   let pruned = false;
   db.getStore = async () => ({ beginTransaction() {}, commit() {} });
-  db.readHistoryTombstoneVisitIds = async () => new Set();
-  db.readHistoryEventSyncIds = async () => new Set();
+  db.prepareHuaweiHistoryVisits = async () => [];
+  db.applyHistorySyncVisitBatches = async () => 0;
+  db.prepareHuaweiHistoryTombstones = async () => [];
   db.persistHistorySyncClearBefore = async () => {};
   db.deleteHistorySyncBeforeInStore = async () => 0;
   db.persistHistorySyncRetentionFrontier = async () => {};
@@ -249,16 +345,65 @@ test('import remains pending between rows and refresh; nested writes and failure
 
 test('actual projection prune early return still finalizes the write boundary', async () => {
   const db = syntheticDatabase();
-  let committed = false;
-  db.getStore = async () => ({ beginTransaction() {}, commit() { committed = true; } });
+  let opened = false;
+  db.getStore = async () => ({ beginTransaction() { opened = true; }, commit() {} });
   db.pruneExpiredHistorySyncDeletions = async () => {};
   db.hasHistorySyncProjectionVictims = async () => {
     assertState(db, 1, true);
     return false;
   };
   assert.equal(await db.pruneHistorySyncProjection('account', 1800000000000), 0);
-  assert.equal(committed, true);
+  assert.equal(opened, false, 'no victims should not acquire a write transaction');
   assertState(db, 2, false);
+});
+
+test('an unresolvable tie cannot authorize a count-pruned lite sync', async () => {
+  for (const timestamp of [999, 1000]) {
+    const db = syntheticDatabase();
+    db.getStore = async () => ({ beginTransaction() {}, commit() {},
+      async querySql() { assert.equal(timestamp, 1000); return { close() {} }; } });
+    db.mapHistoryVisitEventRows = () => [];
+    db.hasHistorySyncProjectionVictims = async () => true;
+    db.pruneExpiredHistorySyncDeletions = async () => {};
+    db.readHistorySyncProjectionVictimsInStore = async () => ({
+      boundary: { visitedAt: 1000, syncId: 'h1:phone:a' },
+      victims: [{ id: 'old', visitedAt: timestamp }]
+    });
+    db.deleteHydratedHistoryVisitEvents = async () => 1;
+    db.advanceHistorySyncRetentionForVictims = async () => {};
+    const report = { verifiedBoundary: false };
+    assert.equal(await db.pruneHistorySyncProjection('account', 1800000000000, report), 1);
+    assert.equal(report.verifiedBoundary, timestamp < 1000);
+  }
+});
+
+test('a same-ms window cuts only the indexed boundary group using the history merge comparator', async () => {
+  const db = syntheticDatabase();
+  const visit = (id, visitedAt = 1000) => ({ id, syncId: 'h1:phone:' + id, visitedAt });
+  let closed = 0;
+  const store = { async querySql(sql, args) {
+    assert.match(sql, /sync_account_uid = \? AND data_scope = 'profile_persistent' AND visited_at = \? LIMIT 129/);
+    assert.deepEqual(Array.from(args), ['owner', 1000]);
+    return { close() { closed++; } };
+  } };
+  const group = ['a', 'A', 'B', 'b', 'c'].map(id => visit(id));
+  const ordered = group.slice().sort((a, b) => b.syncId.localeCompare(a.syncId));
+  const binary = group.slice().sort((a, b) => a.syncId < b.syncId ? 1 : -1);
+  db.mapHistoryVisitEventRows = () => group.slice();
+  for (let keep = 1; keep < group.length; keep++) {
+    const projection = { boundary: { visitedAt: 1000, syncId: binary[keep - 1].syncId },
+      victims: [...binary.slice(keep), visit('old', 999)] };
+    assert.equal(await db.verifyHistoryCountBoundary(store, 'owner', projection), true);
+    assert.equal(projection.boundary.syncId, ordered[keep - 1].syncId);
+    assert.deepEqual(projection.victims, [...ordered.slice(keep), visit('old', 999)]);
+  }
+  const ambiguous = { boundary: { visitedAt: 1000, syncId: 'h1:phone:a' }, victims: [visit('A')] };
+  for (const values of [[visit('a'), visit('a')], Array.from({ length: 129 }, (_, i) => visit(i))]) {
+    db.mapHistoryVisitEventRows = () => values;
+    assert.equal(await db.verifyHistoryCountBoundary(store, 'owner', ambiguous), false);
+    assert.deepEqual(ambiguous.victims, [visit('A')]);
+  }
+  assert.equal(closed, 6);
 });
 
 test('revision and pending jointly reject cached snapshots throughout overlapping writes', async () => {

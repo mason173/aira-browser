@@ -124,9 +124,9 @@ export class AiraBookmarkComputeExecutor {
     resolution?: AiraBookmarkConflictResolution,
     deletionPolicy: AiraBookmarkMergeDeletionPolicy = 'propagate'
   ): Promise<AiraBookmarkMergeResult> {
-    const estimatedBytes = estimateBookmarkSnapshotTransferBytes(baseline) +
-      estimateBookmarkSnapshotTransferBytes(local) +
-      estimateBookmarkSnapshotTransferBytes(remote);
+    const estimatedBytes = (await estimateBookmarkSnapshotTransferBytes(baseline, throttle)) +
+      (await estimateBookmarkSnapshotTransferBytes(local, throttle)) +
+      (await estimateBookmarkSnapshotTransferBytes(remote, throttle));
     if (!fitsTaskpoolPackPreflightBudget(estimatedBytes) && estimatedBytes > 0) {
       return this.mergeService.mergeCooperatively(
         baseline,
@@ -138,9 +138,9 @@ export class AiraBookmarkComputeExecutor {
         deletionPolicy
       );
     }
-    const baselineBuffer = AiraBookmarkTaskpoolTransferCodec.encodeOptionalSnapshot(baseline);
-    const localBuffer = AiraBookmarkTaskpoolTransferCodec.encodeSnapshot(local);
-    const remoteBuffer = AiraBookmarkTaskpoolTransferCodec.encodeOptionalSnapshot(remote);
+    const baselineBuffer = await AiraBookmarkTaskpoolTransferCodec.encodeSnapshotCooperatively(baseline, throttle);
+    const localBuffer = await AiraBookmarkTaskpoolTransferCodec.encodeSnapshotCooperatively(local, throttle);
+    const remoteBuffer = await AiraBookmarkTaskpoolTransferCodec.encodeSnapshotCooperatively(remote, throttle);
     const transferBytes = baselineBuffer.byteLength + localBuffer.byteLength + remoteBuffer.byteLength;
     await throttle.afterStage();
     if (!fitsTaskpoolTransferBudget(transferBytes)) {
@@ -190,7 +190,7 @@ export class AiraBookmarkComputeExecutor {
         deletionPolicy
       );
     }
-    const result = AiraBookmarkTaskpoolTransferCodec.decodeMergeResult(outcome.resultBuffer);
+    const result = await AiraBookmarkTaskpoolTransferCodec.decodeMergeResult(outcome.resultBuffer, throttle);
     await throttle.afterStage();
     return result;
   }
@@ -202,15 +202,16 @@ export class AiraBookmarkComputeExecutor {
     previousSnapshot?: AiraSyncSnapshot | null
   ): Promise<AiraBookmarkSnapshotComputeResult | undefined> {
     const generatedAt = new Date().toISOString();
-    const estimatedBytes = estimateBookmarkNodesTransferBytes(regularNodes) +
-      estimateBookmarkNodesTransferBytes(privateNodes) +
-      estimateBookmarkSnapshotTransferBytes(previousSnapshot ?? null);
+    const throttle = this.cooperativeThrottle;
+    const estimatedBytes = (await estimateBookmarkNodesTransferBytes(regularNodes, throttle)) +
+      (await estimateBookmarkNodesTransferBytes(privateNodes, throttle)) +
+      (await estimateBookmarkSnapshotTransferBytes(previousSnapshot ?? null, throttle));
     if (!fitsTaskpoolPackPreflightBudget(estimatedBytes) && estimatedBytes > 0) {
       return undefined;
     }
-    const regularBuffer = AiraBookmarkTaskpoolTransferCodec.encodeNodes(regularNodes);
-    const privateBuffer = AiraBookmarkTaskpoolTransferCodec.encodeNodes(privateNodes);
-    const previousBuffer = AiraBookmarkTaskpoolTransferCodec.encodeOptionalSnapshot(previousSnapshot ?? null);
+    const regularBuffer = await AiraBookmarkTaskpoolTransferCodec.encodeNodesCooperatively(regularNodes, throttle);
+    const privateBuffer = await AiraBookmarkTaskpoolTransferCodec.encodeNodesCooperatively(privateNodes, throttle);
+    const previousBuffer = await AiraBookmarkTaskpoolTransferCodec.encodeSnapshotCooperatively(previousSnapshot ?? null, throttle);
     const transferBytes = regularBuffer.byteLength + privateBuffer.byteLength + previousBuffer.byteLength;
     await this.cooperativeThrottle.afterStage();
     if (!fitsTaskpoolTransferBudget(transferBytes)) {
@@ -235,8 +236,8 @@ export class AiraBookmarkComputeExecutor {
     if (outcome.errorMessage.length > 0) {
       return undefined;
     }
-    const snapshot = AiraBookmarkTaskpoolTransferCodec.decodeSnapshot(outcome.snapshotBuffer);
-    const originRepairs = AiraBookmarkTaskpoolTransferCodec.decodeOriginRepairs(outcome.originRepairBuffer);
+    const snapshot = await AiraBookmarkTaskpoolTransferCodec.decodeSnapshotCooperatively(outcome.snapshotBuffer, throttle);
+    const originRepairs = await AiraBookmarkTaskpoolTransferCodec.decodeOriginRepairs(outcome.originRepairBuffer, throttle);
     await this.cooperativeThrottle.afterStage();
     return {
       snapshot: snapshot,

@@ -394,6 +394,136 @@ function runtime() {
   };
 }
 (async () => {
+  // A native inset protects controls without installing a page observer or a DOM spacer.
+  const login = runtime();
+  login.facts.url = 'https://passport.weibo.com/login';
+  login.coordinator.setVisible(true);
+  login.coordinator.setEnabled(true);
+  login.coordinator.requestCheck('a');
+  await advance(900);
+  assert.equal(login.scripts.length, 0, 'no bottom bar observer on sign-in pages');
+  assert.deepEqual(login.updates, [101]);
+  login.facts.insetSuppressed = true;
+  login.coordinator.reconcile();
+  assert.equal(login.updates.at(-1), 0, 'keyboard still owns the bottom inset');
+  login.facts.insetSuppressed = false;
+  login.facts.url = 'https://m.weibo.cn/';
+  login.coordinator.handleDocumentBegin('a');
+  login.coordinator.requestCheck('a');
+  assert.equal(login.scripts.length, 1, 'the next document resumes normal detection');
+  login.coordinator.dispose();
+
+  const { BrowserWebToolbarClearanceCoordinator } = load('core/browser/BrowserWebToolbarClearanceCoordinator.ets');
+  const { JSDOM } = require('jsdom');
+  const scheduled = [];
+  let targetUrl = 'https://passport.weibo.cn/';
+  const toolbar = new BrowserWebToolbarClearanceCoordinator({
+    readFacts: () => ({ tabId: 'a', overlayActive: true, viewportReserved: false, bottomLiftVp: 0 }),
+    resolvePageUrl: () => targetUrl,
+    runScript: (id, code) => scheduled.push(code)
+  });
+  toolbar.apply('a', true);
+  assert.equal(scheduled.length, 0, 'forced lifecycle callbacks also skip the sign-in document');
+  targetUrl = 'https://m.weibo.cn/?next=https://passport.weibo.cn/';
+  toolbar.apply('a');
+  assert.equal(scheduled.length, 1);
+  const { WebToolbarClearanceScriptService } = load('services/web/WebToolbarClearanceScriptService.ets');
+  const remove = WebToolbarClearanceScriptService.buildApplyScript(0);
+  const dom = new JSDOM('<body><main></main></body>', {
+    url: 'https://passport.weibo.com/', runScripts: 'outside-only'
+  });
+  try {
+    const w = dom.window;
+    for (const source of [scheduled[0], remove]) {
+      w.eval(source);
+      assert.equal(w.__airaToolbarClearance, undefined, 'late apply and removal leave no runtime');
+      assert.equal(w.document.getElementById('aira-toolbar-clearance'), null);
+    }
+    dom.reconfigure({ url: targetUrl });
+    w.eval(remove);
+    assert.equal(w.__airaToolbarClearance, undefined, 'nothing to remove on a fresh page');
+    w.eval(scheduled[0]);
+    assert.ok(w.document.getElementById('aira-toolbar-clearance'));
+    w.eval(remove);
+    assert.equal(w.document.getElementById('aira-toolbar-clearance'), null, 'existing spacers can still be removed');
+  } finally {
+    dom.window.close();
+  }
+
+  const feed = new JSDOM('<html><body><main></main></body></html>', {
+    url: 'https://feed.example.test/', runScripts: 'outside-only'
+  });
+  try {
+    const w = feed.window;
+    const d = w.document;
+    const getStyle = w.getComputedStyle.bind(w);
+    let styles = 0, heights = 0;
+    w.getComputedStyle = node => { styles++; return getStyle(node); };
+    w.Date.now = () => now;
+    w.setTimeout = (fn, delay) => { const id = ++timerId; timers.set(id, { fn, due: now + delay }); return id; };
+    w.clearTimeout = id => timers.delete(id);
+    for (const node of [d.documentElement, d.body]) {
+      for (const property of ['scrollHeight', 'clientHeight']) {
+        Object.defineProperty(node, property, { get() { heights++; return 800; } });
+      }
+    }
+    d.documentElement.style.scrollPaddingBottom = '7px';
+    w.eval(scheduled[0]);
+    const spacer = () => d.getElementById('aira-toolbar-clearance');
+    const original = spacer();
+    assert.ok(original);
+    heights = styles = 0;
+    const overlay = d.createElement('aside');
+    for (let i = 0; i < 120; i++) {
+      if (i % 2) overlay.remove(); else d.body.append(overlay);
+      await Promise.resolve();
+      await advance(16);
+    }
+    assert.equal(spacer(), original);
+    assert.equal(heights + styles, 0, 'unrelated body churn performs no synchronous layout reads');
+    await advance(300);
+    assert.ok(styles <= 2 && heights === 0, 'coalesce the layout check and skip unlocked height reads');
+    console.log('120 toolbar mutation batches, styles=' + styles + ', height reads=' + heights);
+    d.body.style.display = 'grid';
+    await Promise.resolve(); await advance(300);
+    assert.equal(spacer(), null, 'a grid must not gain a sibling column');
+    assert.equal(d.documentElement.style.scrollPaddingBottom, '7px');
+    d.body.style.cssText = 'display:flex;flex-direction:column;overflow-y:hidden';
+    await Promise.resolve(); await advance(300);
+    assert.equal(spacer(), null, 'a modal locked the viewport');
+    d.body.style.overflowY = 'auto';
+    await Promise.resolve(); await advance(300);
+    assert.ok(spacer(), 'unlock restores the extra scroll range');
+    const existing = spacer();
+    d.body.style.overflowY = 'hidden';
+    await Promise.resolve(); await advance(300);
+    assert.equal(spacer(), existing, 'a transient scroll lock leaves existing scroll geometry intact');
+    d.body.style.overflowY = 'auto';
+    d.body.style.flexDirection = 'row';
+    for (let i = 0; i < 160; i++) {
+      if (i % 2) overlay.remove(); else d.body.append(overlay);
+      await Promise.resolve(); await advance(16);
+    }
+    assert.equal(spacer(), null, 'continuous child churn cannot starve a layout change');
+    d.body.style.flexDirection = 'column';
+    await Promise.resolve(); await advance(300);
+    assert.ok(spacer());
+    spacer().remove();
+    await Promise.resolve(); await advance(50);
+    assert.ok(spacer(), 'recover promptly when the framework removed the spacer');
+    d.body.replaceWith(d.createElement('body'));
+    await Promise.resolve(); await advance(50);
+    assert.equal(spacer()?.parentNode, d.body, 'follow replacement bodies');
+    d.body.append(overlay);
+    await Promise.resolve();
+    w.eval(remove);
+    await advance(500);
+    assert.equal(spacer(), null);
+    assert.equal(timers.size, 0, 'removal cancels pending verification');
+  } finally {
+    feed.window.close();
+  }
+
   const p = page();
   await advance(120);
   assert.deepEqual(p.signals.map(s => s.result), ['detected'], 'initial event finds a bar without waiting seconds');
@@ -457,6 +587,47 @@ function runtime() {
   late.mutate([{ type: 'childList', target: late.body, addedNodes: [] }]); await advance(650);
   assert.equal(late.signals.at(-1).result, 'absent', 'removal of cached element is detected');
   late.command('dispose');
+
+  const animated = page({ hidden: true });
+  await advance(300);
+  const article = animated.node('DIV', 0, 100, 390, 100, animated.body);
+  const firstPass = animated.hits();
+  for (let i = 0; i < 600; i++) {
+    animated.mutate([{ type: 'attributes', attributeName: i % 2 ? 'style' : 'class', target: article }]);
+    await advance(16);
+  }
+  const repeatHits = animated.hits() - firstPass;
+  assert.ok(repeatHits <= firstPass * 6, 'avoid a full bottom scan every 300 ms of unrelated animation');
+  console.log('600 animation batches, additional bottom hit tests=' + repeatHits);
+  animated.bar.style.display = 'block';
+  animated.mutate([{ type: 'attributes', target: animated.bar, attributeName: 'class' }]);
+  await advance(320);
+  assert.equal(animated.signals.at(-1).result, 'detected', 'a real bar preempts the fallback delay');
+  animated.command('dispose');
+
+  const anonymous = page({ hidden: true });
+  await advance(300);
+  const parent = anonymous.node('DIV', 0, 0, 390, 0, anonymous.body);
+  anonymous.bar.parentElement = parent;
+  anonymous.bar.tagName = 'DIV';
+  anonymous.bar.style.display = 'block';
+  anonymous.mutate([{ type: 'attributes', target: parent, attributeName: 'class' }]);
+  await advance(350);
+  assert.equal(anonymous.signals.at(-1).result, 'detected', 'unmarked overlays still get one quiet check');
+  anonymous.command('dispose');
+
+  const popup = page({ hidden: true });
+  await advance(300);
+  popup.bar.tagName = 'DIV';
+  popup.bar.style.display = 'block';
+  popup.mutate([{ type: 'attributes', target: popup.bar, attributeName: 'style' }]);
+  const moving = popup.node('DIV', 0, 0, 160, 30, popup.body);
+  for (let i = 0; i < 24; i++) {
+    popup.mutate([{ type: 'attributes', target: moving, attributeName: 'style' }]);
+    await advance(16);
+  }
+  assert.equal(popup.signals.at(-1).result, 'detected', 'a positioned popup preempts unrelated animation');
+  popup.command('dispose');
 
   const exhausted = page();
   let cost = 0; exhausted.performance.now = () => (cost += 5);

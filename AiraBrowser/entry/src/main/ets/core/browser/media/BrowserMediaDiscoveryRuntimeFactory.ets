@@ -1,3 +1,5 @@
+import { webview } from '@kit.ArkWeb';
+import { BrowserMediaEvidenceCoordinator } from './BrowserMediaEvidenceCoordinator';
 import { MediaResourceDomProbeService } from '../../../services/media/MediaResourceDomProbeService';
 import { MediaVideoDomProbeService } from '../../../services/media/MediaVideoDomProbeService';
 import { MediaVideoDeepProbeService } from '../../../services/media/MediaVideoDeepProbeService';
@@ -9,6 +11,7 @@ import { BrowserMediaFrameRuntimeCoordinator } from './BrowserMediaFrameRuntimeC
 import { WebVideoPresentationService } from '../../../services/video/WebVideoPresentationService';
 
 export interface BrowserMediaDiscoveryRuntime {
+  evidenceCoordinator: BrowserMediaEvidenceCoordinator;
   mediaDiscoveryCoordinator: BrowserMediaDiscoveryCoordinator;
   mediaFrameRuntimeCoordinator: BrowserMediaFrameRuntimeCoordinator;
   arkWebMediaTakeoverCoordinator: BrowserArkWebMediaTakeoverCoordinator;
@@ -22,17 +25,22 @@ export function createBrowserMediaDiscoveryRuntime(
     new MediaVideoDomProbeService(),
     new MediaVideoDeepProbeService()
   );
-  const mediaFrameRuntimeCoordinator = new BrowserMediaFrameRuntimeCoordinator();
+  const mediaFrameRuntimeCoordinator = new BrowserMediaFrameRuntimeCoordinator(
+    (tabId: string): webview.WebviewController | undefined => runtimeLifecyclePort.resolveController(tabId)
+  );
+  const evidenceCoordinator = new BrowserMediaEvidenceCoordinator();
   const mediaDiscoveryCoordinator =
     new BrowserMediaDiscoveryCoordinator(
       mediaProbeBridge,
-      runtimeLifecyclePort
+      runtimeLifecyclePort,
+      evidenceCoordinator
     );
   const arkWebMediaTakeoverCoordinator = new BrowserArkWebMediaTakeoverCoordinator(
     runtimeLifecyclePort,
     new WebVideoPresentationService(mediaFrameRuntimeCoordinator)
   );
   const runtime: BrowserMediaDiscoveryRuntime = {
+    evidenceCoordinator: evidenceCoordinator,
     mediaDiscoveryCoordinator: mediaDiscoveryCoordinator,
     mediaFrameRuntimeCoordinator: mediaFrameRuntimeCoordinator,
     arkWebMediaTakeoverCoordinator: arkWebMediaTakeoverCoordinator

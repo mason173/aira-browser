@@ -106,6 +106,7 @@ export class BrowserWebScrollInteractionCoordinator {
   private settleTimer: number = -1;
   private pendingSettleTabId: string = '';
   private continuationScrollCheckpointTimer: number = -1;
+  private continuationScrollDueAt: number = 0;
   private pendingContinuationScrollTabId: string = '';
   private pendingContinuationScrollY: number = 0;
   private scrollBehavior: BrowserBottomToolbarScrollBehavior = 'compact';
@@ -299,11 +300,8 @@ export class BrowserWebScrollInteractionCoordinator {
     }
   }
 
-  handleTouch(tabId: string, phase: BrowserWebScrollTouchPhase): void {
-    const facts = this.shell.resolveFacts();
-    if (!this.shouldHandleActiveWebTab(tabId, facts)) {
-      return;
-    }
+  // The shell admits touches only for the visible active tab. Move needs no chrome snapshot.
+  private handleTouch(tabId: string, phase: BrowserWebScrollTouchPhase): void {
     this.adoptGestureTab(tabId);
     if (phase === 'down') {
       this.clearViewportScrollCorrection();
@@ -326,6 +324,8 @@ export class BrowserWebScrollInteractionCoordinator {
 
   resetForNavigation(tabId: string, scrollOffsetY: number = 0): void {
     this.clearViewportScrollCorrection();
+    // A pending callback from the old document must not override the restored offset.
+    this.flushContinuationScrollCheckpoint();
     const scrollY = this.normalizeScrollY(scrollOffsetY);
     sharedBrowserContinuationCoordinator.updateActiveTabScroll(tabId, scrollY);
     this.cancelPendingSettle();
@@ -492,24 +492,28 @@ export class BrowserWebScrollInteractionCoordinator {
   }
 
   private scheduleContinuationScrollCheckpoint(tabId: string, scrollY: number): void {
-    const normalizedScrollY = this.normalizeScrollY(scrollY);
-    // Re-arming for an unchanged checkpoint cannot change the value that gets flushed, so keep the
-    // timer already in flight. This avoids clearTimeout/setTimeout churn on every scroll event of
-    // content-heavy pages, which repeat identical offsets while the gesture is held.
-    if (this.continuationScrollCheckpointTimer >= 0 &&
-      this.pendingContinuationScrollTabId === tabId &&
-      this.pendingContinuationScrollY === normalizedScrollY) {
+    if (this.pendingContinuationScrollTabId === tabId && this.pendingContinuationScrollY === scrollY) {
       return;
     }
     this.pendingContinuationScrollTabId = tabId;
-    this.pendingContinuationScrollY = normalizedScrollY;
-    if (this.continuationScrollCheckpointTimer >= 0) {
-      clearTimeout(this.continuationScrollCheckpointTimer);
+    this.pendingContinuationScrollY = scrollY;
+    this.continuationScrollDueAt = Date.now() + CONTINUATION_SCROLL_CHECKPOINT_DELAY_MS;
+    if (this.continuationScrollCheckpointTimer < 0) {
+      this.armContinuationScrollCheckpoint(CONTINUATION_SCROLL_CHECKPOINT_DELAY_MS);
     }
+  }
+
+  // Keep trailing-edge semantics without cancelling a native timer on every frame.
+  private armContinuationScrollCheckpoint(delayMs: number): void {
     this.continuationScrollCheckpointTimer = setTimeout(() => {
       this.continuationScrollCheckpointTimer = -1;
+      const remainingMs = this.continuationScrollDueAt - Date.now();
+      if (remainingMs > 0 && remainingMs <= CONTINUATION_SCROLL_CHECKPOINT_DELAY_MS) {
+        this.armContinuationScrollCheckpoint(remainingMs);
+        return;
+      }
       this.flushContinuationScrollCheckpoint();
-    }, CONTINUATION_SCROLL_CHECKPOINT_DELAY_MS);
+    }, delayMs);
   }
 
   private flushContinuationScrollCheckpoint(): void {

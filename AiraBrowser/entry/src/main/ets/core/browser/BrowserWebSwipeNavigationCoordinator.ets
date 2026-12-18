@@ -46,6 +46,9 @@ interface WebSwipeTouchSession {
 
 export class BrowserWebSwipeNavigationCoordinator {
   private readonly scripts: WebSwipeNavigationScriptService = new WebSwipeNavigationScriptService();
+  // A cached page can come back with an earlier handler. Only send disposal
+  // to controllers that have ever had a chance to install the feature.
+  private readonly swipeControllers: WeakSet<webview.WebviewController> = new WeakSet<webview.WebviewController>();
   private touchSession?: WebSwipeTouchSession;
 
   private readonly host: BrowserWebSwipeNavigationHost;
@@ -59,6 +62,7 @@ export class BrowserWebSwipeNavigationCoordinator {
   handleControllerAttached(tabId: string): void {
     const controller = this.host.resolveController(tabId);
     if (controller === undefined) return;
+    if (this.host.isEnabled()) this.swipeControllers.add(controller);
     try { controller.deleteJavaScriptRegister(WEB_SWIPE_NAVIGATION_BRIDGE); } catch (_) {}
     try {
       controller.registerJavaScriptProxy(new WebSwipeNavigationBridge(
@@ -72,10 +76,13 @@ export class BrowserWebSwipeNavigationCoordinator {
   sync(tabIds: string[]): void {
     const enabled = this.host.isEnabled();
     if (!enabled) tabIds.forEach((tabId: string): void => this.reset(tabId));
-    const script = this.scripts.buildRuntimeScript(enabled);
+    let script: string = '';
     tabIds.forEach((tabId: string): void => {
       const controller = this.host.resolveController(tabId);
       if (controller === undefined) return;
+      if (enabled) this.swipeControllers.add(controller);
+      if (!this.swipeControllers.has(controller)) return;
+      if (script.length === 0) script = this.scripts.buildRuntimeScript(enabled);
       try { void controller.runJavaScript(script).catch((): void => {}); } catch (_) {}
     });
   }

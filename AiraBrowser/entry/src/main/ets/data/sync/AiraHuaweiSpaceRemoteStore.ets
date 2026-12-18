@@ -191,7 +191,9 @@ export class AiraHuaweiSpaceRemoteStore implements AiraSyncRemoteStore {
     let step: HuaweiBookmarkWriteStep = 'PREPARE';
     try {
       this.assertConfigured();
-      const snapshot = this.snapshotValidationService.validate(params.snapshot, '华为云空间');
+      // Only the envelope is needed for the read-only Head probe. The
+      // projection validates the entire transferred tree before any Block write.
+      const snapshot = this.snapshotValidationService.validateStructure(params.snapshot, '华为云空间');
       const history = this.historyService.validateHistory(
         params.history,
         '华为云空间书签墓碑历史纪元'

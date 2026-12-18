@@ -53,7 +53,7 @@ export class HomeShortcutToggleService {
     await this.repository.initialize();
     await this.repository.refresh();
     return this.repository.listSyncShortcuts().filter((shortcut: ShortcutRecord): boolean => {
-      return shortcut.sync?.deletedAt === undefined && this.isAppOwnedShortcut(shortcut);
+      return shortcut.kind !== 'folder' && shortcut.sync?.deletedAt === undefined && this.isAppOwnedShortcut(shortcut);
     });
   }
 

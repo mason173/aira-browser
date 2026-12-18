@@ -1,3 +1,4 @@
+import { AiraSyncSnapshotJson } from '../../services/sync/AiraSyncSnapshotJson';
 import { preferences } from '@kit.ArkData';
 import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
 import {
@@ -43,6 +44,11 @@ export class NovelLibraryRepository {
   private documentPromise?: Promise<NovelLibraryDocument>;
   private mutationTask: Promise<void> = Promise.resolve();
   private changeHandler?: NovelLibraryChangeHandler;
+  private portableRevision: number = 0;
+
+  get syncRevision(): number {
+    return this.portableRevision;
+  }
 
   setChangeHandler(handler?: NovelLibraryChangeHandler): void {
     this.changeHandler = handler;
@@ -147,29 +153,47 @@ export class NovelLibraryRepository {
 
   applySyncedBookshelf(
     books: NovelBookshelfBook[],
-    tombstones: NovelBookshelfTombstone[]
+    tombstones: NovelBookshelfTombstone[],
+    assertCurrent?: () => void
   ): Promise<void> {
     if (books.length > NOVEL_LIBRARY_MAX_BOOKS || tombstones.length > NOVEL_LIBRARY_MAX_TOMBSTONES) {
       return Promise.reject(new Error('novel-bookshelf-sync-local-quota-exceeded'));
     }
     return this.enqueueMutation((document: NovelLibraryDocument): NovelLibraryChangeOrigin | undefined => {
+      // Earlier edits may still be queued when the async merge completes.
+      assertCurrent?.();
       const normalizedBooks: NovelBookshelfBook[] = this.normalizeBooks(books);
       const normalizedTombstones: NovelBookshelfTombstone[] = this.normalizeTombstones(tombstones);
       if (normalizedBooks.length !== books.length || normalizedTombstones.length !== tombstones.length) {
         throw new Error('novel-bookshelf-sync-local-state-invalid');
       }
+      const byId = new Map<string, NovelBookshelfBook>();
+      document.books.forEach((book: NovelBookshelfBook): void => {
+        byId.set(book.id, book);
+      });
       const mergedBooks: NovelBookshelfBook[] = normalizedBooks.map(
-        (book: NovelBookshelfBook): NovelBookshelfBook => this.preserveLocalBookMetadata(book, document.books)
+        (book: NovelBookshelfBook): NovelBookshelfBook => this.preserveLocalBookMetadata(book, byId.get(book.id))
       );
-      const changed: boolean = JSON.stringify(document.books) !== JSON.stringify(mergedBooks) ||
-        JSON.stringify(document.tombstones) !== JSON.stringify(normalizedTombstones);
+      const changed = document.books.length !== mergedBooks.length ||
+        document.tombstones.length !== normalizedTombstones.length ||
+        mergedBooks.some((book: NovelBookshelfBook, index: number): boolean => {
+          const previous = document.books[index];
+          return previous.id !== book.id || previous.detailUrl !== book.detailUrl || previous.title !== book.title ||
+            previous.author !== book.author || previous.coverUrl !== book.coverUrl ||
+            previous.sourceHost !== book.sourceHost || previous.category !== book.category ||
+            previous.latestChapter !== book.latestChapter || previous.synopsis !== book.synopsis ||
+            previous.addedAt !== book.addedAt || previous.updatedAt !== book.updatedAt;
+        }) || normalizedTombstones.some((marker: NovelBookshelfTombstone, index: number): boolean => {
+          const previous = document.tombstones[index];
+          return previous.id !== marker.id || previous.deletedAt !== marker.deletedAt;
+        });
       if (!changed) {
         return undefined;
       }
       document.books = mergedBooks;
       document.tombstones = normalizedTombstones;
       return 'sync';
-    });
+    }, assertCurrent);
   }
 
   async readPalette(
@@ -222,7 +246,8 @@ export class NovelLibraryRepository {
   }
 
   private enqueueMutation(
-    mutation: (document: NovelLibraryDocument) => NovelLibraryChangeOrigin | undefined
+    mutation: (document: NovelLibraryDocument) => NovelLibraryChangeOrigin | undefined,
+    assertCurrent?: () => void
   ): Promise<void> {
     const task: Promise<void> = this.mutationTask
       .catch((_error: Error): void => {})
@@ -233,8 +258,11 @@ export class NovelLibraryRepository {
         if (origin === undefined) {
           return;
         }
-        await this.persistDocument(next);
+        await this.persistDocument(next, origin === 'sync', assertCurrent);
         this.document = next;
+        if (origin !== 'metadata') {
+          this.portableRevision += 1;
+        }
         this.changeHandler?.(origin);
       });
     this.mutationTask = task;
@@ -268,7 +296,7 @@ export class NovelLibraryRepository {
     }
     let parsed: NovelLibraryDocument;
     try {
-      parsed = JSON.parse(raw) as NovelLibraryDocument;
+      parsed = await AiraSyncSnapshotJson.parse<NovelLibraryDocument>(raw);
     } catch (_error) {
       throw new Error('novel-library-document-corrupt');
     }
@@ -287,9 +315,15 @@ export class NovelLibraryRepository {
     };
   }
 
-  private async persistDocument(document: NovelLibraryDocument): Promise<void> {
+  private async persistDocument(
+    document: NovelLibraryDocument,
+    fromSync: boolean,
+    assertCurrent?: () => void
+  ): Promise<void> {
     const store = await this.getStore();
-    store.putSync(NOVEL_LIBRARY_DOCUMENT_KEY, JSON.stringify(document));
+    const payload = fromSync ? await AiraSyncSnapshotJson.stringify(document) : JSON.stringify(document);
+    assertCurrent?.();
+    store.putSync(NOVEL_LIBRARY_DOCUMENT_KEY, payload);
     await store.flush();
   }
 
@@ -311,6 +345,7 @@ export class NovelLibraryRepository {
 
   private normalizeBooks(values: NovelBookshelfBook[]): NovelBookshelfBook[] {
     const books: NovelBookshelfBook[] = [];
+    const seen = new Set<string>();
     values.forEach((value: NovelBookshelfBook): void => {
       if (books.length >= NOVEL_LIBRARY_MAX_BOOKS) {
         return;
@@ -319,9 +354,10 @@ export class NovelLibraryRepository {
       const id: string = normalizeNovelDetailUrl(input.detailUrl);
       const addedAt: number = this.normalizeTimestamp(value.addedAt);
       if (id.length === 0 || input.title.length === 0 || addedAt <= 0 ||
-        this.findBookIndex(books, id) >= 0) {
+        seen.has(id)) {
         return;
       }
+      seen.add(id);
       books.push({
         id: id,
         detailUrl: input.detailUrl,
@@ -458,10 +494,8 @@ export class NovelLibraryRepository {
 
   private preserveLocalBookMetadata(
     syncedBook: NovelBookshelfBook,
-    currentBooks: NovelBookshelfBook[]
+    existing: NovelBookshelfBook | undefined
   ): NovelBookshelfBook {
-    const index: number = this.findBookIndex(currentBooks, syncedBook.id);
-    const existing: NovelBookshelfBook | undefined = index >= 0 ? currentBooks[index] : undefined;
     return {
       id: syncedBook.id,
       detailUrl: syncedBook.detailUrl,

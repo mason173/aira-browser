@@ -38,8 +38,12 @@ export class UserScriptRuntimeReadinessCoordinator {
     return this.executionInitializationPromise;
   }
 
+  isExecutionReady(): boolean {
+    return UserScriptRuntimeReadinessCoordinator.executionReady;
+  }
+
   listExecutionReadyScripts(): InstalledUserScriptState[] {
-    if (!UserScriptRuntimeReadinessCoordinator.executionReady) {
+    if (!this.isExecutionReady()) {
       return [];
     }
     return this.scriptRepository.listScripts().filter((script: InstalledUserScriptState): boolean => {
@@ -48,7 +52,7 @@ export class UserScriptRuntimeReadinessCoordinator {
   }
 
   findExecutionReadyScript(scriptId: string): InstalledUserScriptState | undefined {
-    if (!UserScriptRuntimeReadinessCoordinator.executionReady) {
+    if (!this.isExecutionReady()) {
       return undefined;
     }
     if (!this.valueStore.isScriptStateAvailable(scriptId)) {

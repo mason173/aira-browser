@@ -28,6 +28,8 @@ const DEFAULT_STAGE_PAUSE_MS: number = AIRA_SYNC_UI_YIELD_MS;
 // budget protects throughput but misses many input/frame deadlines. One item remains indivisible;
 // callers must split large encoding/decoding operations as well as calling this between records.
 const DEFAULT_YIELD_BUDGET_MS: number = 8;
+// Reserve more of the frame for input and rendering only while gesture events are arriving.
+const ACTIVE_YIELD_BUDGET_MS: number = 3;
 
 class DefaultAiraSyncWorkThrottleClock implements AiraSyncWorkThrottleClock {
   sleep(delayMs: number): Promise<void> {
@@ -106,7 +108,8 @@ export class AiraSyncWorkThrottleService implements AiraSyncCooperativeThrottle 
   }
 
   private resolveYieldBudgetMs(): number {
-    return Math.max(0, Math.floor(this.options.yieldBudgetMs ?? DEFAULT_YIELD_BUDGET_MS));
+    const budget = Math.max(0, Math.floor(this.options.yieldBudgetMs ?? DEFAULT_YIELD_BUDGET_MS));
+    return sharedBrowsingActivitySignal.isInteracting() ? Math.min(budget, ACTIVE_YIELD_BUDGET_MS) : budget;
   }
 
   private async pause(delayMs: number, interactionFrameDue: boolean = true): Promise<void> {

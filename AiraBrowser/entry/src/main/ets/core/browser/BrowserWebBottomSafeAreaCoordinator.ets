@@ -1,5 +1,6 @@
 import { webview } from '@kit.ArkWeb';
 import { WebBottomSafeAreaScriptService } from '../../services/web/WebBottomSafeAreaScriptService';
+import { isRestrictedWebDocument } from '../../services/web/WebDocumentInjectionPolicy';
 import {
   BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_BOTTOM_GAP,
   BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_LOW_HEIGHT
@@ -39,6 +40,7 @@ class BottomSafeAreaDocumentSession {
   token: string;
   ready: boolean = true;
   running: boolean = false;
+  installRequested: boolean = false;
   detected: boolean = false;
   pageSuspended: boolean = false;
   sequence: number = 0;
@@ -184,7 +186,7 @@ export class BrowserWebBottomSafeAreaCoordinator {
   }
 
   private canRun(facts: BrowserWebBottomSafeAreaFacts): boolean {
-    return this.enabled && this.visible && facts.eligible && !facts.suspended;
+    return this.enabled && this.visible && facts.eligible && !facts.suspended && !isRestrictedWebDocument(facts.url);
   }
 
   private resolveSession(facts: BrowserWebBottomSafeAreaFacts): BottomSafeAreaDocumentSession | undefined {
@@ -203,6 +205,7 @@ export class BrowserWebBottomSafeAreaCoordinator {
   }
 
   private install(session: BottomSafeAreaDocumentSession): void {
+    session.installRequested = true;
     session.running = true;
     try {
       const script = WebBottomSafeAreaScriptService.buildInstallScript(session.token);
@@ -222,7 +225,7 @@ export class BrowserWebBottomSafeAreaCoordinator {
 
   private release(session: BottomSafeAreaDocumentSession): void {
     session.running = false;
-    this.command(session, 'dispose');
+    if (session.installRequested) this.command(session, 'dispose');
   }
 
   private command(session: BottomSafeAreaDocumentSession, command: string): void {
@@ -277,7 +280,9 @@ export class BrowserWebBottomSafeAreaCoordinator {
     this.pendingPresentation = false;
     const envelope = BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_LOW_HEIGHT +
       BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_BOTTOM_GAP;
-    this.publish(session.detected && !session.pageSuspended ?
+    // Keep login controls above the floating toolbar without inspecting or modifying the form.
+    const needsInset = isRestrictedWebDocument(facts.url) || (session.detected && !session.pageSuspended);
+    this.publish(needsInset ?
       Math.ceil(Math.max(envelope, facts.systemBottomInsetVp) + 8) : 0);
   }
 

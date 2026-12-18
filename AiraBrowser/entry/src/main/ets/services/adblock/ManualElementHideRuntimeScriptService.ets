@@ -75,9 +75,9 @@ export class ManualElementHideRuntimeScriptService {
     }
     var runtime = window[runtimeKey] || {};
     try {
-      var bridge = window.__airaAdBlockNativeBridge;
-      if (bridge && typeof bridge.onManualHidden === 'function') {
-        bridge.onManualHidden(JSON.stringify({
+      var bridge = window.__airaUserScriptNativeBridge;
+      if (bridge && typeof bridge.adBlockManualHidden === 'function') {
+        bridge.adBlockManualHidden(JSON.stringify({
           pageUrl: String(runtime.pageUrl || pageUrl || location.href || ''),
           count: count,
           phase: phase

@@ -1,8 +1,14 @@
 import { preferences } from '@kit.ArkData';
 import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
+import { AiraSyncProviderKind, AiraSyncRemoteKind } from '../../common/models/AiraSyncModels';
 
 const PREFERENCES_NAME: string = 'aira_sync_experience_state_g2';
 const STATE_KEY: string = 'state';
+
+interface PendingHistoryBinding {
+  provider: AiraSyncProviderKind;
+  accountUid: string;
+}
 
 export interface SyncExperiencePersistedState {
   suspended: boolean;
@@ -10,6 +16,7 @@ export interface SyncExperiencePersistedState {
   personalizationSelected: boolean;
   historySelected: boolean;
   historyAccountUid: string;
+  pendingHistoryBinding?: PendingHistoryBinding;
   updatedAt: number;
 }
 
@@ -125,6 +132,39 @@ export class SyncExperienceStateStore {
     );
   }
 
+  // Provider selection and the History preference live in different stores.
+  // Until selection commits, the old binding remains the only active one.
+  async stageHistoryBinding(provider: AiraSyncProviderKind, accountUid: string): Promise<void> {
+    const state = await this.initialize();
+    if (!state.historySelected) {
+      return;
+    }
+    if (accountUid.trim().length === 0) {
+      throw new Error('同步目标身份已更改，请重新同步。');
+    }
+    state.pendingHistoryBinding = { provider: provider, accountUid: accountUid.trim() };
+    state.updatedAt = Date.now();
+    await this.persist(state);
+  }
+
+  async finishHistoryBinding(provider: AiraSyncRemoteKind, accountUid: string): Promise<SyncExperiencePersistedState> {
+    const state = await this.initialize();
+    const target = state.pendingHistoryBinding;
+    if (!target) {
+      return state;
+    }
+    if (provider === target.provider && accountUid.length === 0) {
+      return state;
+    }
+    if (state.historySelected && provider === target.provider && accountUid.length > 0 &&
+      accountUid === target.accountUid) {
+      state.historyAccountUid = accountUid;
+    }
+    state.pendingHistoryBinding = undefined;
+    state.updatedAt = Date.now();
+    return this.persist(state);
+  }
+
   private buildInitialState(
     bookmarkEnabled: boolean,
     personalizationEnabled: boolean,
@@ -154,9 +194,10 @@ export class SyncExperienceStateStore {
   }
 
   private async persist(state: SyncExperiencePersistedState): Promise<SyncExperiencePersistedState> {
-    this.state = this.normalizeState(state);
+    const next = this.normalizeState(state);
     const store = await this.getStore();
-    this.persistSync(this.state, store);
+    this.persistSync(next, store);
+    this.state = next;
     this.initialized = true;
     return this.getState();
   }
@@ -184,6 +225,7 @@ export class SyncExperienceStateStore {
       personalizationSelected: value?.personalizationSelected !== false,
       historySelected: value?.historySelected !== false,
       historyAccountUid: value?.historySelected === true ? (value.historyAccountUid ?? '').trim() : '',
+      pendingHistoryBinding: value?.historySelected === true ? value.pendingHistoryBinding : undefined,
       updatedAt: this.normalizeTimestamp(value?.updatedAt)
     };
   }
@@ -203,6 +245,7 @@ export class SyncExperienceStateStore {
       personalizationSelected: value.personalizationSelected,
       historySelected: value.historySelected,
       historyAccountUid: value.historyAccountUid,
+      pendingHistoryBinding: value.pendingHistoryBinding,
       updatedAt: value.updatedAt
     };
   }

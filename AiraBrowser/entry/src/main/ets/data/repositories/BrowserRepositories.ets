@@ -266,7 +266,7 @@ export class InMemoryShortcutRepository implements ShortcutRepository {
   listAll(): ShortcutRecord[] {
     const activeShortcuts = this.shortcuts
       .filter((shortcut: ShortcutRecord) => {
-        return shortcut.sync?.deletedAt === undefined && isAiraOwnedShortcut(shortcut);
+        return shortcut.kind !== 'folder' && shortcut.sync?.deletedAt === undefined && isAiraOwnedShortcut(shortcut);
       })
       .slice()
       .sort((left: ShortcutRecord, right: ShortcutRecord) => left.position - right.position);
@@ -342,10 +342,15 @@ export class InMemoryShortcutRepository implements ShortcutRepository {
   }
 
   async replaceScenarioShortcuts(command: ReplaceScenarioShortcutsCommand): Promise<ShortcutRecord[]> {
-    const normalized = normalizeShortcutTreeForLocalReplace(command.scenarioId, command.shortcuts);
+    return this.runExclusiveMutation(() => this.replaceVisibleShortcuts(command));
+  }
+
+  private async replaceVisibleShortcuts(command: ReplaceScenarioShortcutsCommand): Promise<ShortcutRecord[]> {
+    assertVisibleShortcutsCurrent(command.expected, this.listAll());
+    const normalized = normalizeShortcutTreeForLocalReplace(command.scenarioId, command.shortcuts, this.shortcuts);
     const nextRootIds = new Set<string>(normalized.map((shortcut: ShortcutRecord) => shortcut.id));
     const staleRoots = this.shortcuts.filter((shortcut: ShortcutRecord) => {
-      return shortcut.sync?.deletedAt === undefined &&
+      return shortcut.kind !== 'folder' && shortcut.sync?.deletedAt === undefined &&
         isAiraOwnedShortcut(shortcut) &&
         (shortcut.scenarioId ?? 'aira_default_scenario') === command.scenarioId &&
         !nextRootIds.has(shortcut.id);
@@ -493,7 +498,7 @@ export class RdbShortcutRepository implements ShortcutRepository {
   listAll(): ShortcutRecord[] {
     const activeShortcuts = this.shortcutsCache
       .filter((shortcut: ShortcutRecord) => {
-        return shortcut.sync?.deletedAt === undefined && isAiraOwnedShortcut(shortcut);
+        return shortcut.kind !== 'folder' && shortcut.sync?.deletedAt === undefined && isAiraOwnedShortcut(shortcut);
       })
       .slice()
       .sort((left: ShortcutRecord, right: ShortcutRecord) => {
@@ -599,11 +604,16 @@ export class RdbShortcutRepository implements ShortcutRepository {
   }
 
   async replaceScenarioShortcuts(command: ReplaceScenarioShortcutsCommand): Promise<ShortcutRecord[]> {
+    return this.runExclusiveMutation(() => this.replaceVisibleShortcuts(command));
+  }
+
+  private async replaceVisibleShortcuts(command: ReplaceScenarioShortcutsCommand): Promise<ShortcutRecord[]> {
     await this.initialize();
-    const normalized = normalizeShortcutTreeForLocalReplace(command.scenarioId, command.shortcuts);
+    assertVisibleShortcutsCurrent(command.expected, this.listAll());
+    const normalized = normalizeShortcutTreeForLocalReplace(command.scenarioId, command.shortcuts, this.shortcutsCache);
     const nextRootIds = new Set<string>(normalized.map((shortcut: ShortcutRecord) => shortcut.id));
     const staleRoots = this.shortcutsCache.filter((shortcut: ShortcutRecord) => {
-      return shortcut.sync?.deletedAt === undefined &&
+      return shortcut.kind !== 'folder' && shortcut.sync?.deletedAt === undefined &&
         isAiraOwnedShortcut(shortcut) &&
         (shortcut.scenarioId ?? 'aira_default_scenario') === command.scenarioId &&
         !nextRootIds.has(shortcut.id);
@@ -1769,6 +1779,8 @@ function applyLocalShortcutUpdate(shortcut: ShortcutRecord, command: UpdateShort
     id: shortcut.id,
     scenarioId: shortcut.scenarioId,
     kind: shortcut.kind,
+    parentId: shortcut.parentId,
+    folderDisplayMode: shortcut.folderDisplayMode,
     title: sanitizeShortcutTitle(command.title, command.url),
     url: sanitizeBookmarkUrl(command.url),
     folderName: folderName,
@@ -1794,10 +1806,49 @@ function applyLocalShortcutUpdate(shortcut: ShortcutRecord, command: UpdateShort
   };
 }
 
-function normalizeShortcutTreeForLocalReplace(scenarioId: string, shortcuts: ShortcutRecord[]): ShortcutRecord[] {
+// A queued reorder or edit is a whole-list replacement. Only the visible view
+// it was based on may authorize removal. Ignore icon hydration and sync clocks.
+function assertVisibleShortcutsCurrent(expected: ShortcutRecord[], current: ShortcutRecord[]): void {
+  if (expected.length !== current.length || current.some((item: ShortcutRecord, index: number): boolean => {
+    const before = expected[index];
+    return item.id !== before.id || item.title !== before.title || item.url !== before.url;
+  })) {
+    throw new Error('主页收藏已更新，请重试。');
+  }
+}
+
+function normalizeShortcutTreeForLocalReplace(
+  scenarioId: string,
+  shortcuts: ShortcutRecord[],
+  current: ShortcutRecord[]
+): ShortcutRecord[] {
   const now = Date.now();
-  return flattenShortcutList(shortcuts).map((shortcut: ShortcutRecord, index: number) => {
-    return normalizeShortcutForLocalReplace(shortcut, scenarioId, index, now);
+  // The visible editor submits links only. Leave containers in their stored slots,
+  // and take membership from the repository even if a stale UI copy omitted it.
+  const reserved = new Set<number>();
+  const currentById = new Map<string, ShortcutRecord>();
+  current.forEach((item: ShortcutRecord): void => {
+    currentById.set(item.id, item);
+    if (item.kind === 'folder' && item.sync?.deletedAt === undefined &&
+      (item.scenarioId ?? 'aira_default_scenario') === scenarioId) {
+      reserved.add(item.position);
+    }
+  });
+  let position = 0;
+  return shortcuts.map((shortcut: ShortcutRecord): ShortcutRecord => {
+    while (reserved.has(position)) {
+      position++;
+    }
+    const existing = currentById.get(shortcut.id);
+    const next = normalizeShortcutForLocalReplace(shortcut, scenarioId, position++, now);
+    if (existing !== undefined) {
+      next.parentId = existing.parentId;
+      next.folderDisplayMode = existing.folderDisplayMode;
+      if (existing.parentId) {
+        next.scenarioId = existing.scenarioId;
+      }
+    }
+    return next;
   });
 }
 
@@ -1811,6 +1862,8 @@ function normalizeShortcutForLocalReplace(
     id: shortcut.id,
     scenarioId: scenarioId,
     kind: shortcut.kind,
+    parentId: shortcut.parentId,
+    folderDisplayMode: shortcut.folderDisplayMode,
     title: shortcut.title,
     url: shortcut.url,
     folderName: '首页',
@@ -1841,6 +1894,8 @@ function cloneShortcutWithIcon(shortcut: ShortcutRecord, icon: string): Shortcut
     id: shortcut.id,
     scenarioId: shortcut.scenarioId,
     kind: shortcut.kind,
+    parentId: shortcut.parentId,
+    folderDisplayMode: shortcut.folderDisplayMode,
     title: shortcut.title,
     url: shortcut.url,
     folderName: shortcut.folderName,
@@ -1859,10 +1914,6 @@ function cloneShortcutWithIcon(shortcut: ShortcutRecord, icon: string): Shortcut
   };
 }
 
-function flattenShortcutList(shortcuts: ShortcutRecord[]): ShortcutRecord[] {
-  return shortcuts.slice();
-}
-
 function isAiraOwnedShortcut(shortcut: ShortcutRecord): boolean {
   const source = shortcut.sync?.source;
   return source === undefined || source === 'seed' || source === 'local';
@@ -1879,6 +1930,8 @@ function markShortcutDeleted(shortcut: ShortcutRecord): ShortcutRecord {
     id: shortcut.id,
     scenarioId: shortcut.scenarioId,
     kind: shortcut.kind,
+    parentId: shortcut.parentId,
+    folderDisplayMode: shortcut.folderDisplayMode,
     title: shortcut.title,
     url: shortcut.url,
     folderName: shortcut.folderName,
@@ -2291,8 +2344,12 @@ export class RdbTabSessionRepository implements TabSessionRepository {
   }
 
   async refresh(windowId: string = 'window-main', profileId?: string): Promise<TabRecord[]> {
-    const cacheBefore = this.listTabs(windowId, profileId).length;
     const records = await this.database.listTabRecords(windowId, profileId);
+    return this.applySessionRecords(records, windowId, profileId);
+  }
+
+  private applySessionRecords(records: TabRecord[], windowId: string, profileId?: string): TabRecord[] {
+    const cacheBefore = this.listTabs(windowId, profileId).length;
     this.tabsCache = this.tabsCache.filter((tab: TabRecord) => {
       if (tab.windowId !== windowId) {
         return true;
@@ -2337,9 +2394,8 @@ export class RdbTabSessionRepository implements TabSessionRepository {
         'replace_begin'
       );
       await this.initialize();
-      await this.database.replaceTabRecords(windowId, persistableTabs, profileId);
-      await this.refresh(windowId, profileId);
-      return this.listTabs(windowId, profileId);
+      const records = await this.database.replaceTabRecords(windowId, persistableTabs, profileId);
+      return this.applySessionRecords(records, windowId, profileId);
     } finally {
       releaseQueue();
     }

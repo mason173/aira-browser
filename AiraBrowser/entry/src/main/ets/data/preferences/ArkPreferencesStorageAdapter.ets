@@ -336,6 +336,10 @@ export class ArkPreferencesStorageAdapter implements PreferencesStorageAdapter {
         .then((store: preferences.Preferences) => {
           this.store = store;
           return store;
+        })
+        .catch((error: Error) => {
+          this.storePromise = undefined;
+          throw error;
         });
     }
 

@@ -97,6 +97,13 @@ export class BrowserTabsOverviewThumbnailStore {
     return true;
   }
 
+  publishMemoryCard(tabId: string): void {
+    if (!this.clearTab(tabId)) {
+      this.version += 1;
+    }
+    AppStorage.setOrCreate('tabsOverviewThumbnailVersion', this.version);
+  }
+
   clearMissingTabs(activeTabIds: string[]): boolean {
     const activeLookup: Record<string, boolean> = {};
     activeTabIds.forEach((tabId: string) => {

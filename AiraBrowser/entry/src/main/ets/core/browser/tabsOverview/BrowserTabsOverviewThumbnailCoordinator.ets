@@ -122,4 +122,8 @@ export class BrowserTabsOverviewThumbnailCoordinator {
   clearTab(tabId: string): boolean {
     return this.thumbnailStore.clearTab(tabId);
   }
+
+  publishMemoryCard(tabId: string): void {
+    this.thumbnailStore.publishMemoryCard(tabId);
+  }
 }

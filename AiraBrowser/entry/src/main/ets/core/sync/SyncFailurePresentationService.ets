@@ -670,6 +670,18 @@ export class SyncFailurePresentationService {
   }
 
   private matchHistorySentence(text: string): ResourceStr | undefined {
+    if (text === '可用的历史记录已同步。旧快照缺少部分数据，稍后会自动复查。') {
+      return $r('app.string.settings_sync_history_huawei_deferred');
+    }
+    if (text === '华为云空间历史记录快照缺少数据，已保留同步进度，稍后将自动重试。') {
+      return $r('app.string.settings_sync_history_huawei_missing');
+    }
+    if (text === '华为云空间历史记录快照仍缺少数据，已暂停重复下载，稍后将自动重试。') {
+      return $r('app.string.settings_sync_history_huawei_waiting');
+    }
+    if (text === '华为云空间旧快照尚未恢复，已暂停导入无法确认删除状态的历史记录。') {
+      return $r('app.string.settings_sync_history_huawei_unconfirmed');
+    }
     if (text === '历史记录已完成增量同步。') {
       return $r('app.string.settings_sync_history_incremental');
     }

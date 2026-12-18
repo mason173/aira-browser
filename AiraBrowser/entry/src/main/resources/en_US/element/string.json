@@ -1,6 +1,26 @@
 {
   "string": [
     {
+      "name": "settings_native_web_check",
+      "value": "Weibo in ArkWeb"
+    },
+    {
+      "name": "settings_native_web_help",
+      "value": "This view shares cookies with regular tabs and skips Aira page enhancements and ad filtering. Open Weibo or paste a public post link. Link parameters will be removed."
+    },
+    {
+      "name": "settings_native_web_blocked",
+      "value": "Only Weibo and Sina HTTPS pages are supported. Check site permissions."
+    },
+    {
+      "name": "settings_native_web_post",
+      "value": "Public Weibo post URL (optional)"
+    },
+    {
+      "name": "settings_native_web_open_post",
+      "value": "Open post"
+    },
+    {
       "name": "settings_http_trace_export",
       "value": "Export network diagnostics"
     },
@@ -3375,6 +3395,22 @@
     {
       "name": "settings_sync_history_huawei_incremental",
       "value": "History finished an incremental Huawei Cloud sync."
+    },
+    {
+      "name": "settings_sync_history_huawei_deferred",
+      "value": "Available history synced. Aira will check again for missing data from an older snapshot."
+    },
+    {
+      "name": "settings_sync_history_huawei_missing",
+      "value": "A Huawei Cloud history snapshot is incomplete. Aira saved your progress and will retry automatically."
+    },
+    {
+      "name": "settings_sync_history_huawei_waiting",
+      "value": "Some Huawei Cloud history data is still missing. Aira paused repeated downloads and will retry automatically."
+    },
+    {
+      "name": "settings_sync_history_huawei_unconfirmed",
+      "value": "An older Huawei Cloud snapshot is incomplete. Aira paused importing history that may have been deleted."
     },
     {
       "name": "settings_sync_history_webdav_unsupported",
@@ -7029,16 +7065,28 @@
       "value": "Close media sniffer"
     },
     {
+      "name": "media_resource_deep_scan",
+      "value": "Deep scan"
+    },
+    {
+      "name": "media_deep_scan_unavailable",
+      "value": "Deep scan is unavailable on this page."
+    },
+    {
+      "name": "media_resource_scanning",
+      "value": "Scanning"
+    },
+    {
       "name": "media_resource_scanning_title",
       "value": "Scanning page resources"
     },
     {
       "name": "media_resource_scanning_message",
-      "value": "Captured network resources show first; hidden page links are added when the scan finishes."
+      "value": "Videos and other resources will appear in separate tabs."
     },
     {
       "name": "media_resource_empty_message",
-      "value": "Some sites encrypt, defer, or hide their real resource addresses."
+      "value": "Try playing the video or loading more content, then tap “Deep scan”."
     },
     {
       "name": "media_resource_empty_video",

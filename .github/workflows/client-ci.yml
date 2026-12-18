@@ -30,6 +30,8 @@ jobs:
           cache: npm
       - name: Install contract-check tooling
         run: npm ci --no-audit --no-fund
+      - name: Verify compact video frame probe
+        run: node scripts/generate-aira-media-video-frame-probe.cjs --check
       - name: Check committed patch
         shell: bash
         run: |
@@ -66,6 +68,17 @@ jobs:
         run: node scripts/check-aira-home-forward-return.cjs
       - name: Check closed tabs stay closed after restart
         run: node scripts/check-aira-closed-tab-session-restore.cjs
+      - name: Check scroll, filtering and tab responsiveness
+        run: >-
+          node --test scripts/check-aira-web-browsing-performance.cjs
+          scripts/check-aira-top-scroll-transitions.cjs
+          scripts/check-aira-local-scroll-signal.cjs
+          scripts/check-aira-adblock-responsiveness.cjs
+          scripts/check-aira-tab-write-responsiveness.cjs
+          scripts/check-aira-private-tab-session-restore.cjs
+          scripts/check-aira-tab-preview-image-lease.cjs
+          scripts/check-aira-tab-preview-lifecycle-snapshot.cjs
+          scripts/check-aira-tab-swipe-preview-integration.cjs
       - name: Check vertical-tab close gestures and preferences
         run: node scripts/check-aira-vertical-tabs-close.cjs
       - name: Check renderer-exit recovery
@@ -76,6 +89,41 @@ jobs:
         run: node scripts/check-aira-reading-pagination.cjs
       - name: Check QQ webpage login round trip
         run: node --test scripts/check-aira-qq-web-login.cjs
+      - name: Check sync interruption recovery and responsiveness while browsing
+        run: >-
+          node --test scripts/check-aira-sync-responsiveness.cjs
+          scripts/check-aira-sync-recovery.cjs
+          scripts/check-aira-bookmark-interruption.cjs
+          scripts/check-aira-huawei-bookmark-read-responsiveness.cjs
+          scripts/check-aira-history-apply-responsiveness.cjs
+          scripts/check-aira-history-block-reuse.cjs
+          scripts/check-aira-history-freeze.cjs
+          scripts/check-aira-history-merge-plan.cjs
+          scripts/check-aira-history-provider-transition.cjs
+          scripts/check-aira-history-record-validation.cjs
+          scripts/check-aira-history-remote-read-budget.cjs
+          scripts/check-aira-history-retry-backoff.cjs
+          scripts/check-aira-bookmark-remote-snapshot.cjs
+          scripts/check-aira-novel-bookshelf-sync-responsiveness.cjs
+          scripts/check-aira-history-replica-responsiveness.cjs
+          scripts/check-aira-personalization-sync-responsiveness.cjs
+      - name: Check login page isolation and CSP redirects
+        run: >-
+          node --test scripts/check-aira-native-login-check.cjs
+          scripts/check-aira-native-spa-navigation.cjs
+          scripts/check-aira-web-bottom-safe-area.cjs
+          scripts/check-aira-login-icon-discovery.cjs
+          scripts/check-aira-novel-login-isolation.cjs
+          scripts/check-aira-adblock-csp-redirect.cjs
+      - name: Check media activation, frame isolation and player settings
+        run: >-
+          node --test scripts/check-aira-frame-command-events.cjs
+          scripts/check-aira-web-frame-isolation.cjs
+          scripts/check-aira-login-frame-isolation.cjs
+          scripts/check-aira-video-playback-diagnostics.cjs
+          scripts/check-aira-media-activation.cjs
+          scripts/check-aira-media-recipes.cjs
+          scripts/check-aira-experiment-migration.cjs
       - name: Check video toolbar takeover
         run: node scripts/check-aira-video-toolbar-takeover.cjs
       - name: Check native video toolbar lifecycle
@@ -129,6 +177,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
+      - name: Install pinned build and check tooling
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install Harmony dependencies
         working-directory: AiraBrowser
         run: ohpm install
@@ -170,6 +220,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
+      - name: Install pinned build and check tooling
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install Harmony dependencies
         working-directory: AiraBrowser
         run: ohpm install

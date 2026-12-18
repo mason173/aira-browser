@@ -51,6 +51,7 @@ export class BrowserTabSessionPersistenceCoordinator {
   private recordFilterCoordinator: BrowserTabSessionRecordFilterCoordinator =
     new BrowserTabSessionRecordFilterCoordinator();
   private persistQueue: Promise<void> = Promise.resolve();
+  private queuedSnapshot?: Promise<void>;
   private preserveUnrestoredEmptySession: boolean = false;
 
   constructor(
@@ -70,8 +71,17 @@ export class BrowserTabSessionPersistenceCoordinator {
     this.preserveUnrestoredEmptySession = !succeeded;
   }
 
-  async persistAndWait(): Promise<void> {
-    const operation = this.persistQueue.then(() => this.persistLatestSnapshot());
+  persistAndWait(): Promise<void> {
+    // The host is sampled at execution time. All requests before that point can share
+    // the same write. Changes during a write get their own trailing snapshot and promise.
+    if (this.queuedSnapshot !== undefined) {
+      return this.queuedSnapshot;
+    }
+    const operation = this.persistQueue.then(() => {
+      this.queuedSnapshot = undefined;
+      return this.persistLatestSnapshot();
+    });
+    this.queuedSnapshot = operation;
     // Keep the queue usable after an individual write fails. A later lifecycle
     // callback must still be able to flush the current tab list.
     this.persistQueue = operation.then(() => undefined, () => undefined);

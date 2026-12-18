@@ -17,6 +17,7 @@ const HUAWEI_SPACE_HISTORY_BUCKET_COUNT: number = 64;
 const HUAWEI_SPACE_HISTORY_ROW_MAX_BYTES: number = 12 * 1024;
 const HUAWEI_SPACE_HISTORY_CHUNK_TARGET_BYTES: number = 11 * 1024;
 const HUAWEI_SPACE_HISTORY_SLOT_COUNT: number = 2;
+const HISTORY_DETACHED_HEAD_MIN_AGE_MS: number = 30 * 24 * 60 * 60 * 1000;
 const HUAWEI_SPACE_HISTORY_MAX_CHUNKS_PER_BUCKET: number = 128;
 // Older lite writers normalized without applying retention and could publish >10k visits.
 // Read those bounded snapshots through the usual hashes/counts/checksum validation so merge
@@ -62,6 +63,14 @@ export interface HuaweiSpaceHistoryRow {
   logicalId: string;
   data: string;
   updatedAt: number;
+}
+
+export interface HuaweiHistoryDetachedHead {
+  rowId: string;
+  prefix: string;
+  fingerprint: string;
+  generatedAt: number;
+  anchor: string;
 }
 
 interface HuaweiSpaceHistoryClearBeforePayload {
@@ -195,10 +204,14 @@ export class HuaweiSpaceHistorySnapshotCodec {
 
   decodeRows(
     rows: HuaweiSpaceHistoryRow[],
-    now: number = Date.now()
+    now: number = Date.now(),
+    requireLatestHeads: boolean = false,
+    anchor: string = '',
+    detachedAt: number = 0
   ): HuaweiSpaceHistoryPhysicalMirror {
     const legacyState = this.mergeService.emptyState();
     const legacyRowIds: string[] = [];
+    const visits = new Map<string, HuaweiSpaceHistorySnapshotRecord>();
     const chunksByRowId = new Map<string, HuaweiSpaceHistoryChunk>();
     const bucketsByRowId = new Map<string, HuaweiSpaceHistoryBucket>();
     const heads: HuaweiSpaceHistoryHeadData[] = [];
@@ -215,7 +228,7 @@ export class HuaweiSpaceHistorySnapshotCodec {
       }
       compactRowCount += 1;
       if (row.recordKind === 'snapshot_chunk') {
-        const chunk = this.parseChunk(row);
+        const chunk = this.parseChunk(row, visits);
         chunksByRowId.set(row.rowId, chunk);
         return;
       }
@@ -231,8 +244,21 @@ export class HuaweiSpaceHistorySnapshotCodec {
       throw new Error('Huawei History contains an unsupported physical record kind.');
     });
 
-    const completeHeads = this.materializeHeads(heads, bucketsByRowId, chunksByRowId);
+    const candidates = requireLatestHeads ? this.latestHeaders(heads) : heads;
+    const completeHeads = this.materializeHeads(candidates, bucketsByRowId, chunksByRowId);
     const selectedHeads = this.selectNewestHeadPerDevice(completeHeads);
+    if (requireLatestHeads) {
+      this.assertLatestHeadsComplete(heads, selectedHeads);
+      // The header alone cannot prove that the retained window moved on. Recompute
+      // the acknowledged state's digest from validated records on the worker.
+      if (anchor.length > 0 && !selectedHeads.some((head: HuaweiSpaceHistoryHead): boolean => {
+        const frontier = head.state.retentionFrontier;
+        return head.value.stateChecksum === anchor && head.value.generatedAt > detachedAt &&
+          Math.max(frontier.boundaryVisitedAt, frontier.cutoffAt) > detachedAt;
+      })) {
+        throw new Error('Huawei History retained snapshot is unconfirmed.');
+      }
+    }
     this.logDecodeDiagnostics(
       rows.length,
       legacyRowIds.length,
@@ -246,9 +272,10 @@ export class HuaweiSpaceHistorySnapshotCodec {
     }
     let compactState = this.mergeService.emptyState();
     selectedHeads.forEach((head: HuaweiSpaceHistoryHead): void => {
-      compactState = this.mergeService.merge(compactState, head.state, now);
+      // materializeHead normalized this state before validating its checksum.
+      compactState = this.mergeService.mergeNormalized(compactState, head.state, now);
     });
-    const state = this.mergeService.merge(compactState, legacyState, now);
+    const state = this.mergeService.mergeNormalized(compactState, this.mergeService.normalize(legacyState), now);
     return {
       state,
       rows: rows.slice(),
@@ -260,10 +287,12 @@ export class HuaweiSpaceHistorySnapshotCodec {
   async decodeRowsCooperatively(
     rows: HuaweiSpaceHistoryRow[],
     throttle: AiraSyncCooperativeThrottle,
-    now: number = Date.now()
+    now: number = Date.now(),
+    requireLatestHeads: boolean = false
   ): Promise<HuaweiSpaceHistoryPhysicalMirror> {
     const legacyState = this.mergeService.emptyState();
     const legacyRowIds: string[] = [];
+    const visits = new Map<string, HuaweiSpaceHistorySnapshotRecord>();
     const chunksByRowId = new Map<string, HuaweiSpaceHistoryChunk>();
     const bucketsByRowId = new Map<string, HuaweiSpaceHistoryBucket>();
     const heads: HuaweiSpaceHistoryHeadData[] = [];
@@ -279,7 +308,7 @@ export class HuaweiSpaceHistorySnapshotCodec {
       } else {
         compactRowCount += 1;
         if (row.recordKind === 'snapshot_chunk') {
-          chunksByRowId.set(row.rowId, this.parseChunk(row));
+          chunksByRowId.set(row.rowId, this.parseChunk(row, visits));
         } else if (row.recordKind === 'snapshot_bucket') {
           bucketsByRowId.set(row.rowId, this.parseBucket(row));
         } else if (row.recordKind === 'snapshot_head') {
@@ -291,12 +320,15 @@ export class HuaweiSpaceHistorySnapshotCodec {
       await throttle.afterBatchItem(index + 1);
     }
     const completeHeads = await this.materializeHeadsCooperatively(
-      heads,
+      requireLatestHeads ? this.latestHeaders(heads) : heads,
       bucketsByRowId,
       chunksByRowId,
       throttle
     );
     const selectedHeads = await this.selectNewestHeadPerDeviceCooperatively(completeHeads, throttle);
+    if (requireLatestHeads) {
+      this.assertLatestHeadsComplete(heads, selectedHeads);
+    }
     if (compactRowCount > 0 && selectedHeads.length <= 0 && legacyRowIds.length <= 0) {
       throw new Error('Huawei History compact snapshot is incomplete.');
     }
@@ -350,7 +382,68 @@ export class HuaweiSpaceHistorySnapshotCodec {
     this.decodeSelfHeads = '';
   }
 
-  needsBlockCloudSync(rows: HuaweiSpaceHistoryRow[], requiredDeviceId: string = ''): boolean {
+  // A first publication can leave just its index in the split Huawei tables.
+  // This only identifies candidates. The caller must also prove *zero* fragments
+  // before and after cloud refresh. Never select an older slot of a broken writer.
+  detachedCandidates(
+    rows: HuaweiSpaceHistoryRow[], checkpoint: string, retainedAfter: number, now: number
+  ): HuaweiHistoryDetachedHead[] {
+    if (checkpoint.length === 0 || !(retainedAfter > 0 && retainedAfter <= now)) {
+      return [];
+    }
+    const heads = rows.map((row: HuaweiSpaceHistoryRow): HuaweiSpaceHistoryHeadData => this.parseHead(row));
+    const multiple = new Set<string>();
+    const newest = new Map<string, HuaweiSpaceHistoryHeadData>();
+    for (const head of heads) {
+      const prior = newest.get(head.deviceId);
+      if (prior !== undefined) {
+        multiple.add(head.deviceId);
+      }
+      if (!prior || head.generation > prior.generation ||
+        (head.generation === prior.generation && head.headSlot > prior.headSlot)) {
+        newest.set(head.deviceId, head);
+      }
+    }
+    const slots = new Set<string>(checkpoint.startsWith('v2:') ? checkpoint.slice(3).split('|') : []);
+    let anchor: HuaweiSpaceHistoryHeadData | undefined = undefined;
+    for (let i = 0; i < heads.length; i++) {
+      const head = heads[i];
+      if (newest.get(head.deviceId) !== head || head.generatedAt < retainedAfter ||
+        head.counts.retentionFrontier !== 1) {
+        continue;
+      }
+      if (checkpoint === head.stateChecksum ||
+        slots.has(rows[i].rowId + ':' + head.generation + ':' + head.stateChecksum)) {
+        if (!anchor || head.generatedAt > anchor.generatedAt) {
+          anchor = head;
+        }
+      }
+    }
+    const result: HuaweiHistoryDetachedHead[] = [];
+    for (let i = 0; i < heads.length; i++) {
+      const head = heads[i];
+      if (head.deviceId === this.deviceId || multiple.has(head.deviceId) || head.generation !== 1 ||
+        head.headSlot !== 0 || head.generatedAt >= retainedAfter || head.counts.deleteRanges > 0 ||
+        now - head.generatedAt < HISTORY_DETACHED_HEAD_MIN_AGE_MS ||
+        head.buckets.some((ref: HuaweiSpaceHistoryBucketReference): boolean => ref.bucketSlot !== 0)) {
+        continue;
+      }
+      const n = head.counts;
+      const records = head.buckets.reduce((total: number, ref: HuaweiSpaceHistoryBucketReference): number =>
+        total + ref.recordCount, 0);
+      if (records !== n.visits + n.tombstones + n.clearBefore + n.retentionFrontier) {
+        continue;
+      }
+      result.push({ rowId: rows[i].rowId, prefix: head.deviceId + ':',
+        fingerprint: this.sha256Hex(rows[i].rowId + '\n' + rows[i].data), generatedAt: head.generatedAt,
+        anchor: anchor?.stateChecksum ?? '' });
+    }
+    return result;
+  }
+
+  needsBlockCloudSync(
+    rows: HuaweiSpaceHistoryRow[], requiredDeviceId: string = '', missingRowIds?: string[]
+  ): boolean {
     const scopedDeviceId = requiredDeviceId.trim();
     const newestHeadByDevice = new Map<string, HuaweiSpaceHistoryHeadData>();
     const bucketLogicalIds = new Set<string>();
@@ -391,17 +484,18 @@ export class HuaweiSpaceHistorySnapshotCodec {
     if (scopedDeviceId.length > 0 && !newestHeadByDevice.has(scopedDeviceId)) {
       return true;
     }
-    if (bucketLogicalIds.size <= 0) {
-      return true;
-    }
     for (const head of newestHeadByDevice.values()) {
       if (scopedDeviceId.length > 0 && head.deviceId !== scopedDeviceId) {
         continue;
+      }
+      if (head.buckets.length === 0) {
+        return true;
       }
       for (let index = 0; index < head.buckets.length; index += 1) {
         const reference = head.buckets[index];
         const bucketLogicalId = this.buildBucketLogicalId(head.deviceId, reference.bucketIndex, reference.bucketSlot);
         if (!bucketLogicalIds.has(bucketLogicalId)) {
+          missingRowIds?.push(this.buildCompactRowId('snapshot_bucket', bucketLogicalId));
           return true;
         }
         const chunks = bucketChunksByLogicalId.get(bucketLogicalId) ?? [];
@@ -413,6 +507,7 @@ export class HuaweiSpaceHistorySnapshotCodec {
             chunks[chunkIndex].segmentIndex
           );
           if (!chunkLogicalIds.has(chunkLogicalId)) {
+            missingRowIds?.push(this.buildCompactRowId('snapshot_chunk', chunkLogicalId));
             return true;
           }
         }
@@ -529,13 +624,21 @@ export class HuaweiSpaceHistorySnapshotCodec {
     local: HuaweiSpaceHistorySyncState,
     sinceMs: number,
     outboxVisitIds: string[],
-    hasRangeOrClear: boolean
+    hasRangeOrClear: boolean,
+    prunedCount: number = 0
   ): number[] | undefined {
     if (hasRangeOrClear) {
       return undefined;
     }
-    if (local.retentionFrontier.updatedAt > sinceMs &&
-      (local.retentionFrontier.cutoffAt > 0 || local.retentionFrontier.boundaryVisitedAt > 0)) {
+    const frontier = local.retentionFrontier;
+    if (prunedCount > 0) {
+      // On a confirmed, unchanged Head, count retention moves the oldest retained
+      // visit instead of emitting tombstones. The removed IDs may not be in the
+      // outbox. All buckets are still compared byte-for-byte by the lite writer.
+      if (sinceMs <= 0 || frontier.updatedAt <= sinceMs || !this.isCompleteRetainedWindow(local)) {
+        return undefined;
+      }
+    } else if (frontier.updatedAt > sinceMs && (frontier.cutoffAt > 0 || frontier.boundaryVisitedAt > 0)) {
       return undefined;
     }
     const dirty = new Set<number>();
@@ -554,10 +657,33 @@ export class HuaweiSpaceHistorySnapshotCodec {
       }
       dirty.add(this.resolveBucketIndex(`v:${visitId}`));
     }
-    if (dirty.size <= 0) {
+    if (dirty.size <= 0 && prunedCount <= 0) {
       return undefined;
     }
     return Array.from(dirty).sort((left: number, right: number): number => left - right);
+  }
+
+  private isCompleteRetainedWindow(local: HuaweiSpaceHistorySyncState): boolean {
+    const frontier = local.retentionFrontier;
+    if (local.visits.length !== HISTORY_SYNC_MAX_VISITS || local.deleteRanges.length > 0 ||
+      frontier.boundaryVisitedAt <= local.clearBefore || frontier.boundaryVisitedAt < frontier.cutoffAt ||
+      frontier.boundaryVisitId.trim().length === 0) {
+      return false;
+    }
+    const seen = new Set<string>();
+    let foundBoundary = false;
+    for (const visit of local.visits) {
+      if (seen.has(visit.visitId) || visit.visitId.trim() !== visit.visitId || !Number.isSafeInteger(visit.visitedAt) ||
+        visit.visitedAt < frontier.boundaryVisitedAt ||
+        (visit.visitedAt === frontier.boundaryVisitedAt && visit.visitId.localeCompare(frontier.boundaryVisitId) < 0)) {
+        return false;
+      }
+      seen.add(visit.visitId);
+      if (visit.visitedAt === frontier.boundaryVisitedAt && visit.visitId === frontier.boundaryVisitId) {
+        foundBoundary = true;
+      }
+    }
+    return foundBoundary && !local.tombstones.some((item: HistorySyncExactTombstone): boolean => seen.has(item.visitId));
   }
 
   buildProjectionReusingHead(
@@ -568,6 +694,11 @@ export class HuaweiSpaceHistorySnapshotCodec {
   ): HuaweiSpaceHistoryProjection {
     const normalized = this.mergeService.normalize(state);
     this.requireRetainedPublication(normalized);
+    if (normalized.visits.length !== state.visits.length || normalized.tombstones.length !== state.tombstones.length ||
+      normalized.deleteRanges.length !== state.deleteRanges.length) {
+      // Invalid local records must be reconciled with peers, not treated as deletions.
+      throw new Error('Huawei History lite projection requires a complete canonical state.');
+    }
     let ownHeadRow: HuaweiSpaceHistoryRow | undefined = undefined;
     let ownHead: HuaweiSpaceHistoryHeadData | undefined = undefined;
     const legacyRowIds: string[] = [];
@@ -584,7 +715,8 @@ export class HuaweiSpaceHistorySnapshotCodec {
       if (parsed.deviceId !== this.deviceId) {
         continue;
       }
-      if (ownHead === undefined || parsed.generation >= ownHead.generation) {
+      if (ownHead === undefined || parsed.generation > ownHead.generation ||
+        (parsed.generation === ownHead.generation && parsed.headSlot > ownHead.headSlot)) {
         ownHeadRow = row;
         ownHead = parsed;
       }
@@ -907,7 +1039,7 @@ export class HuaweiSpaceHistorySnapshotCodec {
   }
 
   private appendLegacyRow(state: HuaweiSpaceHistorySyncState, row: HuaweiSpaceHistoryRow): void {
-    this.validateOuterRow(row);
+    // Both decoder loops already validated the row ID against the complete payload.
     if (row.recordKind === 'visit') {
       state.visits.push(this.parseVisit(row.logicalId, row.updatedAt, row.data));
       return;
@@ -1422,8 +1554,12 @@ export class HuaweiSpaceHistorySnapshotCodec {
     };
   }
 
-  private parseChunk(row: HuaweiSpaceHistoryRow): HuaweiSpaceHistoryChunk {
-    this.validateOuterRow(row);
+  private parseChunk(
+    row: HuaweiSpaceHistoryRow,
+    visits: Map<string, HuaweiSpaceHistorySnapshotRecord>
+  ): HuaweiSpaceHistoryChunk {
+    // Both decoder loops already validated the row ID. Rebuild all records and
+    // compare the entire chunk below, including names, field order and values.
     const value = JSON.parse(row.data) as HuaweiSpaceHistoryChunkData;
     this.requireCompactHeader(value.formatVersion, value.deviceId, value.bucketIndex, value.bucketSlot);
     this.requireInteger(value.segmentIndex, 0, HUAWEI_SPACE_HISTORY_MAX_CHUNKS_PER_BUCKET - 1, 'segmentIndex');
@@ -1432,7 +1568,7 @@ export class HuaweiSpaceHistorySnapshotCodec {
       throw new Error('Huawei History snapshot chunk metadata is invalid.');
     }
     const records = value.records.map((record: HuaweiSpaceHistorySnapshotRecord): HuaweiSpaceHistorySnapshotRecord => {
-      return this.parseSnapshotRecord(record);
+      return this.canonicalSnapshotRecord(record, visits);
     });
     const canonical: HuaweiSpaceHistoryChunkData = {
       formatVersion: HUAWEI_SPACE_HISTORY_SNAPSHOT_FORMAT_VERSION,
@@ -1536,9 +1672,10 @@ export class HuaweiSpaceHistorySnapshotCodec {
   ): HuaweiSpaceHistoryHead[] {
     const complete: HuaweiSpaceHistoryHead[] = [];
     const headSummaries: string[] = [];
+    const bucketIndexes = new Map<string, number>();
     heads.forEach((head: HuaweiSpaceHistoryHeadData): void => {
       this.decodeMaterializeAttempts += 1;
-      const materialized = this.materializeHead(head, bucketsByRowId, chunksByRowId);
+      const materialized = this.materializeHead(head, bucketsByRowId, chunksByRowId, bucketIndexes);
       const isSelf = head.deviceId === this.deviceId ? 1 : 0;
       if (materialized !== undefined) {
         complete.push(materialized);
@@ -1601,11 +1738,13 @@ export class HuaweiSpaceHistorySnapshotCodec {
     throttle: AiraSyncCooperativeThrottle
   ): Promise<HuaweiSpaceHistoryHead[]> {
     const complete: HuaweiSpaceHistoryHead[] = [];
+    const bucketIndexes = new Map<string, number>();
     for (let index = 0; index < heads.length; index += 1) {
       const materialized = await this.materializeHeadCooperatively(
         heads[index],
         bucketsByRowId,
         chunksByRowId,
+        bucketIndexes,
         throttle
       );
       if (materialized !== undefined) {
@@ -1619,7 +1758,8 @@ export class HuaweiSpaceHistorySnapshotCodec {
   private materializeHead(
     head: HuaweiSpaceHistoryHeadData,
     bucketsByRowId: Map<string, HuaweiSpaceHistoryBucket>,
-    chunksByRowId: Map<string, HuaweiSpaceHistoryChunk>
+    chunksByRowId: Map<string, HuaweiSpaceHistoryChunk>,
+    bucketIndexes: Map<string, number>
   ): HuaweiSpaceHistoryHead | undefined {
     const records: HuaweiSpaceHistorySnapshotRecord[] = [];
     const bucketRecords = new Map<number, HuaweiSpaceHistorySnapshotRecord[]>();
@@ -1653,7 +1793,7 @@ export class HuaweiSpaceHistorySnapshotCodec {
         materializedBucket.push(...chunk.value.records);
       }
       if (materializedBucket.length !== reference.recordCount ||
-        !this.isCanonicalBucket(reference.bucketIndex, materializedBucket)) {
+        !this.isCanonicalBucket(reference.bucketIndex, materializedBucket, bucketIndexes)) {
         this.lastMaterializeFailure =
           `bucket${reference.bucketIndex}` +
           `${materializedBucket.length !== reference.recordCount ? '=recordCount' : '=notCanonical'}`;
@@ -1694,6 +1834,7 @@ export class HuaweiSpaceHistorySnapshotCodec {
     head: HuaweiSpaceHistoryHeadData,
     bucketsByRowId: Map<string, HuaweiSpaceHistoryBucket>,
     chunksByRowId: Map<string, HuaweiSpaceHistoryChunk>,
+    bucketIndexes: Map<string, number>,
     throttle: AiraSyncCooperativeThrottle
   ): Promise<HuaweiSpaceHistoryHead | undefined> {
     const records: HuaweiSpaceHistorySnapshotRecord[] = [];
@@ -1725,7 +1866,7 @@ export class HuaweiSpaceHistorySnapshotCodec {
         await throttle.afterBatchItem(chunkIndex + 1);
       }
       if (materializedBucket.length !== reference.recordCount ||
-        !await this.isCanonicalBucketCooperatively(reference.bucketIndex, materializedBucket, throttle)) {
+        !await this.isCanonicalBucketCooperatively(reference.bucketIndex, materializedBucket, bucketIndexes, throttle)) {
         return undefined;
       }
       bucketRecords.set(reference.bucketIndex, materializedBucket);
@@ -1756,12 +1897,48 @@ export class HuaweiSpaceHistorySnapshotCodec {
     };
   }
 
+  private newerHead(candidate: HuaweiSpaceHistoryHeadData, current: HuaweiSpaceHistoryHeadData): boolean {
+    return candidate.generation > current.generation ||
+      (candidate.generation === current.generation && candidate.headSlot > current.headSlot);
+  }
+
+  // Strict callers must fail on an incomplete latest slot. All physical rows
+  // have still been validated and remain available to the next projection.
+  // Recovery reads need both slots so they can select the latest complete one.
+  private latestHeaders(heads: HuaweiSpaceHistoryHeadData[]): HuaweiSpaceHistoryHeadData[] {
+    const latest = new Map<string, HuaweiSpaceHistoryHeadData>();
+    for (const head of heads) {
+      const current = latest.get(head.deviceId);
+      if (current === undefined || this.newerHead(head, current)) {
+        latest.set(head.deviceId, head);
+      }
+    }
+    return Array.from(latest.values());
+  }
+
+  // An older complete slot is useful for repairs, but cannot confirm that a
+  // freshly observed Head has been applied to the browser history database.
+  private assertLatestHeadsComplete(
+    heads: HuaweiSpaceHistoryHeadData[],
+    selected: HuaweiSpaceHistoryHead[]
+  ): void {
+    const byDevice = new Map<string, HuaweiSpaceHistoryHeadData>();
+    for (const item of selected) {
+      byDevice.set(item.value.deviceId, item.value);
+    }
+    for (const head of heads) {
+      const complete = byDevice.get(head.deviceId);
+      if (complete === undefined || this.newerHead(head, complete)) {
+        throw new Error('Huawei History latest snapshot is incomplete.');
+      }
+    }
+  }
+
   private selectNewestHeadPerDevice(heads: HuaweiSpaceHistoryHead[]): HuaweiSpaceHistoryHead[] {
     const selected = new Map<string, HuaweiSpaceHistoryHead>();
     heads.forEach((head: HuaweiSpaceHistoryHead): void => {
       const existing = selected.get(head.value.deviceId);
-      if (existing === undefined || head.value.generation > existing.value.generation ||
-        (head.value.generation === existing.value.generation && head.value.headSlot > existing.value.headSlot)) {
+      if (existing === undefined || this.newerHead(head.value, existing.value)) {
         selected.set(head.value.deviceId, head);
       }
     });
@@ -1778,8 +1955,7 @@ export class HuaweiSpaceHistorySnapshotCodec {
     for (let index = 0; index < heads.length; index += 1) {
       const head = heads[index];
       const existing = selected.get(head.value.deviceId);
-      if (existing === undefined || head.value.generation > existing.value.generation ||
-        (head.value.generation === existing.value.generation && head.value.headSlot > existing.value.headSlot)) {
+      if (existing === undefined || this.newerHead(head.value, existing.value)) {
         selected.set(head.value.deviceId, head);
       }
       await throttle.afterBatchItem(index + 1);
@@ -1928,10 +2104,20 @@ export class HuaweiSpaceHistorySnapshotCodec {
       } else {
         const incoming = this.mergeService.emptyState();
         incoming.retentionFrontier = record.data as HistorySyncRetentionFrontier;
-        state.retentionFrontier = this.mergeService.merge(state, incoming, 0).retentionFrontier;
+        state.retentionFrontier = this.mergeSnapshotFrontier(state, incoming);
       }
     });
-    return this.mergeService.normalize(state);
+    return this.mergeService.orderValidatedSnapshot(state);
+  }
+
+  private mergeSnapshotFrontier(
+    state: HuaweiSpaceHistorySyncState, incoming: HuaweiSpaceHistorySyncState
+  ): HistorySyncRetentionFrontier {
+    // A legacy oversized publication may itself advance the retention boundary.
+    if (state.visits.length > HISTORY_SYNC_MAX_VISITS) {
+      return this.mergeService.merge(state, incoming, 0).retentionFrontier;
+    }
+    return this.mergeService.mergeRetentionFrontiers(state.retentionFrontier, incoming.retentionFrontier);
   }
 
   private async stateFromRecordsCooperatively(
@@ -1953,7 +2139,7 @@ export class HuaweiSpaceHistorySnapshotCodec {
       } else {
         const incoming = this.mergeService.emptyState();
         incoming.retentionFrontier = record.data as HistorySyncRetentionFrontier;
-        state.retentionFrontier = this.mergeService.merge(state, incoming, 0).retentionFrontier;
+        state.retentionFrontier = this.mergeSnapshotFrontier(state, incoming);
       }
       await throttle.afterBatchItem(index + 1);
     }
@@ -1961,23 +2147,47 @@ export class HuaweiSpaceHistorySnapshotCodec {
   }
 
   private parseSnapshotRecord(value: HuaweiSpaceHistorySnapshotRecord): HuaweiSpaceHistorySnapshotRecord {
+    // Standalone reuse checks do not have an enclosing canonical chunk comparison.
+    const canonical = this.canonicalSnapshotRecord(value);
+    if (JSON.stringify(canonical) !== JSON.stringify(value)) {
+      throw new Error('Huawei History snapshot record is not canonical.');
+    }
+    return canonical;
+  }
+
+  private canonicalSnapshotRecord(
+    value: HuaweiSpaceHistorySnapshotRecord,
+    visits?: Map<string, HuaweiSpaceHistorySnapshotRecord>
+  ): HuaweiSpaceHistorySnapshotRecord {
     if (value === null || typeof value !== 'object' || typeof value.logicalId !== 'string' ||
       typeof value.updatedAt !== 'number' || value.data === null || typeof value.data !== 'object') {
       throw new Error('Huawei History snapshot record is invalid.');
     }
+    if (value.kind === 'v') {
+      // Devices often publish identical visits. Only reuse a validated record
+      // on field equality. The enclosing byte check still catches extras/order.
+      const previous = visits?.get(value.logicalId);
+      if (previous !== undefined && this.sameSnapshotRecord(previous, value)) {
+        return previous;
+      }
+      const visit = this.canonicalVisit(value.logicalId, value.updatedAt, value.data as HistorySyncVisit);
+      const record: HuaweiSpaceHistorySnapshotRecord = {
+        kind: 'v', logicalId: visit.visitId, updatedAt: visit.visitedAt, data: visit
+      };
+      if (visits !== undefined && visits.size < HISTORY_SYNC_MAX_VISITS) {
+        visits.set(value.logicalId, record);
+      }
+      return record;
+    }
+    if (value.kind === 't') {
+      const tombstone = this.canonicalTombstone(value.logicalId, value.updatedAt, value.data as HistorySyncExactTombstone);
+      return { kind: 't', logicalId: tombstone.visitId, updatedAt: tombstone.deletedAt, data: tombstone };
+    }
     let canonical: HuaweiSpaceHistorySnapshotRecord;
     const encoded = JSON.stringify(value.data);
-    if (value.kind === 'v') {
-      const visit = this.parseVisit(value.logicalId, value.updatedAt, encoded);
-      // parseVisit already checked fields, identity, URL and canonical bytes.
-      // Do not serialize and validate the same visit a second time.
-      canonical = { kind: 'v', logicalId: visit.visitId, updatedAt: visit.visitedAt, data: visit };
-    } else if (value.kind === 't') {
-      const tombstone = this.parseTombstone(value.logicalId, value.updatedAt, encoded);
-      canonical = this.buildTombstoneRecord(tombstone);
-    } else if (value.kind === 'd') {
+    if (value.kind === 'd') {
       const range = this.parseDeleteRange(value.logicalId, value.updatedAt, encoded);
-      canonical = this.buildDeleteRangeRecord(range);
+      canonical = { kind: 'd', logicalId: range.rangeId, updatedAt: range.endedAt, data: range };
     } else if (value.kind === 'c') {
       const clearBefore = this.parseClearBefore(value.logicalId, value.updatedAt, encoded);
       canonical = {
@@ -1997,9 +2207,6 @@ export class HuaweiSpaceHistorySnapshotCodec {
     } else {
       throw new Error('Huawei History snapshot record kind is invalid.');
     }
-    if (JSON.stringify(canonical) !== JSON.stringify(value)) {
-      throw new Error('Huawei History snapshot record is not canonical.');
-    }
     return canonical;
   }
 
@@ -2013,8 +2220,7 @@ export class HuaweiSpaceHistorySnapshotCodec {
   }
 
   private buildTombstoneRecord(value: HistorySyncExactTombstone): HuaweiSpaceHistorySnapshotRecord {
-    const encoded = JSON.stringify(value);
-    const canonical = this.parseTombstone(value.visitId, value.deletedAt, encoded);
+    const canonical = this.canonicalTombstone(value.visitId, value.deletedAt, value);
     return { kind: 't', logicalId: canonical.visitId, updatedAt: canonical.deletedAt, data: canonical };
   }
 
@@ -2025,15 +2231,21 @@ export class HuaweiSpaceHistorySnapshotCodec {
   }
 
   private parseVisit(logicalId: string, updatedAt: number, encoded: string): HistorySyncVisit {
-    const value = JSON.parse(encoded) as HistorySyncVisit;
+    const canonical = this.canonicalVisit(logicalId, updatedAt, JSON.parse(encoded) as HistorySyncVisit);
+    if (JSON.stringify(canonical) !== encoded) {
+      throw new Error('Huawei History visit payload identity is invalid.');
+    }
+    return canonical;
+  }
+
+  private canonicalVisit(logicalId: string, updatedAt: number, value: HistorySyncVisit): HistorySyncVisit {
     this.requireVisitFields(value);
     this.requireTimestamp(value.visitedAt, 'visitedAt');
     const canonical = this.mergeService.normalizeVisit(value);
     if (canonical === undefined) {
       throw new Error('Huawei History visit payload is not canonical.');
     }
-    if (canonical.visitId !== logicalId || canonical.visitedAt !== updatedAt ||
-      JSON.stringify(canonical) !== encoded) {
+    if (canonical.visitId !== logicalId || canonical.visitedAt !== updatedAt) {
       throw new Error('Huawei History visit payload identity is invalid.');
     }
     return canonical;
@@ -2051,20 +2263,21 @@ export class HuaweiSpaceHistorySnapshotCodec {
   }
 
   private parseTombstone(logicalId: string, updatedAt: number, encoded: string): HistorySyncExactTombstone {
-    const value = JSON.parse(encoded) as HistorySyncExactTombstone;
-    this.requireTimestamp(value.deletedAt, 'deletedAt');
-    const state = this.mergeService.emptyState();
-    state.tombstones = [value];
-    const normalized = this.mergeService.normalize(state);
-    if (normalized.tombstones.length !== 1) {
-      throw new Error('Huawei History tombstone payload is invalid.');
-    }
-    const canonical = normalized.tombstones[0];
-    if (canonical.visitId !== logicalId || canonical.deletedAt !== updatedAt ||
-      JSON.stringify(canonical) !== encoded) {
+    const canonical = this.canonicalTombstone(logicalId, updatedAt, JSON.parse(encoded) as HistorySyncExactTombstone);
+    if (JSON.stringify(canonical) !== encoded) {
       throw new Error('Huawei History tombstone payload identity is invalid.');
     }
     return canonical;
+  }
+
+  private canonicalTombstone(
+    logicalId: string, updatedAt: number, value: HistorySyncExactTombstone
+  ): HistorySyncExactTombstone {
+    if (value === null || typeof value.visitId !== 'string' || value.visitId.trim().length === 0 ||
+      value.visitId.trim() !== logicalId || value.deletedAt !== updatedAt) {
+      throw new Error('Huawei History tombstone payload identity is invalid.');
+    }
+    return { visitId: logicalId, deletedAt: this.requireTimestamp(value.deletedAt, 'deletedAt') };
   }
 
   private parseDeleteRange(logicalId: string, updatedAt: number, encoded: string): HistorySyncDeleteRange {
@@ -2226,11 +2439,15 @@ export class HuaweiSpaceHistorySnapshotCodec {
     return true;
   }
 
-  private isCanonicalBucket(bucketIndex: number, records: HuaweiSpaceHistorySnapshotRecord[]): boolean {
+  private isCanonicalBucket(
+    bucketIndex: number,
+    records: HuaweiSpaceHistorySnapshotRecord[],
+    bucketIndexes: Map<string, number>
+  ): boolean {
     let previous = '';
     for (let index = 0; index < records.length; index += 1) {
       const key = this.buildSnapshotRecordKey(records[index]);
-      if (this.resolveBucketIndex(key) !== bucketIndex || (index > 0 && key.localeCompare(previous) <= 0)) {
+      if (this.resolveBucketIndex(key, bucketIndexes) !== bucketIndex || (index > 0 && key.localeCompare(previous) <= 0)) {
         return false;
       }
       previous = key;
@@ -2241,12 +2458,13 @@ export class HuaweiSpaceHistorySnapshotCodec {
   private async isCanonicalBucketCooperatively(
     bucketIndex: number,
     records: HuaweiSpaceHistorySnapshotRecord[],
+    bucketIndexes: Map<string, number>,
     throttle: AiraSyncCooperativeThrottle
   ): Promise<boolean> {
     let previous = '';
     for (let index = 0; index < records.length; index += 1) {
       const key = this.buildSnapshotRecordKey(records[index]);
-      if (this.resolveBucketIndex(key) !== bucketIndex || (index > 0 && key.localeCompare(previous) <= 0)) {
+      if (this.resolveBucketIndex(key, bucketIndexes) !== bucketIndex || (index > 0 && key.localeCompare(previous) <= 0)) {
         return false;
       }
       previous = key;
@@ -2305,8 +2523,18 @@ export class HuaweiSpaceHistorySnapshotCodec {
     return `${record.kind}:${record.logicalId}`;
   }
 
-  private resolveBucketIndex(key: string): number {
-    return Number.parseInt(this.sha256Hex(key).slice(0, 8), 16) % HUAWEI_SPACE_HISTORY_BUCKET_COUNT;
+  private resolveBucketIndex(key: string, known?: Map<string, number>): number {
+    // Only the kind and ID choose a bucket. Payload hashes remain per physical row.
+    const previous = known?.get(key);
+    if (previous !== undefined) {
+      return previous;
+    }
+    const index = Number.parseInt(this.sha256Hex(key).slice(0, 8), 16) % HUAWEI_SPACE_HISTORY_BUCKET_COUNT;
+    // Do not retain pathologically large concatenated wire keys in this per-read map.
+    if (known !== undefined && key.length <= 512 && known.size < HISTORY_SYNC_MAX_VISITS) {
+      known.set(key, index);
+    }
+    return index;
   }
 
   private buildChunkRowIdsByPrefix(rows: HuaweiSpaceHistoryRow[]): Map<string, string[]> {

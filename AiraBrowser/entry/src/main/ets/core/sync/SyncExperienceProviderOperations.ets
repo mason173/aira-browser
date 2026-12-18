@@ -214,6 +214,7 @@ export class SyncExperienceProviderOperations {
       let bookmarkResult: AiraBookmarkMergeSyncResult | undefined = undefined;
       let personalizationMessage = '';
       let historyMessage = '';
+      let finishHistoryBinding = false;
       const shouldSyncPersonalization = domains?.personalization ?? settings.personalizationSyncEnabled === true;
       const shouldSyncBookmarks = domains?.bookmarks ?? settings.bookmarkSyncEnabled === true;
       const shouldSyncHistory = domains?.history ?? true;
@@ -248,6 +249,7 @@ export class SyncExperienceProviderOperations {
             throw new Error(historyResult.message);
           }
           historyMessage = historyResult.message;
+          finishHistoryBinding = settings.remoteKind === 'self_hosted' || remoteKind === 'self_hosted';
         }
       }
       if (defersHuaweiBookmarkUpload) {
@@ -255,6 +257,9 @@ export class SyncExperienceProviderOperations {
         this.automaticRuntime.schedulePendingBookmarkSync();
       } else {
         await this.syncService.selectActiveProvider(remoteKind);
+      }
+      if (finishHistoryBinding) {
+        await this.automaticRuntime.finishHistoryProviderTransition();
       }
       if (remoteKind === 'webdav') {
         await this.automaticRuntime.clearHistorySelectionForWebdav();

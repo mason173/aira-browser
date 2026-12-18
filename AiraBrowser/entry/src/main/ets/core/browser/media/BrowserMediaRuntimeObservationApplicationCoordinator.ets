@@ -1,6 +1,9 @@
+import { MEDIA_VIDEO_FRAME_PROBE_SOURCE } from '../../../features/mediaDiscovery/MediaVideoFrameProbeScript';
+import { isSensitiveMediaPage } from '../../../features/mediaDiscovery/MediaDocumentPolicyScript';
 import { WebVideoPlaybackDiagnosticsService } from '../../../services/video/WebVideoPlaybackDiagnosticsService';
 import { webview } from '@kit.ArkWeb';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { AIRA_MEDIA_DISCOVERY_ENABLED, AIRA_VIDEO_TAKEOVER_ENABLED } from '../../../common/config/BuildVariantFlags';
 import { BrowserTabBackgroundSessionSyncCoordinator } from '../../../services/web/BrowserTabBackgroundSessionSyncCoordinator';
 import {
   readPictureInPictureBackgroundSignal
@@ -22,9 +25,10 @@ import {
   BrowserArkWebMediaTakeoverCoordinator
 } from './BrowserArkWebMediaTakeoverCoordinator';
 import {
-  BrowserMediaDiscoveryCoordinator,
+  BrowserActivePlaybackCastMediaResolution,
+  BrowserMediaEvidenceCoordinator,
   BrowserMediaEvidenceCapture
-} from './BrowserMediaDiscoveryCoordinator';
+} from './BrowserMediaEvidenceCoordinator';
 import { BrowserMediaFrameRuntimeCoordinator } from './BrowserMediaFrameRuntimeCoordinator';
 import { MediaSessionResolutionRuntimeService } from
   '../../../services/media/MediaSessionResolutionRuntimeService';
@@ -54,7 +58,18 @@ interface BrowserMediaDirectLayoutRevalidationState {
   timerId: number;
 }
 
+export function resolveMediaPageUrl(currentUrl: string, pendingUrl: string): string {
+  // Keep ordinary resource attribution on the displayed page. Do not expose
+  // either side of a pending sensitive navigation to media callbacks.
+  if (isSensitiveMediaPage(currentUrl) || (pendingUrl.trim().length > 0 && isSensitiveMediaPage(pendingUrl))) {
+    return '';
+  }
+  return currentUrl;
+}
+
 export interface BrowserMediaRuntimeObservationApplicationHost {
+  isVideoTakeoverEnabled: () => boolean;
+  resolveCastMedia: (tabId: string, playbackTargetId: string) => BrowserActivePlaybackCastMediaResolution;
   resolvePageUrl: (tabId: string) => string;
   resolvePageTitle: (tabId: string) => string;
   resolvePrivateMode: (tabId: string) => boolean;
@@ -64,7 +79,7 @@ export interface BrowserMediaRuntimeObservationApplicationHost {
 }
 
 export class BrowserMediaRuntimeObservationApplicationCoordinator {
-  private readonly mediaDiscoveryCoordinator: BrowserMediaDiscoveryCoordinator;
+  private readonly evidenceCoordinator: BrowserMediaEvidenceCoordinator;
   private readonly mediaTakeoverCoordinator: BrowserArkWebMediaTakeoverCoordinator;
   private readonly backgroundSessionSyncCoordinator: BrowserTabBackgroundSessionSyncCoordinator;
   private readonly mediaFrameRuntimeCoordinator: BrowserMediaFrameRuntimeCoordinator;
@@ -79,22 +94,28 @@ export class BrowserMediaRuntimeObservationApplicationCoordinator {
   private directLayoutRevalidationByTabId: Map<string, BrowserMediaDirectLayoutRevalidationState> = new Map();
 
   constructor(
-    mediaDiscoveryCoordinator: BrowserMediaDiscoveryCoordinator,
+    evidenceCoordinator: BrowserMediaEvidenceCoordinator,
     mediaTakeoverCoordinator: BrowserArkWebMediaTakeoverCoordinator,
     backgroundSessionSyncCoordinator: BrowserTabBackgroundSessionSyncCoordinator,
     mediaFrameRuntimeCoordinator: BrowserMediaFrameRuntimeCoordinator,
     host: BrowserMediaRuntimeObservationApplicationHost,
     videoCompatibilityProfileCatalog: VideoCompatibilityProfileCatalog = sharedVideoCompatibilityProfileCatalog
   ) {
-    this.mediaDiscoveryCoordinator = mediaDiscoveryCoordinator;
+    this.evidenceCoordinator = evidenceCoordinator;
     this.mediaTakeoverCoordinator = mediaTakeoverCoordinator;
     this.backgroundSessionSyncCoordinator = backgroundSessionSyncCoordinator;
     this.mediaFrameRuntimeCoordinator = mediaFrameRuntimeCoordinator;
     this.host = host;
     this.videoCompatibilityProfileCatalog = videoCompatibilityProfileCatalog;
+    // Without either binding a document cannot start a takeover or issue a frame command.
+    if (!AIRA_VIDEO_TAKEOVER_ENABLED) {
+      return;
+    }
     this.mediaFrameRuntimeCoordinator.bindNativeActionHost({
       requestFullscreen: (tabId: string, payloadJson: string): void => {
-        this.host.requestWebActionToolbarFullscreen(tabId, payloadJson);
+        if (this.canObserveVideo(tabId)) {
+          this.host.requestWebActionToolbarFullscreen(tabId, payloadJson);
+        }
       }
     });
     this.mediaTakeoverCoordinator.bindRuntimeEvidencePublisher({
@@ -103,35 +124,78 @@ export class BrowserMediaRuntimeObservationApplicationCoordinator {
       resolveSnapshot: (tabId: string): MediaSessionResolutionSnapshot | undefined =>
         this.sessionResolutionRuntimeService.getSnapshot(tabId),
       resolveCastMedia: (tabId: string, playbackTargetId: string) =>
-        this.mediaDiscoveryCoordinator.resolveActivePlaybackCastMedia(tabId, playbackTargetId)
+        this.host.resolveCastMedia(tabId, playbackTargetId)
     });
   }
 
-  beginDocument(tabId: string): void {
+  private canObserveVideo(tabId: string): boolean {
+    return AIRA_VIDEO_TAKEOVER_ENABLED && this.evidenceCaptureByTabId.has(tabId) &&
+      this.host.isVideoTakeoverEnabled() &&
+      !isSensitiveMediaPage(this.host.resolvePageUrl(tabId));
+  }
+
+  disableVideoTakeover(): void {
+    this.evidenceCaptureByTabId.forEach((_capture: BrowserMediaEvidenceCapture, tabId: string): void => {
+      this.cancelDirectLayoutRevalidation(tabId);
+      this.playbackDiagnostics.clearTab(tabId);
+      this.sessionResolutionRuntimeService.clearTab(tabId);
+      this.mediaFrameRuntimeCoordinator.clearTab(tabId);
+    });
+    this.host.invalidateTakeoverPresentation();
+  }
+
+  beginDocument(tabId: string, eventUrl?: string): void {
     const normalizedTabId = tabId.trim();
-    if (normalizedTabId.length <= 0) {
+    if ((!AIRA_VIDEO_TAKEOVER_ENABLED && !AIRA_MEDIA_DISCOVERY_ENABLED) || normalizedTabId.length <= 0) {
+      return;
+    }
+    const pageUrl = eventUrl ?? this.host.resolvePageUrl(normalizedTabId);
+    const blocked = isSensitiveMediaPage(pageUrl);
+    this.evidenceCoordinator.setDocumentBlocked(normalizedTabId, blocked);
+    if (blocked) {
+      const hadCapture = this.evidenceCaptureByTabId.has(normalizedTabId);
+      this.clearDocumentMedia(normalizedTabId);
+      if (hadCapture) {
+        this.mediaTakeoverCoordinator.handleSessionResolutionChanged(normalizedTabId);
+        this.host.invalidateTakeoverPresentation();
+      }
       return;
     }
     this.cancelDirectLayoutRevalidation(normalizedTabId);
+    this.evidenceCaptureByTabId.delete(normalizedTabId);
     this.playbackDiagnostics.clearTab(normalizedTabId);
     this.sessionResolutionRuntimeService.clearTab(normalizedTabId);
-    try {
-      this.mediaFrameRuntimeCoordinator.beginDocument(normalizedTabId, this.host.resolvePrivateMode(normalizedTabId));
-    } catch (_error) {
+    if (AIRA_VIDEO_TAKEOVER_ENABLED && this.host.isVideoTakeoverEnabled()) {
+      try {
+        this.mediaFrameRuntimeCoordinator.beginDocument(normalizedTabId, this.host.resolvePrivateMode(normalizedTabId));
+      } catch (_error) {
+      }
     }
     try {
-      const capture = this.mediaDiscoveryCoordinator.captureSemanticEvidence(normalizedTabId);
+      const capture = this.evidenceCoordinator.captureSemanticEvidence(normalizedTabId);
       if (capture !== undefined) {
         this.evidenceCaptureByTabId.set(normalizedTabId, capture);
-        this.activateProfileResolution(capture, this.host.resolvePageUrl(normalizedTabId));
+        this.activateProfileResolution(capture, pageUrl);
       }
     } catch (_error) {
+    }
+  }
+
+  // A redirect may change the main-frame destination without a second page
+  // begin. Repeated commits of a normal document must keep its live channel.
+  reconcileDocumentUrl(tabId: string, pageUrl: string): void {
+    if (isSensitiveMediaPage(pageUrl) !== this.evidenceCoordinator.isDocumentBlocked(tabId)) {
+      this.beginDocument(tabId, pageUrl);
     }
   }
 
   clearTab(tabId: string): void {
     const normalizedTabId = tabId.trim();
     sharedWebVideoPictureInPictureBackgroundKeeper.clearTab(normalizedTabId);
+    this.clearDocumentMedia(normalizedTabId);
+  }
+
+  private clearDocumentMedia(normalizedTabId: string): void {
     this.playbackDiagnostics.clearTab(normalizedTabId);
     this.cancelDirectLayoutRevalidation(normalizedTabId);
     this.evidenceCaptureByTabId.delete(normalizedTabId);
@@ -151,17 +215,21 @@ export class BrowserMediaRuntimeObservationApplicationCoordinator {
     observedAt: number
   ): void {
     const normalizedTabId = tabId.trim();
-    if (normalizedTabId.length <= 0) {
+    if ((!AIRA_VIDEO_TAKEOVER_ENABLED && !AIRA_MEDIA_DISCOVERY_ENABLED) || normalizedTabId.length <= 0) {
+      return;
+    }
+    if (isSensitiveMediaPage(pageUrl) || this.evidenceCoordinator.isDocumentBlocked(normalizedTabId)) {
+      this.reconcileDocumentUrl(normalizedTabId, pageUrl);
       return;
     }
     this.cancelDirectLayoutRevalidation(normalizedTabId);
     try {
       const currentCapture = this.evidenceCaptureByTabId.get(normalizedTabId) ??
-        this.mediaDiscoveryCoordinator.captureSemanticEvidence(normalizedTabId);
+        this.evidenceCoordinator.captureSemanticEvidence(normalizedTabId);
       if (currentCapture === undefined) {
         return;
       }
-      const nextCapture = this.mediaDiscoveryCoordinator.advanceSemanticEvidenceRoute({
+      const nextCapture = this.evidenceCoordinator.advanceSemanticEvidenceRoute({
         capture: currentCapture,
         pageUrl: pageUrl,
         pageTitle: pageTitle,
@@ -171,6 +239,9 @@ export class BrowserMediaRuntimeObservationApplicationCoordinator {
       if (nextCapture !== undefined) {
         this.evidenceCaptureByTabId.set(normalizedTabId, nextCapture);
         this.activateProfileResolution(nextCapture, pageUrl);
+        if (!this.canObserveVideo(normalizedTabId)) {
+          return;
+        }
         this.refreshSessionResolution(normalizedTabId, Date.now());
         // SPA 换视频(如 B站换集)推进路由后,旧证据失效、会话关联刷新,
         // 必须主动通知界面重算按钮状态,否则按钮会停留在旧视频状态或不再出现。
@@ -182,7 +253,7 @@ export class BrowserMediaRuntimeObservationApplicationCoordinator {
 
   handleNativeMediaPlayerObserved(tabId: string, mediaInfo: webview.MediaInfo): void {
     const normalizedTabId = tabId.trim();
-    if (normalizedTabId.length <= 0) {
+    if (normalizedTabId.length <= 0 || !this.canObserveVideo(normalizedTabId)) {
       return;
     }
     const result: BrowserArkWebMediaObservationResult = this.mediaTakeoverCoordinator.observe({
@@ -196,7 +267,7 @@ export class BrowserMediaRuntimeObservationApplicationCoordinator {
     const capture = this.evidenceCaptureByTabId.get(normalizedTabId);
     if (capture !== undefined) {
       try {
-        evidenceChanged = this.mediaDiscoveryCoordinator.observeArkWebMediaInfoEvidence(capture, mediaInfo);
+        evidenceChanged = this.evidenceCoordinator.observeArkWebMediaInfoEvidence(capture, mediaInfo);
       } catch (_error) {
         evidenceChanged = false;
       }
@@ -219,6 +290,14 @@ export class BrowserMediaRuntimeObservationApplicationCoordinator {
       sharedWebVideoPictureInPictureBackgroundKeeper.observe(normalizedTabId, pictureInPictureActive);
       return;
     }
+    // Ordinary editing, audio and keepalive reports have no player payload.
+    // Avoid running the diagnostics, session resolver and layout checks for those reports.
+    if ((payloadJson.indexOf('"videoEvent"') < 0 && payloadJson.indexOf(MEDIA_VIDEO_FRAME_PROBE_SOURCE) < 0) ||
+      !this.canObserveVideo(normalizedTabId)) {
+      // Tab suspension still needs the document's editing and playback state.
+      this.backgroundSessionSyncCoordinator.handlePageBehaviorSignal(normalizedTabId, payloadJson);
+      return;
+    }
     const isFrameProbePayload = this.frameProbeEvidenceAdapter.isProbePayload(payloadJson);
     if (isFrameProbePayload) {
       const frameProbe = this.frameProbeEvidenceAdapter.adapt(payloadJson, Date.now());
@@ -235,7 +314,7 @@ export class BrowserMediaRuntimeObservationApplicationCoordinator {
     let evidenceChanged = false;
     try {
       evidenceChanged = capture !== undefined &&
-        this.mediaDiscoveryCoordinator.observePageBehaviorEvidence(capture, payloadJson);
+        this.evidenceCoordinator.observePageBehaviorEvidence(capture, payloadJson);
     } catch (_error) {
       evidenceChanged = false;
     }
@@ -374,7 +453,7 @@ export class BrowserMediaRuntimeObservationApplicationCoordinator {
       return;
     }
     try {
-      if (this.mediaDiscoveryCoordinator.observeFrameRuntimeEvidence(
+      if (this.evidenceCoordinator.observeFrameRuntimeEvidence(
         capture,
         event.observedAt,
         event.observations
@@ -525,13 +604,14 @@ export class BrowserMediaRuntimeObservationApplicationCoordinator {
   ): BrowserArkWebMediaRuntimeEvidenceCapture | undefined {
     const normalizedTabId = tabId.trim();
     const capture = this.evidenceCaptureByTabId.get(normalizedTabId);
-    if (normalizedTabId.length <= 0 || capture === undefined) {
+    if (normalizedTabId.length <= 0 || capture === undefined || !this.canObserveVideo(normalizedTabId)) {
       return undefined;
     }
     return {
-      isCurrent: (): boolean => this.evidenceCaptureByTabId.get(normalizedTabId) === capture,
+      isCurrent: (): boolean => this.canObserveVideo(normalizedTabId) &&
+        this.evidenceCaptureByTabId.get(normalizedTabId) === capture,
       commit: (evidence: BrowserArkWebMediaRuntimeEvidence): boolean =>
-        this.commitRuntimeEvidence(normalizedTabId, capture, evidence)
+        this.canObserveVideo(normalizedTabId) && this.commitRuntimeEvidence(normalizedTabId, capture, evidence)
     };
   }
 
@@ -557,20 +637,23 @@ export class BrowserMediaRuntimeObservationApplicationCoordinator {
     capture: BrowserMediaEvidenceCapture,
     evidence: BrowserArkWebMediaRuntimeEvidence
   ): boolean {
+    if (this.evidenceCaptureByTabId.get(tabId) !== capture || !this.canObserveVideo(tabId)) {
+      return false;
+    }
     const targetKey = evidence.targetKey.trim();
     if (targetKey.length <= 0) {
       return false;
     }
     try {
       const changed = evidence.kind === 'web_live_reachability' ?
-        this.mediaDiscoveryCoordinator.observeWebLiveReachabilityEvidence(
+        this.evidenceCoordinator.observeWebLiveReachabilityEvidence(
           capture,
           targetKey,
           evidence.state,
           evidence.observedAt,
           evidence.expiresAt
         ) :
-        this.mediaDiscoveryCoordinator.observeWebLivePlaybackEvidence(
+        this.evidenceCoordinator.observeWebLivePlaybackEvidence(
           capture,
           targetKey,
           evidence.event,
@@ -592,7 +675,7 @@ export class BrowserMediaRuntimeObservationApplicationCoordinator {
     now: number
   ): MediaSessionResolutionSnapshot | undefined {
     try {
-      const evidence = this.mediaDiscoveryCoordinator.projectSessionEvidence(tabId, now);
+      const evidence = this.evidenceCoordinator.projectSessionEvidence(tabId, now);
       if (evidence !== undefined) {
         const snapshot = this.sessionResolutionRuntimeService.resolve({
           tabId: tabId,

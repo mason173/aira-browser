@@ -625,6 +625,12 @@ export class UserScriptRuntimeCoordinator {
     const runtimeScripts = this.readinessCoordinator.listExecutionReadyScripts();
     this.pruneDocumentStartItemCache(runtimeScripts);
     this.pruneDocumentEndPreparedSourceCache(runtimeScripts);
+    const hasEnabledScripts = runtimeScripts.some((script: InstalledUserScriptState): boolean => script.enabled);
+    // Before readiness, an empty list is provisional. Keep the document signal so
+    // the end and post-paint phases can retry initialization for this document.
+    if (!hasEnabledScripts && this.readinessCoordinator.isExecutionReady()) {
+      return { items: [], key: 'userscript-document-start-empty-v1' };
+    }
     const runtimeFactoryItems: ScriptItem[] = [];
     const artifactKeys: string[] = ['userscript-document-start-v4-script-rules-diagnostic'];
     if (this.documentIdentityInstallItemCache === undefined) {
@@ -637,7 +643,7 @@ export class UserScriptRuntimeCoordinator {
     }
     runtimeFactoryItems.push(this.documentIdentityInstallItemCache);
     artifactKeys.push('document-identity-v2');
-    if (runtimeScripts.some((script: InstalledUserScriptState): boolean => script.enabled)) {
+    if (hasEnabledScripts) {
       if (this.documentStartRuntimeFactoryItemCache === undefined) {
         this.documentStartRuntimeFactoryItemCache = {
           script: this.injectionService.buildRuntimeFactoryInstallScript(),

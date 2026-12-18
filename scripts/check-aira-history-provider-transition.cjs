@@ -61,7 +61,9 @@ function scenario({ source = 'huawei_space', target = 'aira_cloud', sourceFails 
     remoteKind: source, bookmarkSyncEnabled: true, personalizationSyncEnabled: true,
     huaweiCloud: { uid: 'same-account', displayName: '', photoUrl: '', lastAuthAt: 1 },
     huaweiSpace: { uid: 'same-account', displayName: '', photoUrl: '', lastAuthAt: 1 },
-    webdav: { endpoint: 'https://example.invalid/dav' }
+    webdav: { endpoint: 'https://example.invalid/dav' },
+    selfHosted: { baseUrl: 'https://example.invalid', instanceId: 'private-instance',
+      credentialId: 'pair', deviceToken: 'test-only' }
   };
   const local = new Set(['local-visit']);
   const oldRemote = new Set(['old-cloud-only-visit']);
@@ -70,6 +72,18 @@ function scenario({ source = 'huawei_space', target = 'aira_cloud', sourceFails 
   const runtime = Object.create(SyncExperienceAutomaticRuntime.prototype);
   runtime.experienceStateStore = {
     getState: () => ({ historySelected }),
+    async stageHistoryBinding(provider, accountUid) {
+      assert.equal(provider, target);
+      assert.equal(accountUid, target === 'self_hosted' ? 'private-instance' : 'same-account');
+      calls.push('stage');
+    },
+    async finishHistoryBinding(provider, accountUid) {
+      assert.equal(settings.remoteKind, target);
+      assert.equal(provider, target);
+      assert.equal(accountUid, target === 'self_hosted' ? 'private-instance' : 'same-account');
+      calls.push('bind');
+      bound = true;
+    },
     async setHistorySelected(selected, uid) {
       assert.equal(selected, true);
       assert.equal(uid, 'same-account');
@@ -79,6 +93,9 @@ function scenario({ source = 'huawei_space', target = 'aira_cloud', sourceFails 
   };
   runtime.syncConfigStore = { getSettings: () => settings };
   runtime.historySyncService = {
+    resolveCurrentIdentity() {
+      return { accountUid: settings.remoteKind === 'self_hosted' ? 'private-instance' : 'same-account' };
+    },
     async runForProvider(provider, mode) {
       calls.push(`${provider}:${mode}`);
       assert.equal(settings.remoteKind, source, 'Provider must not commit before target confirmation');
@@ -182,3 +199,15 @@ test('returning to Huawei also tolerates an unavailable old Aira source', async 
   assert.equal(s.settings.remoteKind, 'huawei_space');
   assert.ok(s.calls.indexOf('huawei_space:target_transition') < s.calls.indexOf('commit'));
 });
+
+for (const [source, target] of [['huawei_space', 'self_hosted'], ['self_hosted', 'aira_cloud']]) {
+  test(`a transition from ${source} to ${target} binds the target identity only after provider selection`, async () => {
+    const s = scenario({ source, target });
+    assert.equal((await s.run()).type, 'provider-selected');
+    assert.deepEqual(s.calls.slice(-4), ['stage', 'commit', 'bind', 'notify']);
+    const failed = scenario({ source, target, targetFails: true });
+    assert.equal((await failed.run()).type, 'failed');
+    assert.equal(failed.calls.includes('stage'), false);
+    assert.equal(failed.isBound(), false);
+  });
+}

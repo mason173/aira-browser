@@ -1,3 +1,4 @@
+import { AiraSyncSnapshotJson } from '../../services/sync/AiraSyncSnapshotJson';
 import { common } from '@kit.AbilityKit';
 import { PERSONALIZATION_SYNC_WRITE_CONFLICT } from '../../common/constants/SyncFlowErrorCodes';
 import {
@@ -25,8 +26,8 @@ export class HuaweiSpacePersonalizationSyncStore implements PersonalizationSyncR
         operationLabel: '个性化同步',
         logTag: 'PersonalSyncDiag',
         writeConflictError: PERSONALIZATION_SYNC_WRITE_CONFLICT,
-        parse: (snapshotJson: string): PersonalizationSyncSnapshot => {
-          return JSON.parse(snapshotJson) as PersonalizationSyncSnapshot;
+        parse: (snapshotJson: string): Promise<PersonalizationSyncSnapshot> => {
+          return AiraSyncSnapshotJson.parse<PersonalizationSyncSnapshot>(snapshotJson);
         }
       },
       databaseName,

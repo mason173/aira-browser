@@ -1,3 +1,5 @@
+import { WEB_DOCUMENT_RESTRICTED_EXPRESSION } from './WebDocumentInjectionPolicy';
+
 // Read-only page runtime. Geometry is owned by the native viewport, never by injected CSS.
 // Events invalidate bounded observations; an idle document has no recurring work.
 export class WebBottomSafeAreaScriptService {
@@ -288,6 +290,7 @@ export class WebBottomSafeAreaScriptService {
 
   static buildInstallScript(token: string): string {
     return `(() => {
+      if (${WEB_DOCUMENT_RESTRICTED_EXPRESSION}) return;
       if (window !== window.top) return;
       var token = ${JSON.stringify(token)};
       var previous = window.__airaBottomSafeAreaRuntime;
@@ -305,6 +308,8 @@ export class WebBottomSafeAreaScriptService {
       var touched = false;
       var lastInput = -10000;
       var lastScan = -10000;
+      var weakSince = -1;
+      var weakAt = -1;
       var retries = 0;
       var missing = 0;
       var roots = [];
@@ -377,6 +382,15 @@ export class WebBottomSafeAreaScriptService {
         if (Date.now() - lastInput < quietMs) { queue(120); return; }
         var relevant = force || candidate && !candidate.isConnected || interestingRoots();
         roots = [];
+        // Unmarked elements can still become a bottom sheet through CSS. Give
+        // animation bursts one quiet check, with a bound for continuous changes.
+        if (!relevant && weakSince >= 0) {
+          var now = Date.now();
+          var wait = Math.min(180 - (now - weakAt), 1800 - (now - weakSince));
+          if (wait > 0) { queue(wait); return; }
+          relevant = true;
+        }
+        weakSince = -1;
         force = false;
         pending = false;
         if (!relevant) return;
@@ -403,7 +417,8 @@ export class WebBottomSafeAreaScriptService {
       function onMutation(records) {
         if (!active) return;
         var relevant = false;
-        // Callbacks only inspect identity/attributes and collect roots, never style or geometry.
+        var weak = false;
+        // Inspect identity and inline attributes only. Computed styles and geometry wait for flush.
         for (var i = 0; i < records.length && i < 48; i++) {
           var record = records[i];
           var target = record.target;
@@ -418,7 +433,19 @@ export class WebBottomSafeAreaScriptService {
             // Unrelated news/feed mutations do not revalidate an already known bar.
             continue;
           }
-          if (record.type === 'attributes') { force = relevant = true; break; }
+          if (record.type === 'attributes') {
+            var inline = target.style;
+            var position = inline && inline.position;
+            if ((record.attributeName === 'style' || record.attributeName === 'class') &&
+                target.tagName !== 'NAV' && target.tagName !== 'FOOTER' && target.tagName !== 'DIALOG' &&
+                position !== 'fixed' && position !== 'sticky' && position !== 'absolute' &&
+                target !== document.body && target !== document.documentElement) {
+              weak = true;
+              continue;
+            }
+            force = relevant = true;
+            break;
+          }
           if (target.tagName === 'STYLE' || target.tagName === 'HEAD' ||
               target.parentElement && target.parentElement.tagName === 'STYLE') { force = relevant = true; break; }
           for (var j = 0; record.addedNodes && j < record.addedNodes.length && j < 16 && roots.length < 16; j++) {
@@ -427,7 +454,12 @@ export class WebBottomSafeAreaScriptService {
           }
         }
         // A truncated batch merits one bounded fallback; do not walk the remaining records.
-        if (!candidate && records.length > 48) force = relevant = true;
+        if (!candidate && records.length > 48) weak = true;
+        if (weak) {
+          weakAt = Date.now();
+          if (weakSince < 0) weakSince = weakAt;
+          relevant = true;
+        }
         if (relevant) invalidate(force);
       }
       function input(event) {
@@ -448,6 +480,7 @@ export class WebBottomSafeAreaScriptService {
         if (timer) clearTimeout(timer);
         timer = 0;
         pending = force = false;
+        weakSince = -1;
         roots = [];
         touched = false;
         if (mutation) mutation.disconnect();

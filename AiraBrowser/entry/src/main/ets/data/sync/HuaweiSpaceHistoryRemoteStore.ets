@@ -18,10 +18,11 @@ import {
   AiraHistoryTaskpoolTransferCodec
 } from '../../services/sync/AiraHistoryTaskpoolTransferCodec';
 import { AiraSyncWorkThrottleService } from '../../services/sync/AiraSyncWorkThrottleService';
+import { SyncRecoveryTask } from '../../services/sync/SyncRecoveryJournal';
 import { AiraSyncJankProbe } from '../../common/debug/AiraSyncJankProbe';
 import { HuaweiSpaceCloudSyncCoordinator } from './HuaweiSpaceCloudSyncCoordinator';
 import {
-  HuaweiSpaceHistoryPhysicalMirror,
+  HuaweiHistoryDetachedHead,
   HuaweiSpaceHistoryRecordKind,
   HuaweiSpaceHistoryRow,
   HuaweiSpaceHistorySnapshotCodec,
@@ -51,6 +52,8 @@ const HUAWEI_SPACE_HISTORY_SYNC_TIMEOUT_MS: number = 300000;
 const HUAWEI_HISTORY_LOG_DOMAIN: number = 0x0000;
 const HUAWEI_HISTORY_LOG_TAG: string = 'HuaweiHistorySync';
 const HISTORY_ROW_LOOKUP_BATCH_SIZE: number = 200;
+const DETACHED_RECHECK_MS: number = 6 * 60 * 60 * 1000;
+const INCOMPLETE_RECHECK_MS: number = 10 * 60 * 1000;
 
 export interface HuaweiSpaceHistoryWriteResult {
   state: HuaweiSpaceHistorySyncState;
@@ -72,17 +75,22 @@ export class HuaweiSpaceHistoryRemoteStore {
   private readonly computeExecutor: AiraSyncComputeExecutor = new AiraSyncComputeExecutor();
   private readonly rowReadThrottle: AiraSyncWorkThrottleService = new AiraSyncWorkThrottleService(
     undefined,
-    { batchSize: 250 }
+    { batchSize: 250, batchPauseMs: 2 }
   );
   private store?: relationalStore.RdbStore;
   private storePromise?: Promise<relationalStore.RdbStore>;
   private freshRows?: HuaweiSpaceHistoryRow[];
   private freshRowsOwnDeviceOnly: boolean = false;
   private freshLegacyRowIds: string[] = [];
-  private lastMirror?: HuaweiSpaceHistoryPhysicalMirror;
   private lastHeadChecksum: string = '';
   private peekedHeadRows?: HuaweiSpaceHistoryRow[];
   private lastPackedRows?: ArrayBuffer;
+  private blockRefresh?: Promise<void>;
+  private replicaNeedsFullRead: boolean = false;
+  private detached: HuaweiHistoryDetachedHead[] = [];
+  private detachedUntil: number = 0;
+  private detachedSince: number = 0;
+  private pendingAnchor: string = '';
 
   constructor(
     uid: string,
@@ -110,8 +118,29 @@ export class HuaweiSpaceHistoryRemoteStore {
     return this.lastHeadChecksum.trim();
   }
 
-  async peekHeadChecksum(): Promise<string> {
+  get protectedThrough(): number {
+    return this.detachedUntil > 0 ? this.detachedSince : 0;
+  }
+
+  get hasNoLocalPublication(): boolean {
+    return this.peekedHeadRows !== undefined && !this.peekedHeadRows.some((row: HuaweiSpaceHistoryRow): boolean =>
+      row.logicalId.startsWith(this.deviceId + ':head:'));
+  }
+
+  private clearReplicaRead(): void {
+    this.freshRows = undefined;
+    this.freshRowsOwnDeviceOnly = false;
+    this.freshLegacyRowIds = [];
+    this.lastPackedRows = undefined;
+    this.blockRefresh = undefined;
+    this.replicaNeedsFullRead = false;
+  }
+
+  async peekHeadChecksum(known: string = '', retainedAfter: number = 0, task?: SyncRecoveryTask): Promise<string> {
     this.assertConfigured();
+    this.clearReplicaRead();
+    this.peekedHeadRows = undefined;
+    this.lastHeadChecksum = '';
     const store = await this.getStore();
     const stageStartedAt = Date.now();
     await this.runCloudSync(
@@ -123,7 +152,14 @@ export class HuaweiSpaceHistoryRemoteStore {
     this.logStage('read-cloud-heads', stageStartedAt);
     const headStartedAt = Date.now();
     this.peekedHeadRows = await this.readRawRows(store, HUAWEI_SPACE_HISTORY_HEAD_TABLE);
+    await this.inspectDetachedHeads(store, this.peekedHeadRows, known, retainedAfter);
     this.lastHeadChecksum = this.extractHeadChecksum(this.peekedHeadRows);
+    await this.checkMissingBlock(store, task);
+    if (this.detached.length > 0 && !this.detachedUntil) {
+      // An older client may have saved all slot names despite missing Blocks.
+      // Never reuse that checkpoint to bypass the first or an overdue probe.
+      return '';
+    }
     this.logStage(
       'read-head-checksum',
       headStartedAt,
@@ -136,37 +172,66 @@ export class HuaweiSpaceHistoryRemoteStore {
     expectedChecksum: string
   ): Promise<HuaweiSpaceHistorySyncState | undefined> {
     const expected = expectedChecksum.trim();
-    if (expected.length <= 0) {
+    if (expected.length <= 0 || (this.detached.length > 0 && this.detachedUntil === 0)) {
       return undefined;
     }
     this.assertConfigured();
     const store = await this.getStore();
     const headRows = this.peekedHeadRows ?? await this.readRawRows(store, HUAWEI_SPACE_HISTORY_HEAD_TABLE);
     const rows = headRows.concat(await this.readRawRows(store, HUAWEI_SPACE_HISTORY_BLOCK_TABLE));
-    if (this.needsBlockCloudSync(rows) || this.extractHeadChecksum(rows) !== expected) {
+    const readable = this.readableRows(rows);
+    if (this.needsBlockCloudSync(readable) || this.extractHeadChecksum(rows) !== expected) {
       return undefined;
     }
     try {
-      const decoded = await this.decodeRemoteState(rows);
+      const decoded = await this.decodeRemoteState(readable);
       this.freshRows = rows;
+      this.freshRowsOwnDeviceOnly = false;
       this.freshLegacyRowIds = decoded.legacyRowIds;
       return decoded.state;
-    } catch (_error) {
-      this.lastMirror = undefined;
+    } catch (error) {
       this.freshRows = undefined;
       this.freshLegacyRowIds = [];
+      // Only a stale or invalid mirror warrants a fresh Blocks pull. A worker
+      // dispatch failure must not trigger a second full download in this run.
+      if (!(error instanceof AiraHistoryMirrorDecodeError)) {
+        throw error as Error;
+      }
       return undefined;
     }
   }
 
-  async readCloudBlocksAndDecode(): Promise<HuaweiSpaceHistorySyncState> {
+  async readCloudBlocksAndDecode(task?: SyncRecoveryTask): Promise<HuaweiSpaceHistorySyncState> {
     this.assertConfigured();
     const store = await this.getStore();
     const stageStartedAt = Date.now();
     const rows = await this.syncBlocksAndReload(store);
     this.logStage('read-cloud-blocks', stageStartedAt, `rows=${rows.length}`);
-    const decoded = await this.decodeRemoteState(rows);
+    if (this.peekedHeadRows !== undefined) {
+      this.assertUnchangedHeads(this.peekedHeadRows, rows);
+    }
+    if (this.detached.length > 0) {
+      this.detached = this.detached.filter((head: HuaweiHistoryDetachedHead): boolean =>
+        !rows.some((row: HuaweiSpaceHistoryRow): boolean =>
+          row.recordKind !== 'snapshot_head' && row.logicalId.startsWith(head.prefix)));
+      this.detachedUntil = this.detached.length > 0 ? Date.now() + DETACHED_RECHECK_MS : 0;
+      if (this.detached.length === 0) {
+        this.pendingAnchor = '';
+      }
+    }
+    const readable = this.readableRows(rows);
+    const missing: string[] = [];
+    if (this.needsBlockCloudSync(readable, missing)) {
+      if (task && task.previous?.stage !== 'remote_write' && missing.length > 0 &&
+        this.lastHeadChecksum.length > 0 && this.lastHeadChecksum.length < 32000) {
+        await task.mark('reading', 'missing/' + (Date.now() + INCOMPLETE_RECHECK_MS) + '/' +
+          missing[0] + '/' + this.lastHeadChecksum);
+      }
+      throw new AiraHistoryMirrorDecodeError('华为云空间历史记录快照缺少数据，已保留同步进度，稍后将自动重试。');
+    }
+    const decoded = await this.decodeRemoteState(readable);
     this.freshRows = rows;
+    this.freshRowsOwnDeviceOnly = false;
     this.freshLegacyRowIds = decoded.legacyRowIds;
     this.peekedHeadRows = undefined;
     this.lastHeadChecksum = this.extractHeadChecksum(rows);
@@ -196,24 +261,36 @@ export class HuaweiSpaceHistoryRemoteStore {
 
   async preparePackedReplicaRows(ownDeviceOnly: boolean = false): Promise<boolean> {
     this.assertConfigured();
+    if (this.replicaNeedsFullRead || (this.detached.length > 0 && this.detachedUntil <= Date.now())) {
+      return false;
+    }
     const store = await this.getStore();
+    // A failed lite worker may have taken (and detached) its input. Reuse the
+    // validated read scope, never a transferred buffer or another Head epoch.
+    if (ownDeviceOnly && this.freshRowsOwnDeviceOnly && this.freshRows !== undefined) {
+      this.assertUnchangedHeads(this.freshRows, await this.readRawRows(store, HUAWEI_SPACE_HISTORY_HEAD_TABLE));
+      return (await this.repackFreshReplicaRows()) !== undefined;
+    }
     const headRows = this.peekedHeadRows ?? await this.readRawRows(store, HUAWEI_SPACE_HISTORY_HEAD_TABLE);
     let rows = headRows.concat(await this.readRawRows(store, HUAWEI_SPACE_HISTORY_BLOCK_TABLE, undefined,
       ownDeviceOnly ? `${this.deviceId}:` : undefined));
     if (this.needsOwnHeadComplete(rows)) {
+      // Repairing just this device cannot establish that a deferred origin
+      // still has zero fragments. Let the full read perform that check once.
+      if (this.detached.length > 0) {
+        this.replicaNeedsFullRead = true;
+        return false;
+      }
       const repairStartedAt = Date.now();
-      await this.runCloudSync(
-        store,
-        relationalStore.SyncMode.SYNC_MODE_CLOUD_FIRST,
-        true,
-        [HUAWEI_SPACE_HISTORY_BLOCK_TABLE]
-      );
+      await this.refreshBlocksOnce(store);
       const repairedHeads = await this.readRawRows(store, HUAWEI_SPACE_HISTORY_HEAD_TABLE);
+      this.assertUnchangedHeads(headRows, repairedHeads);
       rows = repairedHeads.concat(await this.readRawRows(store, HUAWEI_SPACE_HISTORY_BLOCK_TABLE, undefined,
-      ownDeviceOnly ? `${this.deviceId}:` : undefined));
+        ownDeviceOnly ? `${this.deviceId}:` : undefined));
       const stillIncomplete = this.needsOwnHeadComplete(rows);
       this.logStage('replica-repair', repairStartedAt, `complete=${stillIncomplete ? 0 : 1}`);
       if (stillIncomplete) {
+        this.replicaNeedsFullRead = true;
         return false;
       }
     } else if (!ownDeviceOnly && this.needsBlockCloudSync(rows)) {
@@ -223,7 +300,8 @@ export class HuaweiSpaceHistoryRemoteStore {
       );
     }
     const packStartedAt = Date.now();
-    const packed = await AiraHistoryTaskpoolTransferCodec.encodeRowsCooperatively(rows, this.rowReadThrottle);
+    const packed = await AiraHistoryTaskpoolTransferCodec.encodeRowsCooperatively(
+      this.readableRows(rows), this.rowReadThrottle);
     AiraSyncJankProbe.endExtra(
       'history_row_pack',
       packStartedAt,
@@ -245,14 +323,23 @@ export class HuaweiSpaceHistoryRemoteStore {
     // A lite replica deliberately omits other devices. Full merge must expand it even when
     // the original transfer is still attached (e.g. retention skipped lite before compute).
     if (includeOtherDevices && this.freshRowsOwnDeviceOnly) {
-      this.freshRows = await this.readAllPhysicalRows(await this.getStore());
+      const current = await this.readAllPhysicalRows(await this.getStore());
+      if (this.freshRows !== undefined) {
+        this.assertUnchangedHeads(this.freshRows, current);
+      }
+      this.freshRows = current;
       this.freshRowsOwnDeviceOnly = false;
+      this.lastPackedRows = undefined;
     }
     const rows = this.freshRows;
     if (rows === undefined) {
       return undefined;
     }
-    const packed = await AiraHistoryTaskpoolTransferCodec.encodeRowsCooperatively(rows, this.rowReadThrottle);
+    if (this.lastPackedRows !== undefined && this.lastPackedRows.byteLength > 0) {
+      return this.lastPackedRows;
+    }
+    const packed = await AiraHistoryTaskpoolTransferCodec.encodeRowsCooperatively(
+      this.readableRows(rows), this.rowReadThrottle);
     this.lastPackedRows = packed;
     return packed;
   }
@@ -286,6 +373,8 @@ export class HuaweiSpaceHistoryRemoteStore {
   ): Promise<HuaweiSpaceHistoryDeferredWriteResult> {
     this.assertConfigured();
     const store = await this.getStore();
+    const observedHeads = this.freshRows ?? this.peekedHeadRows;
+    this.clearReplicaRead();
     let changedRowCount = await this.stageProjection(store, projection);
     if (changedRowCount > 0) {
       await this.runIncrementalCommitBarrier(store, this.changedCloudTables(projection));
@@ -293,6 +382,9 @@ export class HuaweiSpaceHistoryRemoteStore {
     let desired: HuaweiSpaceHistorySyncState | undefined = undefined;
     let confirmation: AiraHistoryRemoteWriteConfirmation | undefined = undefined;
     let confirmedRows = await this.readProjectionConfirmationRows(store, projection);
+    if (observedHeads !== undefined) {
+      this.assertUnchangedHeads(observedHeads, confirmedRows, projection.targetHeadRowId);
+    }
     if (!this.isHeadChecksumConfirmed(confirmedRows, projection)) {
       desired = await loadDesired();
       confirmation = await this.assertProjectionAndDesiredStateConfirmed(confirmedRows, projection, desired);
@@ -301,6 +393,9 @@ export class HuaweiSpaceHistoryRemoteStore {
     changedRowCount += cleanedLegacyRows;
     if (cleanedLegacyRows > 0) {
       confirmedRows = await this.readAllPhysicalRows(store);
+      if (observedHeads !== undefined) {
+        this.assertUnchangedHeads(observedHeads, confirmedRows, projection.targetHeadRowId);
+      }
       this.assertLegacyCleanupConfirmed(confirmedRows, projection);
       if (!this.isHeadChecksumConfirmed(confirmedRows, projection)) {
         desired = desired ?? await loadDesired();
@@ -328,43 +423,51 @@ export class HuaweiSpaceHistoryRemoteStore {
     }
     const decoded = await this.decodeRemoteState(rows);
     this.freshRows = rows;
+    this.freshRowsOwnDeviceOnly = false;
     this.freshLegacyRowIds = decoded.legacyRowIds;
     return decoded.state;
   }
 
   async writeState(
     state: HuaweiSpaceHistorySyncState,
-    skipCloudTransport: boolean = false
+    skipCloudTransport: boolean = false,
+    recoveringWrite: boolean = false
   ): Promise<HuaweiSpaceHistoryWriteResult> {
     this.assertConfigured();
     const store = await this.getStore();
     let stageStartedAt = Date.now();
-    const canReuseMirror = this.lastMirror !== undefined && this.freshRows !== undefined;
+    const packedRows = this.freshRows !== undefined && !this.freshRowsOwnDeviceOnly &&
+      (this.lastPackedRows?.byteLength ?? 0) > 0 ? this.lastPackedRows : undefined;
     const currentRows = await this.consumeFreshRows(store, skipCloudTransport);
     this.logStage('write-load-rows', stageStartedAt, `rows=${currentRows.length} skipCloud=${skipCloudTransport ? 1 : 0}`);
     stageStartedAt = Date.now();
-    const packedRows = this.lastPackedRows;
-    this.lastPackedRows = undefined;
-    const writePlan: AiraHistoryRemoteWritePlan = canReuseMirror && this.lastMirror !== undefined
-      ? this.planWriteFromMirror(this.lastMirror, state)
-      : await this.computeExecutor.planHuaweiHistoryRemoteWrite(
-        this.uid,
-        this.deviceId,
-        currentRows,
-        state,
-        packedRows
-      );
+    const writePlan: AiraHistoryRemoteWritePlan = await this.computeExecutor.planHuaweiHistoryRemoteWrite(
+      this.uid, this.deviceId, this.readableRows(currentRows), state, packedRows
+    );
     const projection = writePlan.projection;
+    if (recoveringWrite) {
+      // A staged replica may already contain our interrupted publication. The
+      // runner has merged cloud-first Heads and Blocks. Recheck the Heads again
+      // after planning; a concurrent update requires a new merge, never a replay
+      // of the previous local rows or an acknowledgement of that newer Head.
+      await this.runCloudSync(store, relationalStore.SyncMode.SYNC_MODE_CLOUD_FIRST, true,
+        [HUAWEI_SPACE_HISTORY_HEAD_TABLE]);
+      this.assertUnchangedHeads(currentRows, await this.readRawRows(store, HUAWEI_SPACE_HISTORY_HEAD_TABLE));
+      this.assertOwnRecoveryProjection(projection, currentRows);
+    }
     this.logStage(
       'write-plan',
       stageStartedAt,
       `upsert=${projection.rowsToUpsert.length} delete=${projection.rowIdsToDeleteBeforePublish.length}` +
-        ` reused=${canReuseMirror ? 1 : 0}`
+        ` reused=${packedRows !== undefined ? 1 : 0}`
     );
     stageStartedAt = Date.now();
     let changedRowCount = await this.stageProjection(store, projection, currentRows);
     this.logStage('write-stage', stageStartedAt, `changed=${changedRowCount}`);
-    if (changedRowCount > 0 && !skipCloudTransport) {
+    if (recoveringWrite) {
+      // Identical local rows do not prove their previous upload completed.
+      await this.runIncrementalCommitBarrier(store, [HUAWEI_SPACE_HISTORY_BLOCK_TABLE, HUAWEI_SPACE_HISTORY_HEAD_TABLE]);
+    } else if (changedRowCount > 0 && !skipCloudTransport) {
       stageStartedAt = Date.now();
       await this.runIncrementalCommitBarrier(store, this.changedCloudTables(projection));
       this.logStage('write-barrier', stageStartedAt, 'mode=time+cloud');
@@ -380,6 +483,7 @@ export class HuaweiSpaceHistoryRemoteStore {
     }
     stageStartedAt = Date.now();
     let confirmedRows = await this.readProjectionConfirmationRows(store, projection);
+    this.assertUnchangedHeads(currentRows, confirmedRows, projection.targetHeadRowId);
     this.logStage('write-reload', stageStartedAt, `rows=${confirmedRows.length}`);
     stageStartedAt = Date.now();
     let confirmation = await this.assertProjectionAndDesiredStateConfirmed(confirmedRows, projection, state);
@@ -389,6 +493,7 @@ export class HuaweiSpaceHistoryRemoteStore {
     changedRowCount += cleanedLegacyRows;
     if (cleanedLegacyRows > 0) {
       confirmedRows = await this.readAllPhysicalRows(store);
+      this.assertUnchangedHeads(currentRows, confirmedRows, projection.targetHeadRowId);
       this.assertLegacyCleanupConfirmed(confirmedRows, projection);
       confirmation = await this.assertProjectionAndDesiredStateConfirmed(confirmedRows, projection, state);
     }
@@ -405,9 +510,7 @@ export class HuaweiSpaceHistoryRemoteStore {
     skipCloudTransport: boolean = false
   ): Promise<HuaweiSpaceHistoryRow[]> {
     const rows = this.freshRowsOwnDeviceOnly ? undefined : this.freshRows;
-    this.freshRows = undefined;
-    this.freshRowsOwnDeviceOnly = false;
-    this.freshLegacyRowIds = [];
+    this.clearReplicaRead();
     if (rows !== undefined) {
       return rows;
     }
@@ -433,6 +536,57 @@ export class HuaweiSpaceHistoryRemoteStore {
     return this.readAllPhysicalRows(store);
   }
 
+  private assertOwnRecoveryProjection(
+    projection: AiraHistoryRemoteWriteProjection,
+    currentRows: HuaweiSpaceHistoryRow[]
+  ): void {
+    const prefix = this.deviceId + ':';
+    if (projection.targetDeviceId !== this.deviceId ||
+      projection.rowsToUpsert.some((row: HuaweiSpaceHistoryRow): boolean => !row.logicalId.startsWith(prefix))) {
+      throw new Error('华为云空间历史记录写入目标不一致，请重新同步。');
+    }
+    const removed = new Set<string>(projection.rowIdsToDeleteBeforePublish);
+    if (removed.size > 0) {
+      for (const row of currentRows) {
+        if (row.logicalId.startsWith(prefix)) {
+          removed.delete(row.rowId);
+        }
+      }
+    }
+    if (removed.size > 0) {
+      throw new Error('华为云空间历史记录清理目标不一致，请重新同步。');
+    }
+  }
+
+  // A matching target slot confirms only this device's publication. Advancing
+  // the account checkpoint to a different device's concurrent Head would skip
+  // its visits forever if the app stopped before another local mutation.
+  private assertUnchangedHeads(
+    observed: HuaweiSpaceHistoryRow[],
+    current: HuaweiSpaceHistoryRow[],
+    ownSlot: string = ''
+  ): void {
+    const expected = new Map<string, HuaweiSpaceHistoryRow>();
+    for (const row of observed) {
+      if (row.recordKind === 'snapshot_head' && row.rowId !== ownSlot) {
+        expected.set(row.rowId, row);
+      }
+    }
+    for (const row of current) {
+      if (row.recordKind !== 'snapshot_head' || row.rowId === ownSlot) {
+        continue;
+      }
+      const before = expected.get(row.rowId);
+      if (before === undefined || !this.samePhysicalRow(before, row)) {
+        throw new Error('华为云空间历史记录已更新，请重新同步。');
+      }
+      expected.delete(row.rowId);
+    }
+    if (expected.size > 0) {
+      throw new Error('华为云空间历史记录已更新，请重新同步。');
+    }
+  }
+
   private async assertProjectionAndDesiredStateConfirmed(
     confirmedRows: HuaweiSpaceHistoryRow[],
     projection: AiraHistoryRemoteWriteProjection,
@@ -449,7 +603,7 @@ export class HuaweiSpaceHistoryRemoteStore {
     const confirmation = await this.computeExecutor.confirmHuaweiHistoryRemoteWrite(
         this.uid,
         this.deviceId,
-        confirmedRows,
+        this.readableRows(confirmedRows),
         projection,
         desired
       );
@@ -618,25 +772,119 @@ export class HuaweiSpaceHistoryRemoteStore {
     }
   }
 
+  private async inspectDetachedHeads(
+    store: relationalStore.RdbStore, heads: HuaweiSpaceHistoryRow[], known: string, retainedAfter: number
+  ): Promise<void> {
+    this.detached = [];
+    this.detachedUntil = 0;
+    this.detachedSince = 0;
+    this.pendingAnchor = '';
+    if (retainedAfter <= 0 || known.length === 0 || heads.length < 2) {
+      return;
+    }
+    const now = Date.now();
+    const previous = known.startsWith('q1/') ? known.split('/') : [];
+    const checkpoint = previous.length === 5 ? previous[3] : known;
+    const codec = new HuaweiSpaceHistorySnapshotCodec(this.uid, this.deviceId);
+    const candidates = codec.detachedCandidates(heads, checkpoint, retainedAfter, now);
+    for (const candidate of candidates) {
+      // Even a single fragment means a partial publication, never an abandoned
+      // origin. Check only a projected key, without reading user history JSON.
+      const predicate = new relationalStore.RdbPredicates(HUAWEI_SPACE_HISTORY_BLOCK_TABLE);
+      predicate.equalTo('accountUid', this.uid);
+      predicate.beginsWith('logicalId', candidate.prefix);
+      const cursor = await store.queryWithoutRowCount(predicate, ['logicalId']);
+      try {
+        if (!cursor.goToNextRow()) {
+          this.detached.push(candidate);
+        }
+      } finally {
+        cursor.close();
+      }
+    }
+    if (this.detached.length === 0) {
+      return;
+    }
+    // The local-only q1 envelope keeps unconfirmed first publications separate
+    // from the verified v2 slots. A returning block, even without a new Head,
+    // invalidates the envelope. Never postpone a probe on ordinary writes.
+    this.pendingAnchor = this.detached[0].anchor;
+    if (this.pendingAnchor.length === 0) {
+      this.detached = [];
+      return;
+    }
+    this.detachedSince = now;
+    const since = Number(previous[4]);
+    if (previous[2] === this.detachedFingerprint() && checkpoint.startsWith('v2:') &&
+      Number.isSafeInteger(since) && since > 0 && since <= now) {
+      this.detachedSince = since;
+      const until = Number(previous[1]);
+      if (Number.isSafeInteger(until) && until > now && until <= now + DETACHED_RECHECK_MS &&
+        checkpoint === this.extractHeadChecksum(heads.filter((row: HuaweiSpaceHistoryRow): boolean =>
+          !this.detached.some((head: HuaweiHistoryDetachedHead): boolean => row.rowId === head.rowId)))) {
+        this.detachedUntil = until;
+      }
+    }
+  }
+
+  private detachedFingerprint(): string {
+    return this.detached.map((head: HuaweiHistoryDetachedHead): string => head.fingerprint).sort().join(',');
+  }
+
+  // Preserve the full physical view for concurrent-writer checks. Omit only
+  // individually verified detached Heads at the decoder and checkpoint boundaries.
+  private readableRows(rows: HuaweiSpaceHistoryRow[]): HuaweiSpaceHistoryRow[] {
+    if (!this.detachedUntil) {
+      return rows;
+    }
+    if (this.peekedHeadRows !== undefined) {
+      this.assertUnchangedHeads(this.peekedHeadRows, rows);
+    }
+    return rows.filter((row: HuaweiSpaceHistoryRow): boolean => {
+      if (row.recordKind === 'snapshot_head') {
+        return !this.detached.some((head: HuaweiHistoryDetachedHead): boolean => head.rowId === row.rowId);
+      }
+      if (this.detached.some((head: HuaweiHistoryDetachedHead): boolean => row.logicalId.startsWith(head.prefix))) {
+        throw new AiraHistoryMirrorDecodeError('华为云空间历史记录已更新，请重新同步。');
+      }
+      return true;
+    });
+  }
+
   private extractHeadChecksum(rows: HuaweiSpaceHistoryRow[]): string {
-    let bestChecksum = '';
-    let bestUpdatedAt = -1;
+    // Device clocks can disagree. A single maximum timestamp hides updates
+    // from every slower device. Keep a stable local key for all physical slots,
+    // using only row hashes, generations and state checksums. Old checkpoints
+    // miss once so the browser can revalidate them against the full replica.
+    const slots: string[] = [];
     for (let index = 0; index < rows.length; index += 1) {
       const row = rows[index];
       if (row.recordKind !== 'snapshot_head') {
         continue;
       }
+      if (this.detachedUntil && this.detached.some((head: HuaweiHistoryDetachedHead): boolean =>
+        head.rowId === row.rowId)) {
+        continue;
+      }
       try {
         const parsed = JSON.parse(row.data) as HuaweiSpaceHistoryHeadChecksum;
         const checksum = parsed.stateChecksum.trim();
-        if (checksum.length > 0 && row.updatedAt >= bestUpdatedAt) {
-          bestUpdatedAt = row.updatedAt;
-          bestChecksum = checksum;
+        if (checksum.length <= 0 || !Number.isSafeInteger(parsed.generation) || parsed.generation <= 0) {
+          return '';
         }
+        slots.push(`${row.rowId}:${parsed.generation}:${checksum}`);
       } catch (_error) {
+        return '';
       }
     }
-    return bestChecksum;
+    if (slots.length === 0) {
+      return '';
+    }
+    const key = 'v2:' + slots.sort().join('|');
+    if (!this.detachedUntil) {
+      return key;
+    }
+    return 'q1/' + this.detachedUntil + '/' + this.detachedFingerprint() + '/' + key + '/' + this.detachedSince;
   }
 
   private isHeadChecksumConfirmed(
@@ -687,31 +935,22 @@ export class HuaweiSpaceHistoryRemoteStore {
         packStartedAt,
         `bytes=${packed.byteLength} rows=${rows.length}`
       );
-      this.lastPackedRows = await AiraHistoryTaskpoolTransferCodec.copyBufferCooperatively(packed, this.rowReadThrottle);
       const decoded = await this.computeExecutor.decodePackedHuaweiHistoryRemoteState(
         this.uid,
         this.deviceId,
-        packed
+        packed,
+        this.pendingAnchor,
+        this.detached.reduce((max: number, head: HuaweiHistoryDetachedHead): number =>
+          Math.max(max, head.generatedAt), 0)
       );
-      this.lastMirror = undefined;
+      this.lastPackedRows = decoded.packedRows;
       AiraSyncJankProbe.endExtra('history_decode', startedAt, `rows=${rows.length} taskpool=1`);
       return decoded;
     } catch (error) {
-      this.lastMirror = undefined;
       this.lastPackedRows = undefined;
       AiraSyncJankProbe.endExtra('history_decode', startedAt, `rows=${rows.length} taskpool=0`);
       return this.rethrowDecodeError(error);
     }
-  }
-
-  private planWriteFromMirror(
-    mirror: HuaweiSpaceHistoryPhysicalMirror,
-    desired: HuaweiSpaceHistorySyncState
-  ): AiraHistoryRemoteWritePlan {
-    const codec = new HuaweiSpaceHistorySnapshotCodec(this.uid, this.deviceId);
-    return {
-      projection: AiraHistoryTaskpoolTransferCodec.leanProjection(codec.buildProjection(desired, mirror))
-    };
   }
 
   private rethrowDecodeError<T>(error: Object): T {
@@ -720,16 +959,36 @@ export class HuaweiSpaceHistoryRemoteStore {
       throw candidate instanceof Error ? candidate : new Error(JSON.stringify(error));
     }
     this.logStage('decode-failed', Date.now(), `reason=${error.message}`);
-    throw new Error('华为云空间历史记录快照不一致，已停止同步，请稍后重试。');
+    throw new AiraHistoryMirrorDecodeError('华为云空间历史记录快照不一致，已停止同步，请稍后重试。');
   }
 
-  private async syncBlocksAndReload(store: relationalStore.RdbStore): Promise<HuaweiSpaceHistoryRow[]> {
+  // The runner owns one store per run. Share only the read barrier, including
+  // its rejection. A full fallback must still read and validate all devices.
+  // A new Head probe or publication invalidates this barrier.
+  private refreshBlocksOnce(store: relationalStore.RdbStore): Promise<void> {
+    if (this.blockRefresh === undefined) {
+      this.blockRefresh = this.refreshBlocks(store);
+    }
+    return this.blockRefresh;
+  }
+
+  private async refreshBlocks(store: relationalStore.RdbStore): Promise<void> {
     await this.runCloudSync(
       store,
       relationalStore.SyncMode.SYNC_MODE_CLOUD_FIRST,
       true,
       [HUAWEI_SPACE_HISTORY_BLOCK_TABLE]
     );
+    if (this.detached.length > 0) {
+      // A full Blocks transfer can span other writers' publications. Confirm
+      // that the candidate and the anchor still describe the observed slots.
+      await this.runCloudSync(store, relationalStore.SyncMode.SYNC_MODE_CLOUD_FIRST, true,
+        [HUAWEI_SPACE_HISTORY_HEAD_TABLE]);
+    }
+  }
+
+  private async syncBlocksAndReload(store: relationalStore.RdbStore): Promise<HuaweiSpaceHistoryRow[]> {
+    await this.refreshBlocksOnce(store);
     return this.readAllPhysicalRows(store);
   }
 
@@ -738,11 +997,39 @@ export class HuaweiSpaceHistoryRemoteStore {
     return message.indexOf('incomplete') >= 0;
   }
 
-  private needsBlockCloudSync(rows: HuaweiSpaceHistoryRow[]): boolean {
+  // The journal is scoped to provider, account and client. A negative lookup
+  // cannot acknowledge any rows or suppress a changed Head or a staged write.
+  private async checkMissingBlock(store: relationalStore.RdbStore, task?: SyncRecoveryTask): Promise<void> {
+    const previous = task?.previous;
+    if (previous?.stage !== 'reading' || !previous.detail.startsWith('missing/')) {
+      return;
+    }
+    const parts = previous.detail.split('/');
+    const deadline = Number(parts[1]);
+    const now = Date.now();
+    if (parts.length < 4 || !Number.isSafeInteger(deadline) || deadline <= now ||
+      deadline > now + INCOMPLETE_RECHECK_MS || !/^h2:[0-9a-f]{64}$/.test(parts[2]) ||
+      parts.slice(3).join('/') !== this.lastHeadChecksum) {
+      return;
+    }
+    const predicate = new relationalStore.RdbPredicates(HUAWEI_SPACE_HISTORY_BLOCK_TABLE);
+    predicate.equalTo('accountUid', this.uid);
+    predicate.equalTo('rowId', parts[2]);
+    const result = await store.queryWithoutRowCount(predicate, ['rowId']);
+    try {
+      if (!result.goToNextRow()) {
+        throw new AiraHistoryMirrorDecodeError('华为云空间历史记录快照仍缺少数据，已暂停重复下载，稍后将自动重试。');
+      }
+    } finally {
+      result.close();
+    }
+  }
+
+  private needsBlockCloudSync(rows: HuaweiSpaceHistoryRow[], missing?: string[]): boolean {
     if (rows.length <= 0) {
       return false;
     }
-    return new HuaweiSpaceHistorySnapshotCodec(this.uid, this.deviceId).needsBlockCloudSync(rows);
+    return new HuaweiSpaceHistorySnapshotCodec(this.uid, this.deviceId).needsBlockCloudSync(rows, '', missing);
   }
 
   private needsOwnHeadComplete(rows: HuaweiSpaceHistoryRow[]): boolean {

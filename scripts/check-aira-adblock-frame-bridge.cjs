@@ -37,8 +37,9 @@ function productionSection(start, end) {
   return hostSource.slice(startOffset, endOffset);
 }
 const { HostedWebNodeNativeBridge, buildTrackedHostedWebNodeConfig, registeredMethods } = evaluate(
+  'const AIRA_VIDEO_TAKEOVER_ENABLED = true;\n' +
   'const HOSTED_WEB_NODE_NOOP_USER_SCRIPT_BRIDGE = {};\n' +
-  productionSection('const HOSTED_WEB_NATIVE_BRIDGE_METHODS:', 'const HOSTED_WEB_NATIVE_BRIDGE_ALIAS_SCRIPT:') +
+  productionSection('const HOSTED_WEB_NATIVE_BRIDGE_METHODS:', 'const HOSTED_WEB_VIDEO_NATIVE_BRIDGE_METHODS:') +
   productionSection('class HostedWebNodeNativeBridge {', 'const HOSTED_WEB_NODE_NOOP_NATIVE_BRIDGE:') +
   productionSection('function buildTrackedHostedWebNodeConfig(', 'function resolveHostedWebNestedScrollOptions(') +
   '\nmodule.exports = { HostedWebNodeNativeBridge, buildTrackedHostedWebNodeConfig, ' +
@@ -74,6 +75,25 @@ test('the registered synchronous method passes the actual caller frame instead o
   const payload = JSON.stringify({ pageUrl: 'https://stale.example/start', classes: ['ad'] });
   assert.equal(f.bridge.adBlockCosmeticQuery(payload), '{"cssSelectors":[".ad"]}');
   assert.deepEqual(f.queries, [{ tabId: 'tab', frameUrl: 'https://destination.example/article', payloadJson: payload }]);
+});
+
+test('registered ad-block reports go to the current tab and stop after release', () => {
+  const f = fixture();
+  const reports = [];
+  f.bridge.bind({ ...f.config, callbacks: {
+    onAdBlockCosmeticHidden: (id, data) => reports.push([id, 'cosmetic', data]),
+    onAdBlockManualHidden: (id, data) => reports.push([id, 'manual', data])
+  } });
+  const send = () => {
+    for (const method of ['adBlockCosmeticHidden', 'adBlockManualHidden']) {
+      assert.ok(registeredMethods.includes(method));
+      f.bridge[method]('{"count":1}');
+    }
+  };
+  send();
+  f.bridge.unbind();
+  send();
+  assert.deepEqual(reports, [['tab', 'cosmetic', '{"count":1}'], ['tab', 'manual', '{"count":1}']]);
 });
 
 test('unbound and released bridges cannot call the engine or read a retired controller', () => {

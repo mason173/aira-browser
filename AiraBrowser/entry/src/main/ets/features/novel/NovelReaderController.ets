@@ -3,6 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { resolveAppResourceText } from '../../core/resources/AppResourceText';
 import { BrowserRuntimeLifecyclePort } from '../../services/web/BrowserRuntimeLifecyclePort';
 import { NovelExtractionService } from '../../services/novel/NovelExtractionService';
+import { NOVEL_DETECTION_RESTRICTED, NovelDetectionSignal } from '../../services/novel/NovelDetectionProbe';
 import {
   COMIC_CHAPTER_AUTHENTICATION_REQUIRED_ERROR,
   ComicChapterAcquisitionEngine,
@@ -256,7 +257,8 @@ type NovelReaderSnapshotEvent = NovelReentryClearedEvent | NovelOpeningStartedEv
   NovelTopPromptChangedEvent;
 
 export interface NovelExtractionPort {
-  detectNovelPage(controller: webview.WebviewController, pageUrl: string): Promise<string>;
+  probeAutomaticPage(controller: webview.WebviewController, pageUrl: string): Promise<NovelDetectionSignal>;
+  detectNovelPage(controller: webview.WebviewController, pageUrl: string, automatic?: boolean): Promise<string>;
   extractBookOverview(controller: webview.WebviewController, pageUrl: string): Promise<NovelBookOverview>;
   extractCurrent(controller: webview.WebviewController, pageUrl: string): Promise<NovelChapterExtract>;
   fetchCatalog(
@@ -471,6 +473,12 @@ export class NovelReaderController implements NovelReaderSessionOperations {
     return policy.spaRouteReprobeEnabled && policy.strategyIds.indexOf('dom_evidence_v1') >= 0;
   }
 
+  cancelAutomaticDetection(): void {
+    this.cancelAutoDetectionRetry();
+    this.autoDetectionGeneration += 1;
+    this.lastAutoIdentity = '';
+  }
+
   shouldAttemptAutoDetection(identity: string): boolean {
     if (this.readingSessionState.snapshot().phase === 'suspended') {
       return false;
@@ -621,14 +629,18 @@ export class NovelReaderController implements NovelReaderSessionOperations {
     }
     this.autoDetectionProbeRuns += 1;
     try {
-      const openedCachedChapter: boolean = await this.tryOpenCachedChapter(
-        controller,
-        request,
-        autoIdentity,
-        detectionGeneration,
-        bookshelfBook
-      );
-      if (openedCachedChapter) {
+      if (!this.isAutoDetectionRequestCurrent(controller, request, autoIdentity, detectionGeneration)) {
+        return;
+      }
+      const signal = await this.extractionService.probeAutomaticPage(controller, request.pageUrl);
+      if (signal === 'restricted' ||
+        !this.isAutoDetectionRequestCurrent(controller, request, autoIdentity, detectionGeneration)) {
+        return;
+      }
+      // An exact cache hit can still open before a dynamic page renders its chapter.
+      if (this.autoDetectionProbeRuns === 1 && await this.tryOpenCachedChapter(
+        controller, request, autoIdentity, detectionGeneration, bookshelfBook
+      )) {
         return;
       }
       const currentBeforeDetection: boolean =
@@ -636,9 +648,23 @@ export class NovelReaderController implements NovelReaderSessionOperations {
       if (!currentBeforeDetection) {
         return;
       }
-      const type: NovelDetectedPageType = this.normalizeDetectedPageType(
-        await this.extractionService.detectNovelPage(controller, request.pageUrl)
-      );
+      if (signal === 'none') {
+        if (this.autoDetectionProbeRuns >= 2) {
+          this.autoSuppressed = true;
+          return;
+        }
+        // With no evidence give dynamic content one later chance, skipping the fast retry.
+        if (policy.retryDelaysMs.length > 1) {
+          this.autoDetectionNextRetryIndex = 1;
+        }
+        this.scheduleAutoDetectionRetry(request, autoIdentity, detectionGeneration, bookshelfBook);
+        return;
+      }
+      const detection = await this.extractionService.detectNovelPage(controller, request.pageUrl, true);
+      if (detection === NOVEL_DETECTION_RESTRICTED) {
+        return;
+      }
+      const type: NovelDetectedPageType = this.normalizeDetectedPageType(detection);
       const currentAfterDetection: boolean =
         this.isAutoDetectionRequestCurrent(controller, request, autoIdentity, detectionGeneration);
       if (!currentAfterDetection) {
@@ -702,9 +728,11 @@ export class NovelReaderController implements NovelReaderSessionOperations {
     const delayMs: number = policy.retryDelaysMs[this.autoDetectionNextRetryIndex];
     this.autoDetectionNextRetryIndex += 1;
     this.autoDetectionRetryTimer = setTimeout((): void => {
+      if (detectionGeneration !== this.autoDetectionGeneration || autoIdentity !== this.lastAutoIdentity) {
+        return;
+      }
       this.autoDetectionRetryTimer = -1;
-      if (this.snapshot.visible || this.autoSuppressed ||
-        detectionGeneration !== this.autoDetectionGeneration || autoIdentity !== this.lastAutoIdentity) {
+      if (this.snapshot.visible || this.autoSuppressed) {
         return;
       }
       void this.autoDetectAndOpen(request, autoIdentity, bookshelfBook);

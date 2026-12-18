@@ -1,3 +1,4 @@
+import { AiraSyncSnapshotJson } from '../../services/sync/AiraSyncSnapshotJson';
 import { preferences } from '@kit.ArkData';
 import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
 import {
@@ -19,6 +20,7 @@ export class PersonalizationSyncConfigStore {
   private config: PersonalizationSyncConfig = createDefaultPersonalizationSyncConfig();
   private initializationPromise?: Promise<PersonalizationSyncConfig>;
   private initialized: boolean = false;
+  private mutationTail: Promise<void> = Promise.resolve();
 
   async initialize(): Promise<PersonalizationSyncConfig> {
     if (this.initialized) {
@@ -26,12 +28,12 @@ export class PersonalizationSyncConfigStore {
     }
     if (this.initializationPromise === undefined) {
       this.initializationPromise = this.getStore()
-        .then((store: preferences.Preferences) => {
-          const storedValue = String(store.getSync(SETTINGS_KEY, ''));
-          const parsedConfig = this.parseConfig(storedValue);
+        .then(async (store: preferences.Preferences): Promise<PersonalizationSyncConfig> => {
+          const storedValue = String(await store.get(SETTINGS_KEY, ''));
+          const parsedConfig = await this.parseConfig(storedValue);
           this.config = this.normalizeConfig(parsedConfig);
           if (storedValue.trim().length === 0) {
-            void this.persistConfig(this.config);
+            await this.persistConfig(this.config);
           }
           this.initialized = true;
           return this.getConfig();
@@ -53,36 +55,38 @@ export class PersonalizationSyncConfigStore {
     enabled: boolean,
     updatedAt: number = Date.now()
   ): Promise<PersonalizationSyncConfig> {
-    await this.initialize();
-    const nextItems = this.config.items.map((item: PersonalizationSyncItemSetting): PersonalizationSyncItemSetting => {
-      return {
-        id: item.id,
-        enabled: item.id === id ? enabled : item.enabled,
-        updatedAt: item.id === id ? this.normalizeTimestamp(updatedAt, Date.now()) : item.updatedAt
-      };
-    });
-    return this.persistConfig({
-      items: nextItems,
-      sections: this.config.sections,
-      deletions: this.config.deletions,
-      lastSyncAt: this.config.lastSyncAt,
-      updatedAt: Date.now()
+    return this.enqueueMutation(async (): Promise<PersonalizationSyncConfig> => {
+      const nextItems = this.config.items.map((item: PersonalizationSyncItemSetting): PersonalizationSyncItemSetting => {
+        return {
+          id: item.id,
+          enabled: item.id === id ? enabled : item.enabled,
+          updatedAt: item.id === id ? this.normalizeTimestamp(updatedAt, Date.now()) : item.updatedAt
+        };
+      });
+      return this.persistConfig({
+        items: nextItems,
+        sections: this.config.sections,
+        deletions: this.config.deletions,
+        lastSyncAt: this.config.lastSyncAt,
+        updatedAt: Date.now()
+      });
     });
   }
 
   async saveSectionStates(
     sections: PersonalizationSyncSectionState[],
     syncedAt: number = Date.now(),
-    deletions?: PersonalizationSyncDeletionState[]
+    deletions?: PersonalizationSyncDeletionState[],
+    assertCurrent?: () => void
   ): Promise<PersonalizationSyncConfig> {
-    await this.initialize();
-    const nextSections = this.normalizeSectionStates(sections);
-    return this.persistConfig({
-      items: this.config.items,
-      sections: nextSections,
-      deletions: this.normalizeDeletionStates(deletions ?? this.config.deletions),
-      lastSyncAt: syncedAt,
-      updatedAt: syncedAt
+    return this.enqueueMutation(async (): Promise<PersonalizationSyncConfig> => {
+      return this.persistConfig({
+        items: this.config.items,
+        sections: sections,
+        deletions: deletions ?? this.config.deletions,
+        lastSyncAt: syncedAt,
+        updatedAt: syncedAt
+      }, assertCurrent);
     });
   }
 
@@ -91,26 +95,27 @@ export class PersonalizationSyncConfigStore {
     itemId: string,
     deletedAt: number = Date.now()
   ): Promise<PersonalizationSyncConfig> {
-    await this.initialize();
-    const normalizedId = itemId.trim();
-    if (normalizedId.length <= 0) {
-      return this.getConfig();
-    }
-    const nextDeletedAt = this.normalizeTimestamp(deletedAt, Date.now());
-    const nextDeletions = this.config.deletions.filter((value: PersonalizationSyncDeletionState): boolean => {
-      return value.sectionId !== sectionId || value.id !== normalizedId;
-    });
-    nextDeletions.push({
-      sectionId: sectionId,
-      id: normalizedId,
-      deletedAt: nextDeletedAt
-    });
-    return this.persistConfig({
-      items: this.config.items,
-      sections: this.config.sections,
-      deletions: nextDeletions,
-      lastSyncAt: this.config.lastSyncAt,
-      updatedAt: Date.now()
+    return this.enqueueMutation(async (): Promise<PersonalizationSyncConfig> => {
+      const normalizedId = itemId.trim();
+      if (normalizedId.length <= 0) {
+        return this.getConfig();
+      }
+      const nextDeletedAt = this.normalizeTimestamp(deletedAt, Date.now());
+      const nextDeletions = this.config.deletions.filter((value: PersonalizationSyncDeletionState): boolean => {
+        return value.sectionId !== sectionId || value.id !== normalizedId;
+      });
+      nextDeletions.push({
+        sectionId: sectionId,
+        id: normalizedId,
+        deletedAt: nextDeletedAt
+      });
+      return this.persistConfig({
+        items: this.config.items,
+        sections: this.config.sections,
+        deletions: nextDeletions,
+        lastSyncAt: this.config.lastSyncAt,
+        updatedAt: Date.now()
+      });
     });
   }
 
@@ -118,22 +123,40 @@ export class PersonalizationSyncConfigStore {
     return this.config.sections.find((section: PersonalizationSyncSectionState) => section.id === id);
   }
 
-  private async persistConfig(config: PersonalizationSyncConfig): Promise<PersonalizationSyncConfig> {
+  // Derive each mutation from the last durable state. Async encoding and flushing can span a
+  // user toggle or deletion, which must not be overwritten by a slower outstanding write.
+  private enqueueMutation(operation: () => Promise<PersonalizationSyncConfig>): Promise<PersonalizationSyncConfig> {
+    const mutation = this.mutationTail.then(async (): Promise<PersonalizationSyncConfig> => {
+      if (!this.initialized) {
+        await this.initialize();
+      }
+      return operation();
+    });
+    this.mutationTail = mutation.then((): void => {}, (): void => {});
+    return mutation;
+  }
+
+  private async persistConfig(
+    config: PersonalizationSyncConfig,
+    assertCurrent?: () => void
+  ): Promise<PersonalizationSyncConfig> {
     const nextConfig = this.normalizeConfig(config);
     const store = await this.getStore();
-    store.putSync(SETTINGS_KEY, JSON.stringify(nextConfig));
-    store.flushSync();
+    const encoded = await AiraSyncSnapshotJson.stringify(nextConfig);
+    assertCurrent?.();
+    await store.put(SETTINGS_KEY, encoded);
+    await store.flush();
     this.config = nextConfig;
     this.initialized = true;
     return this.getConfig();
   }
 
-  private parseConfig(value: string): PersonalizationSyncConfig | undefined {
+  private async parseConfig(value: string): Promise<PersonalizationSyncConfig | undefined> {
     if (value.trim().length <= 0) {
       return undefined;
     }
     try {
-      return JSON.parse(value) as PersonalizationSyncConfig;
+      return await AiraSyncSnapshotJson.parse<PersonalizationSyncConfig>(value);
     } catch (_error) {
       return undefined;
     }

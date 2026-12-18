@@ -17,6 +17,7 @@ import { BrowserHomePageStyle } from './HomePagePresentationSettingsModels';
 import { WallpaperMode } from './WallpaperModels';
 
 export const PERSONALIZATION_SYNC_SCHEMA_VERSION: number = 2;
+export const PERSONALIZATION_FOLDER_SCHEMA_VERSION: number = 3;
 
 export type PersonalizationSyncItemId =
   | 'home_shortcuts'
@@ -90,6 +91,19 @@ export interface PersonalizationHomeShortcutsPayload {
   scenarios: ShortcutScenarioRecord[];
   shortcuts: ShortcutRecord[];
   orders: PersonalizationHomeShortcutOrder[];
+}
+
+// Older clients wrote v3 only when the final home section carried folder data,
+// including deleted containers. Keep ordinary snapshots readable by v2 clients.
+export function hasHomeShortcutFolderData(payload: PersonalizationHomeShortcutsPayload): boolean {
+  return Array.isArray(payload?.shortcuts) && payload.shortcuts.some((item: ShortcutRecord): boolean =>
+    item?.kind === 'folder' || item?.parentId !== undefined || item?.folderDisplayMode !== undefined);
+}
+
+export function resolvePersonalizationSchemaVersion(sections: Record<string, PersonalizationSyncSection>): number {
+  const home = sections.home_shortcuts;
+  return home !== undefined && hasHomeShortcutFolderData(home.payload as PersonalizationHomeShortcutsPayload)
+    ? PERSONALIZATION_FOLDER_SCHEMA_VERSION : PERSONALIZATION_SYNC_SCHEMA_VERSION;
 }
 
 export interface PersonalizationHomeShortcutOrder {

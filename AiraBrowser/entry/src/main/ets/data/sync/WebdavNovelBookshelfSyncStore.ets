@@ -8,15 +8,14 @@ import {
   NovelBookshelfSyncSnapshot,
   NovelBookshelfSyncWriteResult
 } from '../../common/models/NovelBookshelfSyncModels';
-import { NovelBookshelfSyncSnapshotService } from '../../services/sync/NovelBookshelfSyncSnapshotService';
+import { NovelBookshelfSyncComputeExecutor } from '../../services/sync/NovelBookshelfSyncComputeExecutor';
 import { WebdavConditionalJsonSnapshotStore } from './WebdavConditionalJsonSnapshotStore';
 
 const NOVEL_BOOKSHELF_WEBDAV_ROOT: string = 'aira/g2/personalization';
 const NOVEL_BOOKSHELF_WEBDAV_FILE: string = `${NOVEL_BOOKSHELF_WEBDAV_ROOT}/novel-bookshelf.json`;
 
 export class WebdavNovelBookshelfSyncStore implements NovelBookshelfSyncRemoteStore {
-  private readonly snapshotService: NovelBookshelfSyncSnapshotService =
-    new NovelBookshelfSyncSnapshotService();
+  private readonly compute: NovelBookshelfSyncComputeExecutor = new NovelBookshelfSyncComputeExecutor();
   private readonly store: WebdavConditionalJsonSnapshotStore<NovelBookshelfSyncSnapshot>;
 
   constructor(config: AiraSyncWebdavConfig) {
@@ -26,14 +25,15 @@ export class WebdavNovelBookshelfSyncStore implements NovelBookshelfSyncRemoteSt
       sourceLabel: 'WebDAV ',
       operationLabel: '小说书架同步',
       writeConflictError: NOVEL_BOOKSHELF_SYNC_WRITE_CONFLICT,
-      parse: (payload: string, sourceLabel: string): NovelBookshelfSyncSnapshot => {
-        let snapshot: NovelBookshelfSyncSnapshot;
+      parse: async (payload: string, sourceLabel: string): Promise<NovelBookshelfSyncSnapshot> => {
         try {
-          snapshot = JSON.parse(payload) as NovelBookshelfSyncSnapshot;
-        } catch (_error) {
-          throw new Error(`${sourceLabel}小说书架同步快照无法解析。`);
+          return await this.compute.parse(payload, sourceLabel);
+        } catch (error) {
+          if (error instanceof SyntaxError) {
+            throw new Error(`${sourceLabel}小说书架同步快照无法解析。`);
+          }
+          throw new Error((error as Error).message ?? `${sourceLabel}小说书架同步快照无法解析。`);
         }
-        return this.snapshotService.validate(snapshot, sourceLabel);
       }
     });
   }

@@ -1,5 +1,6 @@
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
+import { AiraSyncCooperativeThrottle } from '../../services/sync/AiraSyncWorkThrottleService';
 import {
   AIRA_BOOKMARK_HISTORY_VERSION,
   AIRA_SYNC_SCHEMA_VERSION,
@@ -202,36 +203,7 @@ export class HuaweiSpaceBookmarkBlockCodec {
     };
     const orderPartsByLogicalKey = new Map<string, HuaweiSpaceBookmarkOrderPartData[]>();
     records.forEach((record: HuaweiSpaceBookmarkChunkRecordData): void => {
-      if (record.p !== partition) {
-        return;
-      }
-      if (record.k === 'folder') {
-        const value = this.parseFolder(record.d);
-        if (value.id !== record.i) {
-          throw new Error('华为云空间书签文件夹逻辑键不匹配。');
-        }
-        dataSet.bookmarkFolders.push(value);
-      } else if (record.k === 'item') {
-        const value = this.parseItem(record.d);
-        if (value.id !== record.i) {
-          throw new Error('华为云空间书签条目逻辑键不匹配。');
-        }
-        dataSet.bookmarkItems.push(value);
-      } else if (record.k === 'orderPart') {
-        const value = this.parseOrderPart(record.d);
-        if (this.buildOrderPartLogicalKey(value) !== record.i || value.partIndex !== record.s) {
-          throw new Error('华为云空间书签排序逻辑键不匹配。');
-        }
-        const parts = orderPartsByLogicalKey.get(record.i) ?? [];
-        parts.push(value);
-        orderPartsByLogicalKey.set(record.i, parts);
-      } else {
-        const value = this.parseTombstone(record.d);
-        if (this.buildTombstoneLogicalKey(value) !== record.i) {
-          throw new Error('华为云空间书签墓碑逻辑键不匹配。');
-        }
-        dataSet.tombstones.push(value);
-      }
+      this.appendDataSetRecord(record, partition, dataSet, orderPartsByLogicalKey);
     });
     Array.from(orderPartsByLogicalKey.keys()).sort().forEach((logicalKey: string): void => {
       const parts = orderPartsByLogicalKey.get(logicalKey) ?? [];
@@ -249,6 +221,80 @@ export class HuaweiSpaceBookmarkBlockCodec {
     dataSet.tombstones.sort((left: AiraSyncTombstone, right: AiraSyncTombstone): number => {
       return this.buildTombstoneLogicalKey(left).localeCompare(this.buildTombstoneLogicalKey(right));
     });
+    return dataSet;
+  }
+
+  private appendDataSetRecord(
+    record: HuaweiSpaceBookmarkChunkRecordData,
+    partition: HuaweiSpaceBookmarkPartition,
+    dataSet: AiraSyncBookmarkDataSet,
+    orderPartsByLogicalKey: Map<string, HuaweiSpaceBookmarkOrderPartData[]>
+  ): void {
+    if (record.p !== partition) {
+      return;
+    }
+    if (record.k === 'folder') {
+      const value = this.parseFolder(record.d);
+      if (value.id !== record.i) {
+        throw new Error('华为云空间书签文件夹逻辑键不匹配。');
+      }
+      dataSet.bookmarkFolders.push(value);
+    } else if (record.k === 'item') {
+      const value = this.parseItem(record.d);
+      if (value.id !== record.i) {
+        throw new Error('华为云空间书签条目逻辑键不匹配。');
+      }
+      dataSet.bookmarkItems.push(value);
+    } else if (record.k === 'orderPart') {
+      const value = this.parseOrderPart(record.d);
+      if (this.buildOrderPartLogicalKey(value) !== record.i || value.partIndex !== record.s) {
+        throw new Error('华为云空间书签排序逻辑键不匹配。');
+      }
+      const parts = orderPartsByLogicalKey.get(record.i) ?? [];
+      parts.push(value);
+      orderPartsByLogicalKey.set(record.i, parts);
+    } else {
+      const value = this.parseTombstone(record.d);
+      if (this.buildTombstoneLogicalKey(value) !== record.i) {
+        throw new Error('华为云空间书签墓碑逻辑键不匹配。');
+      }
+      dataSet.tombstones.push(value);
+    }
+  }
+
+  async buildDataSetCooperatively(
+    records: HuaweiSpaceBookmarkChunkRecordData[],
+    partition: HuaweiSpaceBookmarkPartition,
+    throttle: AiraSyncCooperativeThrottle
+  ): Promise<AiraSyncBookmarkDataSet> {
+    const dataSet: AiraSyncBookmarkDataSet = {
+      bookmarkFolders: [], bookmarkItems: [], bookmarkOrders: [], tombstones: []
+    };
+    const orders = new Map<string, HuaweiSpaceBookmarkOrderPartData[]>();
+    for (let index = 0; index < records.length; index += 1) {
+      this.appendDataSetRecord(records[index], partition, dataSet, orders);
+      if ((index + 1) % 16 === 0) {
+        await throttle.afterBatchItem(index + 1);
+      }
+    }
+    const keys = await this.sortCooperatively(Array.from(orders.keys()),
+      (left: string, right: string): number => left === right ? 0 : (left < right ? -1 : 1), throttle);
+    for (const key of keys) {
+      dataSet.bookmarkOrders.push(this.materializeOrderParts(key, orders.get(key) ?? []));
+      await throttle.afterBatchItem(dataSet.bookmarkOrders.length);
+    }
+    dataSet.bookmarkFolders = await this.sortCooperatively(dataSet.bookmarkFolders,
+      (left: AiraSyncBookmarkFolderEntity, right: AiraSyncBookmarkFolderEntity): number =>
+        left.id.localeCompare(right.id), throttle);
+    dataSet.bookmarkItems = await this.sortCooperatively(dataSet.bookmarkItems,
+      (left: AiraSyncBookmarkItemEntity, right: AiraSyncBookmarkItemEntity): number =>
+        left.id.localeCompare(right.id), throttle);
+    dataSet.bookmarkOrders = await this.sortCooperatively(dataSet.bookmarkOrders,
+      (left: AiraSyncBookmarkOrder, right: AiraSyncBookmarkOrder): number =>
+        this.buildOrderLogicalKey(left).localeCompare(this.buildOrderLogicalKey(right)), throttle);
+    dataSet.tombstones = await this.sortCooperatively(dataSet.tombstones,
+      (left: AiraSyncTombstone, right: AiraSyncTombstone): number =>
+        this.buildTombstoneLogicalKey(left).localeCompare(this.buildTombstoneLogicalKey(right)), throttle);
     return dataSet;
   }
 
@@ -333,6 +379,32 @@ export class HuaweiSpaceBookmarkBlockCodec {
   }
 
   parseChunk(storageEpoch: number, chunkId: string, encoded: string): HuaweiSpaceBookmarkChunk {
+    const chunk = this.decodeChunk(storageEpoch, chunkId, encoded);
+    let previousKey = '';
+    for (let index = 0; index < chunk.records.length; index += 1) {
+      previousKey = this.validateChunkRecord(chunk, index, previousKey);
+    }
+    return this.requireCanonicalChunk(chunk);
+  }
+
+  async parseChunkCooperatively(
+    storageEpoch: number,
+    chunkId: string,
+    encoded: string,
+    throttle: AiraSyncCooperativeThrottle
+  ): Promise<HuaweiSpaceBookmarkChunk> {
+    const chunk = this.decodeChunk(storageEpoch, chunkId, encoded);
+    let previousKey = '';
+    for (let index = 0; index < chunk.records.length; index += 1) {
+      previousKey = this.validateChunkRecord(chunk, index, previousKey);
+      // Bucket validation hashes each record independently of the outer chunk
+      // hash. Waiting for a whole query batch would tie up the UI thread.
+      await throttle.afterBatchItem(index + 1);
+    }
+    return this.requireCanonicalChunk(chunk);
+  }
+
+  private decodeChunk(storageEpoch: number, chunkId: string, encoded: string): HuaweiSpaceBookmarkChunk {
     this.assertEncodedSize(encoded, HUAWEI_SPACE_BOOKMARK_MAX_PAGE_JSON_BYTES, 'chunk');
     const value = this.parseObject(encoded, 'chunk') as HuaweiSpaceBookmarkChunkData;
     if (this.requireNonNegativeInteger(value.formatVersion, 'formatVersion') !== HUAWEI_SPACE_BOOKMARK_FORMAT_VERSION) {
@@ -344,22 +416,25 @@ export class HuaweiSpaceBookmarkBlockCodec {
     if (!Array.isArray(value.records) || value.records.length <= 0) {
       throw new Error('华为云空间书签 chunk 记录集合无效。');
     }
-    const records: HuaweiSpaceBookmarkChunkRecordData[] = [];
-    let previousKey = '';
-    value.records.forEach((candidate: HuaweiSpaceBookmarkChunkRecordData, index: number): void => {
-      const record = this.parseChunkRecord(candidate);
-      const key = this.buildStableRecordKey(record);
-      if (this.resolveBucketIndex(record) !== bucketIndex || this.resolveRecordLane(record) !== lane ||
-        (index > 0 && previousKey.localeCompare(key) >= 0)) {
-        throw new Error('华为云空间书签 chunk 分桶或排序无效。');
-      }
-      previousKey = key;
-      records.push(record);
-    });
-    if (this.encodeChunk(bucketIndex, lane, segmentIndex, records) !== encoded) {
+    return { chunkId, storageEpoch, bucketIndex, lane, segmentIndex, records: value.records, encoded };
+  }
+
+  private validateChunkRecord(chunk: HuaweiSpaceBookmarkChunk, index: number, previousKey: string): string {
+    const record = this.parseChunkRecord(chunk.records[index]);
+    const key = this.buildStableRecordKey(record);
+    if (this.resolveBucketIndex(record) !== chunk.bucketIndex || this.resolveRecordLane(record) !== chunk.lane ||
+      (index > 0 && previousKey.localeCompare(key) >= 0)) {
+      throw new Error('华为云空间书签 chunk 分桶或排序无效。');
+    }
+    chunk.records[index] = record;
+    return key;
+  }
+
+  private requireCanonicalChunk(chunk: HuaweiSpaceBookmarkChunk): HuaweiSpaceBookmarkChunk {
+    if (this.encodeChunk(chunk.bucketIndex, chunk.lane, chunk.segmentIndex, chunk.records) !== chunk.encoded) {
       throw new Error('华为云空间书签 chunk 不是规范编码。');
     }
-    return { chunkId, storageEpoch, bucketIndex, lane, segmentIndex, records, encoded };
+    return chunk;
   }
 
   isManifestPhysicallyComplete(
@@ -618,6 +693,65 @@ export class HuaweiSpaceBookmarkBlockCodec {
       return left.key.localeCompare(right.key);
     });
     return decorated.map((entry: SortableChunkRecord): HuaweiSpaceBookmarkChunkRecordData => entry.record);
+  }
+
+  async sortRecordsCooperatively(
+    records: HuaweiSpaceBookmarkChunkRecordData[],
+    throttle: AiraSyncCooperativeThrottle
+  ): Promise<HuaweiSpaceBookmarkChunkRecordData[]> {
+    const decorated: SortableChunkRecord[] = [];
+    for (let index = 0; index < records.length; index += 1) {
+      const record = records[index];
+      decorated.push({ key: this.buildStableRecordKey(record), record: record });
+      if (decorated.length % 128 === 0) {
+        await throttle.afterBatchItem(decorated.length);
+      }
+    }
+    const ordered = await this.sortCooperatively(decorated,
+      (left: SortableChunkRecord, right: SortableChunkRecord): number => left.key.localeCompare(right.key), throttle);
+    return ordered.map((entry: SortableChunkRecord): HuaweiSpaceBookmarkChunkRecordData => entry.record);
+  }
+
+  // Keep native sorts small, then merge adjacent runs stably with the same
+  // comparator used by the synchronous codec. The wire ordering is unchanged.
+  private async sortCooperatively<T>(
+    values: T[],
+    compare: (left: T, right: T) => number,
+    throttle: AiraSyncCooperativeThrottle
+  ): Promise<T[]> {
+    const runSize = 128;
+    if (values.length <= runSize) {
+      return values.sort(compare);
+    }
+    let current: T[] = [];
+    for (let index = 0; index < values.length; index += runSize) {
+      const run = values.slice(index, index + runSize).sort(compare);
+      for (const value of run) {
+        current.push(value);
+      }
+      await throttle.afterBatchItem(current.length);
+    }
+    for (let size = runSize; size < current.length; size *= 2) {
+      const next: T[] = [];
+      for (let base = 0; base < current.length; base += size * 2) {
+        const end = Math.min(base + size * 2, current.length);
+        const middle = Math.min(base + size, end);
+        let left = base;
+        let right = middle;
+        while (left < middle || right < end) {
+          if (right >= end || (left < middle && compare(current[left], current[right]) <= 0)) {
+            next.push(current[left++]);
+          } else {
+            next.push(current[right++]);
+          }
+          if (next.length % runSize === 0) {
+            await throttle.afterBatchItem(next.length);
+          }
+        }
+      }
+      current = next;
+    }
+    return current;
   }
 
   private appendDataSetRecords(

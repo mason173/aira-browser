@@ -140,14 +140,20 @@ if [ "${failures}" -eq 0 ]; then
     "this\.freshMirror" \
     "ordinary Huawei History reads must not retain the duplicated complete physical mirror"
   require_pattern "${COMPUTE_REL}" \
-    "new HuaweiSpaceHistorySnapshotCodec\(uid, deviceId\)\.decodeRows\(rows, now\)" \
+    "new HuaweiSpaceHistorySnapshotCodec\(uid, deviceId\)\.decodeRows\(rows, now, true, anchor, detachedAt\)" \
     "Huawei History compute must strictly decode the complete physical mirror"
   require_pattern "${COMPUTE_REL}" \
-    "state: mirror\.state" \
-    "the bounded remote-state decoder must return only the validated logical state"
+    "stateBuffer: AiraHistoryTaskpoolTransferCodec\.encodeState\(mirror\.state\)" \
+    "the worker must return validated logical History as framed records"
   require_pattern "${COMPUTE_REL}" \
-    "estimateHuaweiHistoryRowsTransferBytes\(rows, this\.cooperativeThrottle\)" \
-    "the bounded remote-state decoder must preflight one serialized transfer direction"
+    "packedRows: outcome\.rowBuffer" \
+    "writes must use the buffer returned by the worker after the input is detached"
+  require_pattern "${REMOTE_REL}" \
+    "this\.lastPackedRows = decoded\.packedRows" \
+    "the remote store must reuse the worker-returned physical replica"
+  reject_pattern "${REMOTE_REL}" \
+    "copyBufferCooperatively\(packed" \
+    "remote decoding must not retain a second packed copy of the whole mirror"
   require_pattern "${COMPUTE_REL}" \
     "task\.setTransferList\(\[rowBuffer\]\)" \
     "bounded H1 rows must enter TaskPool through one zero-copy transferable buffer"
@@ -161,29 +167,26 @@ if [ "${failures}" -eq 0 ]; then
     "taskpool\.execute\(task, taskpool\.Priority\.LOW\)" \
     "Sync compute tasks must remain low priority"
   require_pattern "${COMPUTE_REL}" \
-    "AIRA_SYNC_TASKPOOL_TRANSFER_BUDGET_BYTES: number = 24 \* 1024 \* 1024" \
-    "History TaskPool work must preflight the bounded structured-clone payload"
+    "task\.setTransferList\(\[remoteBuffer, localBuffer\]\)" \
+    "initial merge must transfer the two framed states to the worker"
   require_pattern "${COMPUTE_REL}" \
-    "AIRA_SYNC_TASKPOOL_PACK_PREFLIGHT_BUDGET_BYTES: number = 24 \* 1024 \* 1024" \
-    "History row packing must remain bounded before measuring the actual transferable bytes"
+    "AiraHistoryTaskpoolTransferCodec\.encodeRows\(metadata\.rowsToUpsert\)" \
+    "large projected writes must return framed rows instead of cloning object graphs"
   require_pattern "${COMPUTE_REL}" \
-    "resolveHistoryTransferEstimateEncoder" \
-    "the History transfer estimate must resolve its encoder safely instead of trusting module-level init"
+    "metadata\.rowsToUpsert = \[\]" \
+    "the write plan must not also return the unframed projection rows"
   require_pattern "${COMPUTE_REL}" \
-    "return text\.length \* 2 \+ 32" \
-    "the History transfer estimate must keep a conservative fallback so it can never fail a sync"
+    "const target: AiraHistoryConfirmationTarget" \
+    "confirmation must send only the target Head identity alongside the buffers"
   require_pattern "${COMPUTE_REL}" \
-    "fitsTaskpoolTransferBudget\(transferBytes\)" \
-    "changed Huawei History writes must keep the actual transfer bytes inside the same bound as packing"
-  require_pattern "${COMPUTE_REL}" \
-    "fitsTaskpoolPackPreflightBudget\(estimatedBytes\)" \
-    "History row decode must not reject a bounded UTF-8 transfer from a conservative object estimate"
-  require_pattern "${COMPUTE_REL}" \
-    "fitsTaskpoolTransferBudget\(estimatedBytes\)" \
-    "History TaskPool merge work must preserve oversized-state correctness"
+    "confirmedBuffer: AiraHistoryTaskpoolTransferCodec\.encodeState" \
+    "confirmation must return a framed state to the main thread"
+  reject_pattern "${COMPUTE_REL}" \
+    "fitsTaskpool(Transfer|PackPreflight)Budget|history_merge_fallback_budget" \
+    "a transfer size limit must never reroute Huawei History processing to the UI thread"
   require_pattern "${COMPUTE_REL}" \
     "rowBuffer\.byteLength \+ desiredBuffer\.byteLength" \
-    "changed Huawei History write tasks must preflight their actual framed input bytes"
+    "changed Huawei History write diagnostics must report actual framed input bytes"
   require_pattern "${COMPUTE_REL}" \
     "task\.setTransferList\(\[rowBuffer, desiredBuffer\]\)" \
     "changed Huawei History write tasks must transfer physical rows and desired state without cloning"
@@ -202,21 +205,21 @@ if [ "${failures}" -eq 0 ]; then
   reject_pattern "${RUNNER_REL}" \
     "planHuaweiHistoryConfirmationMerge" \
     "the runner must not repeat the full History confirmation merge after remote confirmation"
+  # Only the worker functions above the executor own physical mirror decoding.
+  # Framed transfer decoding in the caller is a separate, bounded operation.
+  if sed -n '/^export class AiraSyncComputeExecutor/,$p' "${REPO_ROOT}/${COMPUTE_REL}" |
+    grep -Eq 'new (HuaweiSpaceHistorySnapshotCodec|HistorySyncMergeService)\('; then
+    fail "worker rejection or oversized input must not run History codec or merge algorithms on the UI thread"
+  fi
   require_pattern "${COMPUTE_REL}" \
-    "decodeRowsCooperatively\(rows, this\.cooperativeThrottle, now\)" \
-    "oversized Huawei History mirrors must decode cooperatively instead of blocking the caller"
+    "AiraHistoryTaskpoolTransferCodec\.decodeStateCooperatively\(" \
+    "logical History worker results must unpack in bounded batches"
+  require_pattern "${COMPUTE_REL}" \
+    "AiraHistoryTaskpoolTransferCodec\.decodeRowsCooperatively\(" \
+    "projected History writes must unpack in bounded batches"
   require_pattern "${SNAPSHOT_CODEC_REL}" \
     "mergeCooperatively\(compactState, legacyState, throttle, now\)" \
     "synchronous and cooperative Huawei History decode must share one frozen retention time"
-  require_pattern "${COMPUTE_REL}" \
-    "mergeKeepingPreferredVisitsCooperatively\(" \
-    "oversized Huawei History initial merges must yield cooperatively"
-  require_pattern "${COMPUTE_REL}" \
-    "buildProjectionCooperatively\(" \
-    "oversized Huawei History projections must be built cooperatively"
-  require_pattern "${COMPUTE_REL}" \
-    "sameStateCooperatively\(" \
-    "oversized Huawei History confirmations must compare logical state cooperatively"
   require_pattern "${COMPUTE_REL}" \
     "batchSize: 250" \
     "oversized Huawei History work must keep a frame-conscious cooperative batch size"
@@ -278,8 +281,8 @@ if [ "${failures}" -eq 0 ]; then
     "history_sync_retention_v1" \
     "History retention must keep a stale-device resurrection frontier"
   require_pattern "${DATABASE_REL}" \
-    "CURRENT_BROWSER_DATABASE_SCHEMA_VERSION = 8" \
-    "History enrollment checkpoints must advance the local browser database schema to version 8"
+    "CURRENT_BROWSER_DATABASE_SCHEMA_VERSION = 9" \
+    "Schema 9 must preserve enrollment checkpoints and shortcut folder membership"
   require_pattern "${DATABASE_REL}" \
     "schemaVersion < 6" \
     "version-5 browser databases must run the idempotent History schema migration"
@@ -322,7 +325,7 @@ if [ "${failures}" -eq 0 ]; then
     "const visits = this\.mergeVisits\(\[\], Array\.isArray\(value\?\.visits\)" \
     "normalizing one Huawei mirror must still reject conflicting immutable visits"
   require_pattern "${RUNNER_REL}" \
-    "this\.computeExecutor\.planHuaweiHistoryInitialMerge\(remote, local\)" \
+    "this\.computeExecutor\.planHuaweiHistoryInitialMerge\(remote, local, remoteStore\.protectedThrough\)" \
     "Huawei History merge planning must run through the off-main-thread compute executor"
   require_pattern "${COMPUTE_REL}" \
     "planHuaweiHistoryInitialMergePacked" \
@@ -340,14 +343,23 @@ if [ "${failures}" -eq 0 ]; then
     "CLOUD_SYNC_UI_YIELD_MS" \
     "consecutive Huawei cloudSync tasks must yield the UI thread"
   require_pattern "${COMPUTE_REL}" \
-    "mergeKeepingPreferredVisits\(remote, local, now\)" \
+    "planMergeKeepingPreferredVisits\(remote, local, now\)" \
     "Huawei History must prefer the freshly confirmed remote mirror over stale local canonical metadata"
   require_pattern "${DATABASE_REL}" \
-    "replaceCanonical = canonicalPayloads\.get\(visit\.visitId\) !== JSON\.stringify\(visit\)" \
+    "!this\.sameHistorySyncVisit\(previous, visit\)" \
     "Huawei History apply must detect stale local canonical payloads"
   require_pattern "${DATABASE_REL}" \
-    "applyHistorySyncVisitUpsert\(store, normalizedUid, visit, replaceCanonical\)" \
+    "applyHistorySyncVisitBatches\(store, normalizedUid, visits, true\)" \
     "Huawei History apply must repair stale local canonical payloads"
+  require_pattern "${DATABASE_REL}" \
+    "applyHistorySyncVisitUpsert\(store, accountUid, visit, replaceCanonical\)" \
+    "Legacy collisions must retain the current Provider's canonical visit policy"
+  require_pattern "${DATABASE_REL}" \
+    "applyHistorySyncVisitBatches\(store, accountUid, response.visits, false\)" \
+    "HTTP bootstrap must preserve the first accepted history payload"
+  require_pattern "${DATABASE_REL}" \
+    "applyHistorySyncVisitBatches\(store, accountUid, pending, false\)" \
+    "HTTP incremental changes must preserve the first accepted history payload"
   require_pattern "${DATABASE_REL}" \
     "replaceCanonical: boolean = false" \
     "ordinary Aira History apply must retain first-accepted canonical payload semantics"
@@ -397,14 +409,20 @@ if [ "${failures}" -eq 0 ]; then
     "rowVisitIds\.length % HISTORY_SYNC_CANONICAL_READ_BATCH_SIZE" \
     "large local History row materialization must yield before JSON parsing"
   require_pattern "${COMPUTE_REL}" \
-    "remoteWriteRequired: !mergeService\.sameState\(merged, remote\)" \
+    "const remoteWriteRequired = plan\.remoteWriteRequired" \
+    "worker must use the merged remote change decision"
+  require_pattern "${MERGE_REL}" \
+    "remoteWriteRequired: !this\.sameNormalizedState\(comparable, remoteState\)" \
     "the compute plan must preserve semantic no-change detection for Huawei History"
   require_pattern "${SERVICE_REL}" \
-    "huaweiSpaceRunner.run\(huaweiIdentity, runMode === 'ordinary'\)" \
+    "huaweiSpaceRunner.run\(huaweiIdentity, runMode === 'ordinary', task\)" \
     "switching to Huawei must retain the Aira outbox until Provider persistence"
   require_pattern "${RUNNER_REL}" \
-    "if \(clearOutboxAfterSuccess\)" \
+    "if \(clearOutboxAfterSuccess && hasOutbox\)" \
     "ordinary Huawei success may clear the Aira outbox only outside a Provider transition"
+  reject_pattern "${RUNNER_REL}" \
+    "clearHistorySyncOutbox\(" \
+    "Huawei must acknowledge only captured mutations, preserving edits during the local read"
   require_pattern "${RUNNER_REL}" \
     "readHuaweiHistoryRemoteHead" \
     "Huawei History must use the account-scoped durable Head to gate unchanged reads"

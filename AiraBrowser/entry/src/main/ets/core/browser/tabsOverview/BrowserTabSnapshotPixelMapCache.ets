@@ -7,8 +7,8 @@ import { image } from '@kit.ImageKit';
  * getPixelMapCache. The object returned by component snapshot itself is not what
  * Image paints.
  */
-let pixelMapsByTabId: Record<string, image.PixelMap> = {};
-let generationByTabId: Record<string, number> = {};
+const pixelMapsByTabId: Map<string, image.PixelMap> = new Map();
+const generationByTabId: Map<string, number> = new Map();
 
 export class BrowserTabSnapshotPixelMapCache {
   static put(tabId: string, pixelMap: image.PixelMap): void {
@@ -16,20 +16,26 @@ export class BrowserTabSnapshotPixelMapCache {
     if (key.length === 0) {
       return;
     }
-    pixelMapsByTabId[key] = pixelMap;
-    generationByTabId[key] = (generationByTabId[key] ?? 0) + 1;
+    pixelMapsByTabId.set(key, pixelMap);
+    generationByTabId.set(key, (generationByTabId.get(key) ?? 0) + 1);
   }
 
   static get(tabId: string): image.PixelMap | undefined {
-    return pixelMapsByTabId[tabId.trim()];
+    return pixelMapsByTabId.get(tabId.trim());
   }
 
   static generation(tabId: string): number {
-    return generationByTabId[tabId.trim()] ?? 0;
+    return generationByTabId.get(tabId.trim()) ?? 0;
+  }
+
+  static remove(tabId: string): void {
+    const key = tabId.trim();
+    pixelMapsByTabId.delete(key);
+    generationByTabId.delete(key);
   }
 
   static clear(): void {
-    pixelMapsByTabId = {};
-    generationByTabId = {};
+    pixelMapsByTabId.clear();
+    generationByTabId.clear();
   }
 }

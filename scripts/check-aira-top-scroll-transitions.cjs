@@ -11,6 +11,20 @@ const ts = require('./lib/deveco-typescript.cjs');
 const root = path.resolve(__dirname, '../AiraBrowser/entry/src/main/ets/core/browser');
 const modules = new Map();
 let now = 10000;
+let timerId = 0;
+const timers = new Map();
+const checkpoints = [];
+function advanceTime(ms) {
+  const end = now + ms;
+  while (timers.size) {
+    const [id, task] = [...timers].sort((a,b) => a[1].due - b[1].due)[0];
+    if (task.due > end) break;
+    now = task.due;
+    timers.delete(id);
+    task.run();
+  }
+  now = end;
+}
 function load(name) {
   const file = path.resolve(root, name);
   if (modules.has(file)) return modules.get(file);
@@ -20,12 +34,15 @@ function load(name) {
   }).outputText;
   vm.runInNewContext(code, {
     module, exports: module.exports, Date: class extends Date { static now() { return now; } },
-    setTimeout: () => 1, clearTimeout() {},
+    setTimeout(run, ms) { timers.set(++timerId, { due: now + ms, run }); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
     require(id) {
       if (id === '@kit.PerformanceAnalysisKit') return { hilog: { warn() {} } };
       if (id === '@kit.ArkWeb') return { webview: {} };
       if (id === './BrowserContinuationCoordinator') {
-        return { sharedBrowserContinuationCoordinator: { updateActiveTabScroll() {} } };
+        return { sharedBrowserContinuationCoordinator: {
+          updateActiveTabScroll(id, y) { checkpoints.push([id, y]); }
+        } };
       }
       if (id === '../../common/debug/AiraScrollOscProbe') {
         return { AiraScrollOscProbe: { markSignal() {}, markSource() {} } };
@@ -89,6 +106,41 @@ function fixture() {
 
 const shown = [true, true];
 const hidden = [false, false];
+
+test('continuous scroll uses a bounded timer and still writes only the final offset after quiet', () => {
+  timers.clear();
+  checkpoints.length = 0;
+  const start = timerId;
+  const f = fixture();
+  f.touch('down');
+  const resolve = f.interaction.shell.resolveFacts;
+  let reads = 0;
+  f.interaction.shell.resolveFacts = () => { reads++; return resolve(); };
+  for (let i = 1; i <= 120; i++) {
+    advanceTime(8);
+    f.touch('move');
+    f.scroll(i * 4);
+  }
+  assert.equal(reads, 120, 'touch moves should not read the toolbar snapshot again');
+  assert.equal(timers.size, 1);
+  assert.ok(timerId - start <= 4);
+  advanceTime(299);
+  assert.deepEqual(checkpoints, []);
+  f.scroll(480);
+  advanceTime(1);
+  assert.deepEqual(checkpoints, [['a', 480]]);
+  assert.equal(timers.size, 0);
+  f.scroll(520);
+  f.interaction.resetForNavigation('a', 32);
+  advanceTime(400);
+  assert.deepEqual(checkpoints.at(-1), ['a', 32]);
+  f.scroll(88);
+  f.interaction.handleShellDisappear();
+  const count = checkpoints.length;
+  advanceTime(400);
+  assert.equal(checkpoints.length, count);
+  assert.deepEqual(checkpoints.at(-1), ['a', 88]);
+});
 
 test('a restored offset or a tap can update scrolling services without hiding either top row', () => {
   const f = fixture();

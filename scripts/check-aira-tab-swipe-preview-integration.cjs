@@ -88,8 +88,7 @@ function leaveCaptureHarness(stage) {
   const reads = [], releases = [], captures = [], copies = [];
   let copyGate;
   const previewCoordinator = {
-    persistImmediateSharedSnapshot: async (tab, image) => { stored.set(tab.id, image.pixels); return true; },
-    adoptExternalTransitionSnapshot: (tab, image) => { stored.set(tab.id, image.pixels); },
+    adoptExternalTransitionSnapshot: (tab, image) => { stored.set(tab.id, image.pixels); return true; },
     getTransitionSnapshotState: id => stored.has(id) ? { tabId: id } : undefined
   };
   const { BrowserTabsOverviewSnapshotPipelineCoordinator: Pipeline } = load(
@@ -105,9 +104,13 @@ function leaveCaptureHarness(stage) {
       '../BrowserTabsOverviewEntrySnapshotSessionCoordinator': {
         BrowserTabsOverviewEntrySnapshotSessionCoordinator: class {}
       },
-      './BrowserTabsOverviewThumbnailCoordinator': { BrowserTabsOverviewThumbnailCoordinator: class {} },
+      './BrowserTabsOverviewThumbnailCoordinator': { BrowserTabsOverviewThumbnailCoordinator: class {
+        publishMemoryCard(id) { assert.ok(drawable.has(id)); }
+        clearMissingTabs() { return false; }
+      } },
       './BrowserTabSnapshotPixelMapCache': {
-        BrowserTabSnapshotPixelMapCache: { put: (id, image) => drawable.set(id, image) }
+        BrowserTabSnapshotPixelMapCache: { put: (id, image) => drawable.set(id, image),
+          remove: id => drawable.delete(id) }
       }
     }, clock());
   const pipeline = new Pipeline({ previewCoordinator, notifyChanged() {},
@@ -247,6 +250,57 @@ test('ordinary idle tab switching still saves the outgoing page', async () => {
   assert.equal(await task, true);
   assert.equal(h.stored.get('a'), 'fresh-page-a');
   assert.equal(h.stored.get('b'), 'page-b');
+});
+
+test('memory-only leaves publish a drawable copy and discard late copies after a close', async () => {
+  for (const closed of [false, true]) {
+    const h = leaveCaptureHarness('idle');
+    const copy = h.blockCopy();
+    const previews = h.shell.browserTabPreviewCoordinator;
+    let current, ready, released = 0;
+    previews.getSharedSnapshotState = () => current;
+    previews.acquireSharedSnapshot = () => ({ state: current, release() { released++; } });
+    previews.adoptExternalTransitionSnapshot = (tab, raw, _, notify) => {
+      current = { sharedSnapshotPixelMap: raw, sharedSnapshotImageUri: '' };
+      notify();
+      return true;
+    };
+    const publish = h.pipeline.publishOutgoingPreview.bind(h.pipeline);
+    h.pipeline.publishOutgoingPreview = id => { ready = publish(id); return ready; };
+    const leave = h.shell.replaceVisibleTabCardImage('a', 'tab_switch');
+    h.complete('page-a');
+    assert.equal(await leave, true);
+    assert.ok(ready);
+    assert.equal(h.drawable.size, 0);
+    if (closed) current = undefined;
+    copy.resolve();
+    await ready;
+    assert.equal(released, 1);
+    if (closed) {
+      assert.deepEqual(h.releases, ['copy:page-a']);
+      assert.equal(h.drawable.size, 0);
+    } else {
+      assert.equal(h.drawable.get('a').pixels, 'page-a');
+      h.pipeline.clearMissingTabs([]);
+      assert.equal(h.drawable.size, 0);
+    }
+  }
+});
+
+test('an older gallery copy cannot replace a newer capture for the same tab', async () => {
+  const h = leaveCaptureHarness('idle');
+  const raw = {}, next = {}, late = {release() { h.releases.push('late'); }};
+  const session = {tabId:'a', pixelMap:raw, capturedAt:1};
+  h.pipeline.dependencies.readState = () => ({session});
+  const copy = deferred();
+  h.pipeline.copyDrawablePixelMap = () => copy.promise;
+  const first = h.pipeline.publishDrawableSnapshotCopy('a', raw);
+  session.pixelMap = next;
+  h.drawable.set('a', next);
+  copy.resolve(late);
+  await first;
+  assert.equal(h.drawable.get('a'), next);
+  assert.deepEqual(h.releases, ['late']);
 });
 
 test('a late composite is rejected even when a canceled swipe has already returned to idle', async () => {

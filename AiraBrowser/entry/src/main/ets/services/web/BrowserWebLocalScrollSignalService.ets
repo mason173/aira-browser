@@ -1,3 +1,5 @@
+import { WEB_DOCUMENT_RESTRICTED_EXPRESSION } from './WebDocumentInjectionPolicy';
+
 import { webview } from '@kit.ArkWeb';
 
 export const BROWSER_WEB_LOCAL_SCROLL_NATIVE_BRIDGE_NAME: string = '__airaWebLocalScrollNativeBridge';
@@ -26,17 +28,18 @@ const LOCAL_SCROLL_NATIVE_BRIDGE_METHODS: string[] = ['onScroll'];
 
 const BROWSER_WEB_LOCAL_SCROLL_DOCUMENT_START_SCRIPT: string = `
 (function () {
+  if (${WEB_DOCUMENT_RESTRICTED_EXPRESSION}) return;
   if (window.__airaWebLocalScrollSignalInstalled === true) {
     return;
   }
   window.__airaWebLocalScrollSignalInstalled = true;
 
-  var sourceIds = new WeakMap();
-  var lastScrollTopBySource = new WeakMap();
-  var knownLocalScrollSources = new WeakSet();
+  var sources = new WeakMap();
   var nextSourceId = 1;
-  var pendingSignal = null;
-  var pendingFrame = -1;
+  var pending = new Map();
+  var timer = -1;
+  var urgent = false;
+  var lastSentAt = 0;
   var documentId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
 
   function readScrollTop(source) {
@@ -64,23 +67,7 @@ const BROWSER_WEB_LOCAL_SCROLL_DOCUMENT_START_SCRIPT: string = `
     }
   }
 
-  function resolveSourceId(source) {
-    var existing = sourceIds.get(source);
-    if (existing) {
-      return existing;
-    }
-    var sourceId = documentId + ':' + String(nextSourceId++);
-    sourceIds.set(source, sourceId);
-    return sourceId;
-  }
-
-  function sendPendingSignal() {
-    var signal = pendingSignal;
-    pendingSignal = null;
-    pendingFrame = -1;
-    if (!signal || Math.abs(signal.deltaY) < 0.5) {
-      return;
-    }
+  function sendSignal(signal) {
     try {
       var bridge = window[${LOCAL_SCROLL_NATIVE_BRIDGE_NAME_LITERAL}];
       if (bridge && typeof bridge.onScroll === 'function') {
@@ -95,32 +82,47 @@ const BROWSER_WEB_LOCAL_SCROLL_DOCUMENT_START_SCRIPT: string = `
     }
   }
 
-  function scheduleSignal(sourceId, scrollTop, deltaY) {
-    if (pendingSignal && pendingSignal.sourceId !== sourceId) {
-      sendPendingSignal();
+  function flush() {
+    timer = -1;
+    urgent = false;
+    lastSentAt = Date.now();
+    pending.forEach(sendSignal);
+    pending.clear();
+  }
+
+  function scheduleSignal(state, scrollTop, deltaY) {
+    if (!state.id) state.id = documentId + ':' + String(nextSourceId++);
+    var turn = state.direction !== Math.sign(deltaY);
+    state.direction = Math.sign(deltaY);
+    var signal = pending.get(state.id);
+    // Keep the turning point and never create an aggregate that the receiver would clamp.
+    if (signal && (turn || Math.abs(signal.deltaY + deltaY) > ${LOCAL_SCROLL_MAX_DELTA_PX})) {
+      sendSignal(signal);
+      signal = null;
     }
-    if (pendingSignal) {
-      pendingSignal.scrollTop = scrollTop;
-      pendingSignal.deltaY += deltaY;
+    if (signal) {
+      signal.scrollTop = scrollTop;
+      signal.deltaY += deltaY;
     } else {
-      pendingSignal = {
-        sourceId: sourceId,
-        scrollTop: scrollTop,
-        deltaY: deltaY
-      };
+      pending.set(state.id, { sourceId: state.id, scrollTop: scrollTop, deltaY: deltaY });
     }
-    if (pendingFrame >= 0) {
-      return;
+    // First movement and reversals go out next task. A shared trailing timer keeps
+    // continuous scroll traffic independent of display refresh rate.
+    if (timer >= 0) {
+      if (!turn || urgent) return;
+      window.clearTimeout(timer);
     }
-    if (typeof window.requestAnimationFrame === 'function') {
-      pendingFrame = window.requestAnimationFrame(sendPendingSignal);
-    } else {
-      pendingFrame = window.setTimeout(sendPendingSignal, 16);
-    }
+    urgent = turn;
+    var elapsed = Math.max(0, Date.now() - lastSentAt);
+    timer = window.setTimeout(flush, turn ? 0 : Math.max(0, 40 - elapsed));
   }
 
   function primeScrollSources(event) {
     try {
+      if (timer >= 0) {
+        window.clearTimeout(timer);
+        flush();
+      }
       var path = typeof event.composedPath === 'function' ? event.composedPath() : [];
       if (!path || path.length <= 0) {
         var current = event.target;
@@ -132,10 +134,13 @@ const BROWSER_WEB_LOCAL_SCROLL_DOCUMENT_START_SCRIPT: string = `
       }
       for (var index = 0; index < path.length && index < 32; index += 1) {
         var candidate = path[index];
-        if (isLocalVerticalScroller(candidate)) {
-          knownLocalScrollSources.add(candidate);
-          lastScrollTopBySource.set(candidate, readScrollTop(candidate));
-        }
+        if (!candidate || candidate.nodeType !== 1 || candidate === document.documentElement ||
+          candidate === document.body) continue;
+        var state = sources.get(candidate) || {};
+        state.top = readScrollTop(candidate);
+        state.direction = 0;
+        state.valid = false;
+        sources.set(candidate, state);
       }
     } catch (_error) {
     }
@@ -144,30 +149,35 @@ const BROWSER_WEB_LOCAL_SCROLL_DOCUMENT_START_SCRIPT: string = `
   function handleLocalScroll(event) {
     try {
       var source = event && event.target;
-      if (!knownLocalScrollSources.has(source)) {
-        if (!isLocalVerticalScroller(source)) {
+      var state = sources.get(source);
+      if (!state || !state.valid) {
+        if (!isLocalVerticalScroller(source)) return;
+        if (!state) {
+          sources.set(source, { top: readScrollTop(source), valid: true });
           return;
         }
-        knownLocalScrollSources.add(source);
+        state.valid = true;
       }
       var scrollTop = readScrollTop(source);
-      var previousScrollTop = lastScrollTopBySource.get(source);
-      lastScrollTopBySource.set(source, scrollTop);
-      if (typeof previousScrollTop !== 'number' || !Number.isFinite(previousScrollTop)) {
-        return;
-      }
-      var deltaY = scrollTop - previousScrollTop;
+      var deltaY = scrollTop - state.top;
+      state.top = scrollTop;
       if (!Number.isFinite(deltaY) || Math.abs(deltaY) < 0.5) {
         return;
       }
-      scheduleSignal(resolveSourceId(source), scrollTop, deltaY);
+      scheduleSignal(state, scrollTop, deltaY);
     } catch (_error) {
     }
   }
 
-  document.addEventListener('touchstart', primeScrollSources, { capture: true, passive: true });
-  document.addEventListener('pointerdown', primeScrollSources, { capture: true, passive: true });
+  document.addEventListener(window.PointerEvent ? 'pointerdown' : 'touchstart',
+    primeScrollSources, { capture: true, passive: true });
   document.addEventListener('scroll', handleLocalScroll, true);
+  window.addEventListener('pagehide', function () {
+    if (timer >= 0) window.clearTimeout(timer);
+    timer = -1;
+    pending.clear();
+    sources = new WeakMap();
+  });
 })();
 `;
 

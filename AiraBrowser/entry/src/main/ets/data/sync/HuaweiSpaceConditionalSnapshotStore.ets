@@ -1,3 +1,4 @@
+import { AiraSyncSnapshotJson } from '../../services/sync/AiraSyncSnapshotJson';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { relationalStore } from '@kit.ArkData';
@@ -39,7 +40,7 @@ export interface HuaweiSpaceConditionalSnapshotOptions<T extends Object> {
   operationLabel: string;
   logTag: string;
   writeConflictError: string;
-  parse: (snapshotJson: string) => T;
+  parse: (snapshotJson: string) => Promise<T>;
 }
 
 export interface HuaweiSpaceConditionalSnapshotRemoteState<T extends Object> {
@@ -99,8 +100,8 @@ export class HuaweiSpaceConditionalSnapshotStore<T extends Object> {
       throw new Error(this.options.writeConflictError);
     }
     const updatedAt = Date.now();
-    const commitId = this.buildCommitId(deviceId, snapshot, updatedAt);
-    const snapshotJson = JSON.stringify(snapshot);
+    const snapshotJson = await AiraSyncSnapshotJson.stringify(snapshot);
+    const commitId = this.buildCommitId(deviceId, snapshotJson.length, updatedAt);
     const snapshotBlob = await this.snapshotBlobCodec.encodeJson(snapshotJson);
     try {
       await store.insert(
@@ -293,7 +294,7 @@ export class HuaweiSpaceConditionalSnapshotStore<T extends Object> {
           rows.push({
             commitId,
             parentCommitIds: this.parseStringArray(resultSet.getString(parentIndex)),
-            snapshot: this.options.parse(snapshotJson),
+            snapshot: await this.options.parse(snapshotJson),
             updatedAt: resultSet.getLong(updatedAtIndex)
           });
         } catch (_error) {
@@ -402,8 +403,8 @@ export class HuaweiSpaceConditionalSnapshotStore<T extends Object> {
     return new Error(`华为云空间${this.options.operationLabel}未完成（进度码 ${progressCode}）。`);
   }
 
-  private buildCommitId(deviceId: string, snapshot: T, updatedAt: number): string {
-    const seed = JSON.stringify(snapshot).length.toString(36);
+  private buildCommitId(deviceId: string, snapshotLength: number, updatedAt: number): string {
+    const seed = snapshotLength.toString(36);
     const safeDeviceId = deviceId.trim().replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48) || 'device';
     const random = Math.floor(Math.random() * 0x1000000).toString(36);
     return `${safeDeviceId}-${updatedAt.toString(36)}-${seed.length.toString(36)}-${random}`;

@@ -56,6 +56,7 @@ import {
   AiraSyncConfigStore
 } from './AiraSyncConfigStore';
 import { SyncAdditionalBackupPolicyService } from './SyncAdditionalBackupPolicyService';
+import { sharedSyncRecoveryJournal, SyncRecoveryStage, SyncRecoveryTask } from './SyncRecoveryJournal';
 import { HuaweiBookmarkFailureMessage } from './HuaweiCloudSyncErrorMessageService';
 import { AiraWebdavRemoteStore } from './AiraWebdavRemoteStore';
 import {
@@ -79,6 +80,26 @@ type AiraHuaweiSpaceRemoteStoreFactory = (settings: AiraSyncSettings) => AiraSyn
 type AiraPersonalServerRemoteStoreFactory = (settings: AiraSyncSettings) => AiraSyncRemoteStore;
 
 export type AiraBookmarkTargetMergeIntent = 'ordinary' | 'provider-switch';
+
+// Journal only the identity of the operation. A restart always re-reads both
+// snapshots. In particular, an explicit conflict resolution is never replayed.
+interface BookmarkRecoveryDetail {
+  conservativeMerge: boolean;
+  ordinaryMerge: boolean;
+  pendingAt: number;
+  parentCommitId: string | null;
+  commitId: string | null;
+}
+
+interface BookmarkRecoveryRun {
+  task: SyncRecoveryTask;
+  previous?: BookmarkRecoveryDetail;
+  provider: AiraSyncProviderKind;
+  providerId: string;
+  settings: AiraSyncSettings;
+  domain: 'bookmark' | 'bookmark_backup';
+  detail: BookmarkRecoveryDetail;
+}
 
 interface AiraVisibleBookmarkCounts {
   folders: number;
@@ -392,29 +413,14 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
         throw new Error('当前同步方式不能同时作为额外备份位置。');
       }
       if (!this.isRemoteKindConfigured(settings, remoteKind)) {
-                throw new Error('请先配置对应的额外备份位置。');
+        throw new Error('请先配置对应的额外备份位置。');
       }
+      const run = await this.openBookmarkRecovery(settings, remoteKind, 'bookmark_backup');
       const store = this.createRemoteStoreForKind(settings, remoteKind);
       const history = await this.bookmarkHistoryService.readConfirmedHistory();
       const localSnapshot = await this.buildFreshAiraBookmarkSnapshot();
       const snapshot = this.bookmarkHistoryService.projectSnapshot(localSnapshot, history).snapshot;
-      const writeResult = await this.writeBookmarkBackupOverwrite(store, snapshot, history);
-      await this.confirmRemoteBookmarkCommit(
-        store,
-        remoteKind,
-        writeResult.commitId,
-        snapshot,
-        history
-      );
-      await this.recordSuccessfulSync(
-        remoteKind,
-        snapshot,
-        history,
-        writeResult.commitId,
-        false,
-        'bookmark_backup'
-      );
-      return writeResult;
+      return this.publishBookmarkBackup(run, store, snapshot, history, true);
     });
   }
 
@@ -806,108 +812,59 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     activeProvider: AiraSyncProviderKind,
     forceBackupWrites: boolean = false
   ): Promise<string> {
-    const backupKinds = this.resolveBackupRemoteKinds(settings);
-    if (backupKinds.length <= 0 || !this.additionalBackupPolicyService.shouldWriteBackups(
-      settings,
-      'bookmarks',
-      forceBackupWrites
-    )) {
+    const remoteKind: AiraSyncProviderKind = 'webdav';
+    if (activeProvider === remoteKind || this.resolveBackupRemoteKinds(settings).indexOf(remoteKind) < 0) {
       return '';
     }
-    const summaries: string[] = [];
-    const history = await this.bookmarkHistoryService.readConfirmedHistory();
-    let snapshot: AiraSyncSnapshot;
+    const due = this.additionalBackupPolicyService.shouldWriteBackups(settings, 'bookmarks', forceBackupWrites);
+    if (!due && (!this.additionalBackupPolicyService.isEnabled(settings) ||
+      await sharedSyncRecoveryJournal.peek(settings, remoteKind, 'bookmark_backup') === undefined)) {
+      return '';
+    }
+    let failureStage: AiraBookmarkSyncFailureStage = 'local_snapshot';
     try {
-      snapshot = await this.buildFreshAiraBookmarkSnapshot();
+      // The primary may already have cleared its own pending marker.
+      const current = this.getAiraSyncSettings();
+      if (current.remoteKind !== activeProvider || this.resolveBackupRemoteKinds(current).indexOf(remoteKind) < 0 ||
+        !sharedSyncRecoveryJournal.isSameScope(settings, current, remoteKind, 'bookmark_backup') ||
+        (!forceBackupWrites && !this.additionalBackupPolicyService.isEnabled(current))) {
+        return '';
+      }
+      const run = await this.openBookmarkRecovery(current, remoteKind, 'bookmark_backup');
+      const history = await this.bookmarkHistoryService.readConfirmedHistory();
+      const local = await this.buildFreshAiraBookmarkSnapshot();
+      const snapshot = this.bookmarkHistoryService.projectSnapshot(local, history).snapshot;
+      failureStage = 'remote_commit';
+      const baseline = await this.requireSyncConfigStore().readBaseline(run.providerId);
+      if (run.task.previous === undefined) {
+        const previous = baseline === undefined ? null : this.projectSnapshotForChromeSync(baseline.snapshot);
+        if (baseline !== undefined && previous !== null &&
+          this.bookmarkHistoryService.sameHistory(baseline.history, history) &&
+          this.bookmarkMergeService.sameSnapshotContent(snapshot, previous)) {
+          this.assertBookmarkRecoveryCurrent(run);
+          await this.requireSyncConfigStore().saveProviderRuntimeState(remoteKind, 'healthy', '', true, 'bookmark_backup');
+          await run.task.complete();
+          return `${this.resolveRemoteLabel(remoteKind)}备份已是最新。`;
+        }
+      }
+      const store = this.createRemoteStoreForKind(current, remoteKind);
+      await this.publishBookmarkBackup(run, store, snapshot, history, false, baseline?.commitId);
+      return `${this.resolveRemoteLabel(remoteKind)}备份已更新。`;
     } catch (error) {
-      const syncError = this.ensureBookmarkStageError(error as Error, 'local_snapshot');
-      const message = this.stringifyError(syncError.originalError);
-      for (let index = 0; index < backupKinds.length; index += 1) {
-        const remoteKind = backupKinds[index];
-        if (remoteKind === activeProvider) {
-          continue;
-        }
-        await this.requireSyncConfigStore().saveProviderRuntimeState(
-          remoteKind,
-          'degraded',
-          message,
-          false,
-          'bookmark_backup',
-          undefined,
-          false,
-          syncError.failure
-        ).catch((_inner: Error): void => {});
-        summaries.push(`${this.resolveRemoteLabel(remoteKind)}备份待处理：${syncError.failure.safeDetail}` +
-          `（错误码：${syncError.failure.code}）`);
-      }
-      return summaries.join('\n');
+      const syncError = this.ensureBookmarkStageError(error as Error, failureStage);
+      await this.requireSyncConfigStore().saveProviderRuntimeState(
+        remoteKind,
+        'degraded',
+        this.stringifyError(syncError.originalError),
+        false,
+        'bookmark_backup',
+        undefined,
+        false,
+        syncError.failure
+      );
+      return `${this.resolveRemoteLabel(remoteKind)}备份待处理：${syncError.failure.safeDetail}` +
+        `（错误码：${syncError.failure.code}）`;
     }
-    for (let index = 0; index < backupKinds.length; index++) {
-      const remoteKind = backupKinds[index];
-      if (remoteKind === activeProvider) {
-        continue;
-      }
-      let failureStage: AiraBookmarkSyncFailureStage = 'remote_commit';
-      try {
-        const providerId = this.resolveProviderId(remoteKind);
-        const baseline = await this.requireSyncConfigStore().readBaseline(providerId);
-        const store = this.createRemoteStoreForKind(this.getAiraSyncSettings(), remoteKind);
-        const providerSnapshot = this.bookmarkHistoryService.projectSnapshot(
-          snapshot,
-          history
-        ).snapshot;
-        const baselineSnapshot = baseline === undefined ? null : this.projectSnapshotForChromeSync(baseline.snapshot);
-        const historyMatches = baseline !== undefined &&
-          this.bookmarkHistoryService.sameHistory(baseline.history, history);
-        if (baselineSnapshot !== null && historyMatches &&
-          this.bookmarkMergeService.sameSnapshotContent(providerSnapshot, baselineSnapshot)) {
-          await this.requireSyncConfigStore().saveProviderRuntimeState(
-            remoteKind,
-            'healthy',
-            '',
-            true,
-            'bookmark_backup'
-          );
-          summaries.push(`${this.resolveRemoteLabel(remoteKind)}备份已是最新。`);
-          continue;
-        }
-        const writeResult = await this.writeBookmarkBackupOverwrite(store, providerSnapshot, history);
-        failureStage = 'remote_confirmation';
-        await this.confirmRemoteBookmarkCommit(
-          store,
-          remoteKind,
-          writeResult.commitId,
-          providerSnapshot,
-          history
-        );
-        failureStage = 'local_apply';
-        await this.recordSuccessfulSync(
-          remoteKind,
-          providerSnapshot,
-          history,
-          writeResult.commitId,
-          false,
-          'bookmark_backup'
-        );
-        summaries.push(`${this.resolveRemoteLabel(remoteKind)}备份已更新。`);
-      } catch (error) {
-        const syncError = this.ensureBookmarkStageError(error as Error, failureStage);
-        const message = this.stringifyError(syncError.originalError);
-        await this.requireSyncConfigStore().saveProviderRuntimeState(
-          remoteKind,
-          'degraded',
-          message,
-          false,
-          'bookmark_backup',
-          undefined,
-          false,
-          syncError.failure
-        );
-        summaries.push(`${this.resolveRemoteLabel(remoteKind)}备份待处理：${syncError.failure.safeDetail}` +
-          `（错误码：${syncError.failure.code}）`);
-      }
-    }
-    return summaries.join('\n');
   }
 
   private async runSerializedBookmarkTask<T>(task: () => Promise<T>): Promise<T> {
@@ -997,6 +954,81 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     return Promise.reject(new Error('请先启用书签同步源。'));
   }
 
+  private readBookmarkRecoveryDetail(task: SyncRecoveryTask): BookmarkRecoveryDetail | undefined {
+    const record = task.previous;
+    if (record === undefined || (record.stage === 'reading' && record.detail === '')) {
+      return undefined;
+    }
+    let detail: BookmarkRecoveryDetail;
+    try {
+      detail = JSON.parse(record.detail) as BookmarkRecoveryDetail;
+    } catch (_error) {
+      throw new Error('书签同步恢复记录不完整，已暂停写入。');
+    }
+    const validCommit = (value: string | null): boolean => {
+      return value === null || (typeof value === 'string' && value.trim().length > 0);
+    };
+    if (!detail || typeof detail.conservativeMerge !== 'boolean' || typeof detail.ordinaryMerge !== 'boolean' ||
+      !Number.isSafeInteger(detail.pendingAt) || detail.pendingAt < 0 || !validCommit(detail.parentCommitId) ||
+      !validCommit(detail.commitId) || record.stage === 'bookshelf' ||
+      (record.stage !== 'reading' && record.stage !== 'remote_write' && detail.commitId === null)) {
+      throw new Error('书签同步恢复记录不完整，已暂停写入。');
+    }
+    return detail;
+  }
+
+  private async openBookmarkRecovery(
+    settings: AiraSyncSettings,
+    provider: AiraSyncProviderKind,
+    domain: 'bookmark' | 'bookmark_backup',
+    conservativeMerge: boolean = false
+  ): Promise<BookmarkRecoveryRun> {
+    const providerId = this.resolveProviderId(provider);
+    const task = await sharedSyncRecoveryJournal.open(settings, provider, domain);
+    const previous = this.readBookmarkRecoveryDetail(task);
+    const run: BookmarkRecoveryRun = {
+      task: task,
+      previous: previous,
+      provider: provider,
+      providerId: providerId,
+      settings: settings,
+      domain: domain,
+      detail: {
+        conservativeMerge: conservativeMerge || previous?.conservativeMerge === true,
+        ordinaryMerge: false,
+        pendingAt: settings.pendingBookmarkSyncAt ?? 0,
+        parentCommitId: null,
+        commitId: null
+      }
+    };
+    this.assertBookmarkRecoveryCurrent(run);
+    return run;
+  }
+
+  private assertBookmarkRecoveryCurrent(run: BookmarkRecoveryRun): void {
+    const current = this.getAiraSyncSettings();
+    if (current.remoteKind !== run.settings.remoteKind || this.resolveProviderId(run.provider) !== run.providerId ||
+      !sharedSyncRecoveryJournal.isSameScope(run.settings, current, run.provider, run.domain) ||
+      run.settings.bookmarkSyncEnabled !== current.bookmarkSyncEnabled ||
+      (run.domain === 'bookmark_backup' && run.settings.additionalBackupEnabled !== current.additionalBackupEnabled) ||
+      (current.pendingBookmarkSyncAt ?? 0) !== run.detail.pendingAt) {
+      if (run.provider === 'huawei_space') {
+        throw new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Pending, true);
+      }
+      throw new Error('同步期间本机书签或同步设置已变化，请稍后重试。');
+    }
+  }
+
+  private async markBookmarkRecovery(
+    run: BookmarkRecoveryRun,
+    stage: SyncRecoveryStage,
+    commitId: string | null = null
+  ): Promise<void> {
+    run.detail.commitId = commitId;
+    await run.task.mark(stage, JSON.stringify(run.detail));
+    this.assertBookmarkRecoveryCurrent(run);
+  }
+
   private async mergeAiraRemoteBookmarksWithResolution(
     initialSettings: AiraSyncSettings,
     store: AiraSyncRemoteStore,
@@ -1004,16 +1036,30 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     intent: AiraBookmarkSyncIntent = 'merge',
     conservativeMerge: boolean = false
   ): Promise<AiraBookmarkMergeSyncResult> {
+    if (remoteKind === 'none') {
+      throw new Error('请先启用书签同步源。');
+    }
+    const run = await this.openBookmarkRecovery(initialSettings, remoteKind, 'bookmark', conservativeMerge);
+    run.detail.ordinaryMerge = intent === 'merge';
+    if (run.detail.conservativeMerge && run.previous?.conservativeMerge !== true) {
+      await this.markBookmarkRecovery(run, 'reading');
+    }
     let retryCount = 0;
     while (true) {
       try {
-        return await this.mergeAiraRemoteBookmarksAttempt(
+        const result = await this.mergeAiraRemoteBookmarksAttempt(
           initialSettings,
           store,
           remoteKind,
           intent,
-          conservativeMerge
+          run.detail.conservativeMerge,
+          run,
+          run.task.previous !== undefined || retryCount > 0
         );
+        if (!result.blocked && result.conflictCount === 0) {
+          await run.task.complete();
+        }
+        return result;
       } catch (error) {
         if (!this.isHuaweiSpaceBookmarkWriteConflict(remoteKind, error as Error) ||
           retryCount >= HUAWEI_SPACE_BOOKMARK_WRITE_CONFLICT_RETRY_LIMIT) {
@@ -1029,11 +1075,13 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     initialSettings: AiraSyncSettings,
     store: AiraSyncRemoteStore,
     remoteKind: AiraSyncRemoteKind,
-    intent: AiraBookmarkSyncIntent = 'merge',
-    conservativeMerge: boolean = false
+    intent: AiraBookmarkSyncIntent,
+    conservativeMerge: boolean,
+    run: BookmarkRecoveryRun,
+    recovering: boolean
   ): Promise<AiraBookmarkMergeSyncResult> {
-    let settings = initialSettings;
-    const providerId = this.resolveProviderId(remoteKind);
+    const settings = initialSettings;
+    const providerId = run.providerId;
     const storedBaseline = await this.runBookmarkStage(
       'local_snapshot',
       (): Promise<AiraSyncBaselineRecord | undefined> => this.requireSyncConfigStore().readBaseline(providerId)
@@ -1051,7 +1099,7 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
       settings,
       baseline
     );
-    const identityNoOpEligible = this.bookmarkIdentityNoOpService.isEligible(identityProbe);
+    const identityNoOpEligible = !recovering && this.bookmarkIdentityNoOpService.isEligible(identityProbe);
     if (!identityNoOpEligible || store.readHead === undefined || baseline === undefined) {
       AiraSyncJankProbe.markExtra(
         'bookmark_identity_noop_skip',
@@ -1063,13 +1111,16 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
           ` baselineCommit=${identityProbe.baselineCommitId.length}`
       );
     }
+    let headProbed = false;
     if (identityNoOpEligible && store.readHead !== undefined && baseline !== undefined) {
+      headProbed = true;
       const identityNoOp = await this.tryBookmarkIdentityNoOp(
         store,
         remoteKind,
         identityProbe,
         baseline,
-        settings.pendingBookmarkSyncAt ?? 0
+        settings.pendingBookmarkSyncAt ?? 0,
+        run
       );
       if (identityNoOp !== undefined) {
         return identityNoOp;
@@ -1082,7 +1133,8 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
         store,
         remoteKind,
         identityProbe,
-        baseline
+        baseline,
+        headProbed || recovering
       )
     );
     AiraSyncJankProbe.endExtra(
@@ -1096,10 +1148,22 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     const remoteState: AiraSyncRemoteState = await this.runBookmarkStage(
       'remote_read_validation',
       async (): Promise<AiraSyncRemoteState> => {
+        // A partial materialization is not a safe seed for an empty remote.
+        // Wait for the confirmed source rather than falling back to an older baseline.
+        if (intent === 'merge' && run.task.previous?.stage === 'local_apply' &&
+          (loadedRemoteState.snapshot === null || loadedRemoteState.commitId === null)) {
+          if (remoteKind === 'huawei_space') {
+            throw new HuaweiSpaceBookmarkSyncError(HuaweiBookmarkFailureMessage.Pending, true);
+          }
+          throw new Error('上次书签写入本机时中断，暂时无法确认远端内容，请稍后重试。');
+        }
         return this.reconcileRemoteStateForMerge(remoteKind, baseline, loadedRemoteState);
       }
     );
     const completedPendingBookmarkSyncAt = settings.pendingBookmarkSyncAt ?? 0;
+    this.assertBookmarkRecoveryCurrent(run);
+    run.detail.parentCommitId = remoteState.commitId;
+    run.detail.commitId = null;
     const deletionPolicy: AiraBookmarkMergeDeletionPolicy = conservativeMerge
       ? 'preserve-live-on-provider-switch' : 'propagate';
     // A device joining an account it has never synced has no baseline and its own
@@ -1112,7 +1176,9 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     const localSnapshotStartedAt = Date.now();
     const localSnapshot = await this.runBookmarkStage(
       'local_snapshot',
-      (): Promise<AiraSyncSnapshot> => this.resolveLocalSnapshotForMerge(settings, baseline)
+      (): Promise<AiraSyncSnapshot> => recovering
+        ? this.buildFreshAiraBookmarkSnapshot(false, baseline?.snapshot)
+        : this.resolveLocalSnapshotForMerge(settings, baseline)
     );
     AiraSyncJankProbe.endExtra(
       'bookmark_local_snapshot_build',
@@ -1153,6 +1219,21 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
       `provider=${remoteKind} intent=${intent}`
     );
     await this.workThrottle.afterStage();
+    // Positions in a partially applied batch may produce a newer synthetic order.
+    // Never discard an entity change, a new pending edit or a changed remote head.
+    if (run.task.previous?.stage === 'local_apply' && run.previous?.ordinaryMerge === true &&
+      run.detail.ordinaryMerge && run.previous.pendingAt === completedPendingBookmarkSyncAt &&
+      run.previous.commitId === remoteState.commitId && !recoveredHuaweiRemoteFromBaseline &&
+      !mergeResult.hasConflicts && mergeResult.remoteWriteRequired && !historyPlan.requiresRemoteHistoryWrite &&
+      historyPlan.remoteSnapshot !== null && this.bookmarkMergeService.sameSnapshotContent(
+        this.withBookmarkOrderFrom(mergeResult.snapshot, historyPlan.remoteSnapshot), historyPlan.remoteSnapshot
+      )) {
+      mergeResult.snapshot = historyPlan.remoteSnapshot;
+      mergeResult.remoteWriteRequired = false;
+      mergeResult.localApplyRequired = !this.bookmarkMergeService.sameLocalMaterializationContent(
+        historyPlan.localSnapshot, historyPlan.remoteSnapshot
+      );
+    }
     if (mergeResult.hasConflicts) {
       if (!historyPlan.requiresRemoteHistoryWrite &&
         historyPlan.remoteSnapshot !== null && remoteState.commitId !== null &&
@@ -1164,7 +1245,8 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
           remoteState.commitId,
           true,
           'bookmark',
-          completedPendingBookmarkSyncAt
+          completedPendingBookmarkSyncAt,
+          run
         );
         return {
           commitId: remoteState.commitId,
@@ -1185,6 +1267,7 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
       const localApplyRequired = mergeResult.localApplyRequired;
       const remoteWriteRequired = mergeResult.remoteWriteRequired || historyPlan.requiresRemoteHistoryWrite;
       if (localApplyRequired && !remoteWriteRequired) {
+        await this.markBookmarkRecovery(run, 'local_apply', completedCommitId);
         const applyResult = await this.runBookmarkStage(
           'local_apply',
           () => this.bookmarkSnapshotService.applyBookmarkSnapshotToLocalDb(mergeResult.snapshot)
@@ -1212,7 +1295,8 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
           completedCommitId,
           true,
           'bookmark',
-          completedPendingBookmarkSyncAt
+          completedPendingBookmarkSyncAt,
+          run
         );
         return {
           commitId: completedCommitId,
@@ -1234,7 +1318,8 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
           completedCommitId,
           true,
           'bookmark',
-          completedPendingBookmarkSyncAt
+          completedPendingBookmarkSyncAt,
+          run
         );
         return {
           commitId: completedCommitId,
@@ -1250,6 +1335,7 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
       }
     }
     await this.workThrottle.beforeMainThreadWrite();
+    await this.markBookmarkRecovery(run, 'remote_write');
     const remoteCommitStartedAt = Date.now();
     const writeResult = await this.runBookmarkStage(
       'remote_commit',
@@ -1267,6 +1353,7 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
       `provider=${remoteKind}`
     );
     const remoteConfirmStartedAt = Date.now();
+    await this.markBookmarkRecovery(run, 'remote_write', writeResult.commitId);
     await this.runBookmarkStage(
       'remote_confirmation',
       (): Promise<void> => this.confirmRemoteBookmarkCommit(
@@ -1278,7 +1365,9 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
       )
     );
     AiraSyncJankProbe.endExtra('bookmark_remote_confirm', remoteConfirmStartedAt, `provider=${remoteKind}`);
+    await this.markBookmarkRecovery(run, 'remote_confirmed', writeResult.commitId);
     if (this.shouldApplyMergedBookmarkSnapshotToLocal(settings, mergeResult)) {
+      await this.markBookmarkRecovery(run, 'local_apply', writeResult.commitId);
       const applyResult = await this.runBookmarkStage(
         'local_apply',
         () => this.bookmarkSnapshotService.applyBookmarkSnapshotToLocalDb(mergeResult.snapshot)
@@ -1307,7 +1396,8 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
       writeResult.commitId,
       true,
       'bookmark',
-      completedPendingBookmarkSyncAt
+      completedPendingBookmarkSyncAt,
+      run
     );
     return {
       commitId: writeResult.commitId,
@@ -1320,6 +1410,26 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
       remoteObservation: this.buildBookmarkRemoteObservation(mergeResult.snapshot, writeResult.commitId),
       summary: this.buildRemoteWriteSummary(remoteKind, mergeResult.summary)
     };
+  }
+
+  private withBookmarkOrderFrom(snapshot: AiraSyncSnapshot, source: AiraSyncSnapshot): AiraSyncSnapshot {
+    const result: AiraSyncSnapshot = {
+      meta: snapshot.meta,
+      bookmarkFolders: snapshot.bookmarkFolders,
+      bookmarkItems: snapshot.bookmarkItems,
+      bookmarkOrders: source.bookmarkOrders,
+      tombstones: snapshot.tombstones
+    };
+    const privateData = snapshot.appPrivateBookmarks;
+    if (privateData !== undefined) {
+      result.appPrivateBookmarks = {
+        bookmarkFolders: privateData.bookmarkFolders,
+        bookmarkItems: privateData.bookmarkItems,
+        bookmarkOrders: source.appPrivateBookmarks?.bookmarkOrders ?? [],
+        tombstones: privateData.tombstones
+      };
+    }
+    return result;
   }
 
   private isHuaweiSpaceBookmarkWriteConflict(remoteKind: AiraSyncRemoteKind, error: Error): boolean {
@@ -1375,7 +1485,8 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     remoteKind: AiraSyncRemoteKind,
     probe: AiraBookmarkIdentityNoOpProbe,
     baseline: AiraSyncBaselineRecord,
-    completedPendingBookmarkSyncAt: number
+    completedPendingBookmarkSyncAt: number,
+    run: BookmarkRecoveryRun
   ): Promise<AiraBookmarkMergeSyncResult | undefined> {
     if (store.readHead === undefined || baseline.snapshot === null) {
       return undefined;
@@ -1403,7 +1514,8 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
       commitId,
       true,
       'bookmark',
-      completedPendingBookmarkSyncAt
+      completedPendingBookmarkSyncAt,
+      run
     );
     hilog.info(
       0x0000,
@@ -1438,20 +1550,55 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     }
   }
 
-  private async writeBookmarkBackupOverwrite(
+  private async publishBookmarkBackup(
+    run: BookmarkRecoveryRun,
     store: AiraSyncRemoteStore,
     snapshot: AiraSyncSnapshot,
-    history: AiraBookmarkHistoryDescriptor
+    history: AiraBookmarkHistoryDescriptor,
+    explicitOverwrite: boolean,
+    baselineCommitId?: string
   ): Promise<AiraSyncWriteStateResult> {
-    const remoteHead = store.readHead === undefined ? undefined : await store.readHead();
-    return store.writeState({
-      snapshot: snapshot,
-      history: history,
-      deviceId: snapshot.meta.deviceId,
-      parentCommitId: remoteHead?.commitId ?? null,
-      createdAt: snapshot.meta.generatedAt,
-      overwriteExisting: true
+    let result: AiraSyncWriteStateResult | undefined = undefined;
+    if (!explicitOverwrite) {
+      // Backups are one-way. Read only to confirm an interrupted PUT or to
+      // establish that its parent is still current, never to import this data.
+      const current = this.projectRemoteStateForBookmarkSync(await store.readState());
+      run.detail.parentCommitId = current.commitId;
+      if (current.commitId !== null && current.snapshot !== null && current.history !== null &&
+        this.bookmarkHistoryService.sameHistory(current.history, history) &&
+        this.bookmarkMergeService.sameSnapshotContent(current.snapshot, snapshot)) {
+        result = { commitId: current.commitId, writtenAt: current.snapshot.meta.generatedAt };
+      } else if (current.commitId !== null && current.commitId !== (run.previous === undefined
+        ? baselineCommitId : run.previous.commitId ?? run.previous.parentCommitId)) {
+        throw new Error('WebDAV 备份已发生变化，请重新确认备份位置后再覆盖。');
+      }
+    } else {
+      const head = store.readHead === undefined ? undefined : await store.readHead();
+      run.detail.parentCommitId = head?.commitId ?? null;
+    }
+    if (result === undefined) {
+      await this.markBookmarkRecovery(run, 'remote_write');
+      result = await store.writeState({
+        snapshot: snapshot,
+        history: history,
+        deviceId: snapshot.meta.deviceId,
+        parentCommitId: run.detail.parentCommitId,
+        createdAt: snapshot.meta.generatedAt,
+        overwriteExisting: explicitOverwrite
+      });
+      const commitId = result.commitId;
+      await this.markBookmarkRecovery(run, 'remote_write', commitId);
+      await this.runBookmarkStage('remote_confirmation', (): Promise<void> => {
+        return this.confirmRemoteBookmarkCommit(store, run.provider, commitId, snapshot, history);
+      });
+    }
+    await this.markBookmarkRecovery(run, 'remote_confirmed', result.commitId);
+    const confirmedId = result.commitId;
+    await this.runBookmarkStage('local_apply', (): Promise<void> => {
+      return this.recordSuccessfulSync(run.provider, snapshot, history, confirmedId, false, 'bookmark_backup', 0, run);
     });
+    await run.task.complete();
+    return result;
   }
 
   // First-join only. Rewrites local originIds to the cloud's entity IDs so the same
@@ -1568,9 +1715,12 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     store: AiraSyncRemoteStore,
     remoteKind: AiraSyncRemoteKind,
     identityProbe: AiraBookmarkIdentityNoOpProbe,
-    baseline: AiraSyncBaselineRecord | undefined
+    baseline: AiraSyncBaselineRecord | undefined,
+    headProbed: boolean
   ): Promise<AiraSyncRemoteState> {
-    if (remoteKind === 'huawei_space' && store.readHead !== undefined && baseline !== undefined &&
+    // A failed or changed identity probe already did a cloud-first Head sync in this attempt.
+    // Go directly to the fresh full read. Retries and pre-publication checks still read anew.
+    if (!headProbed && remoteKind === 'huawei_space' && store.readHead !== undefined && baseline !== undefined &&
       baseline.snapshot !== null && baseline.commitId.trim().length > 0) {
       try {
         const head = await store.readHead();
@@ -2084,11 +2234,18 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     commitId: string,
     initializeBookmarkGeneration: boolean = true,
     runtimeDomain: 'bookmark' | 'bookmark_backup' = 'bookmark',
-    completedPendingBookmarkSyncAt: number = 0
+    completedPendingBookmarkSyncAt: number = 0,
+    run?: BookmarkRecoveryRun
   ): Promise<void> {
-    const providerId = this.resolveProviderId(remoteKind);
+    if (run !== undefined) {
+      await this.markBookmarkRecovery(run, 'checkpoint', commitId);
+    }
+    const providerId = run?.providerId ?? this.resolveProviderId(remoteKind);
     const baselinePersistStartedAt = Date.now();
     const baseline = await this.requireSyncConfigStore().readBaseline(providerId);
+    if (run !== undefined) {
+      this.assertBookmarkRecoveryCurrent(run);
+    }
     const baselineMatches = baseline !== undefined && baseline.snapshot !== null &&
       baseline.commitId === commitId &&
       this.bookmarkHistoryService.sameHistory(baseline.history, history) &&
@@ -2106,6 +2263,9 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
       baselinePersistStartedAt,
       `provider=${remoteKind} matched=${baselineMatches ? 1 : 0}`
     );
+    if (run !== undefined) {
+      this.assertBookmarkRecoveryCurrent(run);
+    }
     const settingsForNativeActivation = this.getAiraSyncSettings();
     const nativeAiraCloudGeneration = shouldAcknowledgeNativeAiraCloudBookmarkV4Activation(
       remoteKind,
@@ -2115,6 +2275,9 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     );
     if (initializeBookmarkGeneration) {
       await this.requireSyncConfigStore().markBookmarkGenerationInitialized();
+      if (run !== undefined) {
+        this.assertBookmarkRecoveryCurrent(run);
+      }
     }
     if (nativeAiraCloudGeneration && this.nativeAiraCloudGenerationHandler !== undefined) {
       const uid = this.getAiraSyncSettings().huaweiCloud.uid.trim();
@@ -2125,6 +2288,9 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     if (runtimeDomain === 'bookmark') {
       await this.bookmarkHistoryService.confirm(history);
       await this.bookmarkSnapshotService.purgeBookmarkTombstonesBefore(history.retainedFrom);
+      if (run !== undefined) {
+        this.assertBookmarkRecoveryCurrent(run);
+      }
     }
     const currentSettings = this.getAiraSyncSettings();
     if (runtimeDomain === 'bookmark') {

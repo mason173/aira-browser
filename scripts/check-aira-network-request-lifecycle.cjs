@@ -20,6 +20,7 @@ function load(file, modules = {}) {
   }
   const exports = {};
   vm.runInNewContext(compiled.get(file), { exports, $r: name => name, require: id => {
+    if (id.endsWith('/WebDocumentInjectionPolicy')) return load('services/web/WebDocumentInjectionPolicy');
     if (id.endsWith('/AiraSystemHttpRequest')) return load('services/network/AiraSystemHttpRequest', modules);
     return modules[id] ?? inert;
   } }, { filename: file });
@@ -37,19 +38,24 @@ function mediaRuntime(limit = load('common/config/BuildVariantFlags').AIRA_LIMIT
     '../../common/config/BuildVariantFlags': { AIRA_LIMIT_MEDIA_VALIDATION: limit }
   });
   const { BrowserMediaDiscoveryCoordinator } = load('core/browser/media/BrowserMediaDiscoveryCoordinator', {
+    '../../../common/config/BuildVariantFlags': { AIRA_MEDIA_DISCOVERY_ENABLED: true, AIRA_VIDEO_TAKEOVER_ENABLED: true },
+    '../../../services/media/MediaProbePolicyService': load('services/media/MediaProbePolicyService', {
+      '../../features/mediaDiscovery/MediaDocumentPolicyScript': load('features/mediaDiscovery/MediaDocumentPolicyScript')
+    }),
     '../../../services/network/AiraHttpRequestGate': gateModule
   });
   const gate = gateModule.sharedAiraHttpRequestGate;
   function window() {
-    const coordinator = new BrowserMediaDiscoveryCoordinator({}, {}, { getCurrentResolution() {} });
+    const { BrowserMediaEvidenceCoordinator } = load('core/browser/media/BrowserMediaEvidenceCoordinator');
+    const evidence = new BrowserMediaEvidenceCoordinator();
+    const coordinator = new BrowserMediaDiscoveryCoordinator({}, {}, evidence, { getCurrentResolution() {} });
     const calls = [];
     let tab = 'video';
     const host = { isActiveTab: id => id === tab, resolveActiveTabId: () => tab,
-      buildRuntimeContext: () => ({ fullAppServiceMode: true, webVideoTakeoverEnabled: true }) };
+      resolvePageUrlForTab: id => 'https://example.invalid/' + id, resolvePrivacyModeForTab: () => 'regular',
+      buildRuntimeContext: () => ({ fullAppServiceMode: true, mediaResourcesPanelOpen: true, webPageVisible: true }) };
     coordinator.refreshMediaDiscoverySurface = coordinator.requestMediaDiscoverySurfaceRefresh = () => {};
-    coordinator.probeScheduler.cancelTab = coordinator.probeScheduler.clearTab = () => {};
-    coordinator.arkWebMediaAssistantSignalSource.clearTab = () => {};
-    coordinator.mediaEvidenceGraph.closeTab = () => {};
+    evidence.mediaEvidenceGraph.closeTab = () => {};
     coordinator.validationService = {
       shouldValidate: () => true, buildFingerprint: item => item.id,
       validate(item) {
@@ -64,7 +70,7 @@ function mediaRuntime(limit = load('common/config/BuildVariantFlags').AIRA_LIMIT
       }));
       const started = new Set(), results = [];
       let epoch = 0, closed = false;
-      coordinator.mediaEvidenceIngressByTab.set(tabId, {
+      evidence.mediaEvidenceIngressByTab.set(tabId, {
         currentScope: () => ({ routeEpochId: epoch }),
         advanceRouteEpoch: () => ({ routeEpochId: ++epoch }),
         compatibilityReader: () => ({ listValidationTargets: () => items.filter(item => !started.has(item.id)) }),
@@ -82,7 +88,10 @@ function mediaRuntime(limit = load('common/config/BuildVariantFlags').AIRA_LIMIT
       });
       return results;
     }
-    return { calls, page, coordinator, discover: () => coordinator.scheduleValidationForTab(tab, host),
+    return { calls, page, coordinator, evidence, discover() {
+      coordinator.resourceDomScanState = { tabId: tab, pageUrl: host.resolvePageUrlForTab(tab), documentAllowed: true, deep: true, inProgress: false };
+      coordinator.scheduleValidationForTab(tab, host);
+    },
       select(id) { tab = id; coordinator.setVisibleValidationTab(id, host); } };
   }
   return { gate, window };
@@ -112,7 +121,7 @@ test('eight eligible video URLs start two native HTTP requests, or eight in the 
   }
 });
 
-test('two windows share two automatic validations; a manual request has its own slot', async () => {
+test('two windows share two concurrent deep-scan validations; a manual request has its own slot', async () => {
   const { gate, window } = mediaRuntime();
   const a = window(), b = window();
   a.page('video', 8); b.page('video', 8);
@@ -136,17 +145,21 @@ test('two windows share two automatic validations; a manual request has its own 
   assert.equal(gate.hasInFlightWork(), false);
 });
 
-test('a tab switch drops waiting work and returning validates the remaining candidates', async () => {
+test('switching tabs drops waiting work until the next resource panel scan', async () => {
   const { gate, window } = mediaRuntime();
   const w = window();
   const results = w.page('video', 4);
   w.page('other', 1);
   w.discover(); await idle(); w.select('other');
+  assert.equal(gate.pendingCount(), 0);
+  w.discover();
   assert.equal(gate.pendingCount(), 1);
   w.calls.slice(0, 2).forEach(call => call.complete());
   await idle();
   assert.deepEqual(w.calls.map(call => call.id), ['video-0', 'video-1', 'other-0']);
   w.select('video'); w.calls[2].complete(); await idle();
+  assert.equal(w.calls.length, 3);
+  w.discover(); await idle();
   assert.deepEqual(w.calls.slice(3).map(call => call.id), ['video-2', 'video-3']);
   w.calls.slice(3).forEach(call => call.complete()); await idle();
   assert.equal(results.length, 4);
@@ -158,7 +171,7 @@ for (const transition of ['navigation', 'SPA route']) {
     const w = window();
     w.page('video', 8); w.discover();
     if (transition === 'navigation') w.coordinator.clearTabForNavigation('video');
-    else w.coordinator.advanceSemanticEvidenceRoute({ capture: w.coordinator.captureSemanticEvidence('video'),
+    else w.evidence.advanceSemanticEvidenceRoute({ capture: w.evidence.captureSemanticEvidence('video'),
       transitionKey: 'next', pageUrl: '', pageTitle: '', observedAt: 1 });
     assert.equal(gate.pendingCount(), 0);
     await idle();

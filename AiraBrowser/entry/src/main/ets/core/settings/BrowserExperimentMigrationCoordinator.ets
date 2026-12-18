@@ -1,4 +1,3 @@
-import { BrowserExperimentSettings } from '../../common/models/BrowserModels';
 import { BrowserMigrationRepository } from '../../data/preferences/BrowserMigrationRepository';
 import { PreferencesRepository } from '../../data/preferences/PreferencesRepository';
 
@@ -38,36 +37,11 @@ export class BrowserExperimentMigrationCoordinator {
       };
     }
 
-    if (preferences.experiments.webVideoTakeoverEnabled) {
-      await this.migrationRepository.markCompleted(WEB_VIDEO_TAKEOVER_DEFAULT_MIGRATION_ID);
-      return {
-        applied: false,
-        reason: 'already_enabled'
-      };
-    }
-
-    const nextExperiments: BrowserExperimentSettings = {
-      pauseWebAnimationsDuringScroll: preferences.experiments.pauseWebAnimationsDuringScroll,
-      reduceMediaMotionDuringScroll: preferences.experiments.reduceMediaMotionDuringScroll,
-      strengthenAdBlockingForSmoothScroll: preferences.experiments.strengthenAdBlockingForSmoothScroll,
-      pullRefreshEnabled: preferences.experiments.pullRefreshEnabled,
-      swipeNavigationEnabled: preferences.experiments.swipeNavigationEnabled,
-      forceEnableWebZoom: preferences.experiments.forceEnableWebZoom,
-      webBottomSafeAreaEnabled: preferences.experiments.webBottomSafeAreaEnabled,
-      smartGripTabsActionsEnabled: preferences.experiments.smartGripTabsActionsEnabled,
-      webVideoTakeoverEnabled: true,
-      novelModeEnabled: preferences.experiments.novelModeEnabled,
-      novelAutoTakeoverEnabled: preferences.experiments.novelAutoTakeoverEnabled,
-      appProxyActiveProfileId: preferences.experiments.appProxyActiveProfileId,
-      appProxyProfiles: preferences.experiments.appProxyProfiles,
-      appProxyEnabled: preferences.experiments.appProxyEnabled,
-      appProxy: preferences.experiments.appProxy
-    };
-    await this.preferencesRepository.updateExperimentSettings(nextExperiments);
+    // Missing settings already receive the repository default. Preserve an explicit opt-out.
     await this.migrationRepository.markCompleted(WEB_VIDEO_TAKEOVER_DEFAULT_MIGRATION_ID);
     return {
-      applied: true,
-      reason: 'enabled_default'
+      applied: false,
+      reason: preferences.experiments.webVideoTakeoverEnabled ? 'already_enabled' : 'kept_disabled'
     };
   }
 }

@@ -710,6 +710,9 @@ export class PreferencesRepository {
   private siteIdentityService: SiteIdentityService = new SiteIdentityService();
   private cachedPreferences: BrowserPreferences = DEFAULT_PREFERENCES;
   private cachedSitePermissionSettings: SitePermissionSettings[] = [];
+  private initialized: boolean = false;
+  private initializationPromise?: Promise<BrowserPreferences>;
+  private editsDuringRead?: Partial<BrowserPreferences>[];
   private pendingStorageWrite: Promise<void> = Promise.resolve();
   private listenerSequence: number = 0;
   private listeners: Record<string, BrowserPreferencesChangeListener | undefined> = {};
@@ -748,7 +751,32 @@ export class PreferencesRepository {
     return this.normalizeThemeMode(value);
   }
 
+  // Snapshot preparation needs the live settings, including edits whose storage write is pending.
+  // Explicit initialize() still refreshes from storage after the current read has finished.
+  async ensureInitialized(): Promise<void> {
+    if (!this.initialized || this.initializationPromise !== undefined) {
+      await this.initialize();
+    }
+  }
+
   async initialize(): Promise<BrowserPreferences> {
+    if (this.initializationPromise !== undefined) {
+      return this.initializationPromise;
+    }
+    this.editsDuringRead = [];
+    this.initializationPromise = this.readPreferences();
+    try {
+      await this.initializationPromise;
+      this.initialized = true;
+      return this.cachedPreferences;
+    } finally {
+      this.editsDuringRead = undefined;
+      this.initializationPromise = undefined;
+    }
+  }
+
+  private async readPreferences(): Promise<BrowserPreferences> {
+    const previousPermissions = this.cachedSitePermissionSettings;
     const storedAppServiceMode = await this.storageAdapter.readAppServiceMode(DEFAULT_BROWSER_APP_SERVICE_MODE);
     const storedSearchEngine = await this.storageAdapter.readSearchEngineId(DEFAULT_PREFERENCES.searchEngineId);
     const storedSearchSuggestions =
@@ -774,8 +802,10 @@ export class PreferencesRepository {
     const storedHistoryRetentionSettings =
       await this.storageAdapter.readHistoryRetentionSettings(DEFAULT_HISTORY_RETENTION_SETTINGS);
     const storedAppLanguage = await this.storageAdapter.readAppLanguage(DEFAULT_APP_LANGUAGE);
-    this.cachedSitePermissionSettings =
-      this.normalizeSitePermissionSettings(await this.storageAdapter.readSitePermissionSettings());
+    const storedPermissions = await this.storageAdapter.readSitePermissionSettings();
+    if (previousPermissions === this.cachedSitePermissionSettings) {
+      this.cachedSitePermissionSettings = this.normalizeSitePermissionSettings(storedPermissions);
+    }
     this.cachedPreferences = {
       appLanguage: this.normalizeAppLanguage(storedAppLanguage),
       appServiceMode: this.normalizeAppServiceMode(storedAppServiceMode),
@@ -798,6 +828,10 @@ export class PreferencesRepository {
       retention: this.normalizeRetentionSettings(storedRetentionSettings),
       historyRetention: this.normalizeHistoryRetentionSettings(storedHistoryRetentionSettings)
     };
+    // Reads cross await boundaries. Replay only the fields edited since this read began.
+    const edits = this.editsDuringRead;
+    this.editsDuringRead = undefined;
+    edits?.forEach((patch: Partial<BrowserPreferences>): void => this.mergeCachedPreferences(patch));
     return this.cachedPreferences;
   }
 
@@ -2198,6 +2232,7 @@ export class PreferencesRepository {
   }
 
   private mergeCachedPreferences(patch: Partial<BrowserPreferences>): void {
+    this.editsDuringRead?.push(patch);
     this.cachedPreferences = {
       appLanguage: patch.appLanguage ?? this.cachedPreferences.appLanguage,
       appServiceMode: patch.appServiceMode ?? this.cachedPreferences.appServiceMode,

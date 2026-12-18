@@ -3,44 +3,34 @@ import { MediaProbePolicyService } from '../main/ets/services/media/MediaProbePo
 
 export default function mediaProbePolicyServiceTest(): void {
   describe('MediaProbePolicyService', () => {
-    it('disables scheduled deep probes for hidden pages', 0, () => {
-      const service = new MediaProbePolicyService();
-      const plan = service.buildVideoPageEndDeepProbePlan({
-        fullAppServiceMode: true,
-        webVideoTakeoverEnabled: true,
-        tabActive: true,
-        webPageVisible: false
-      });
-
-      expect(plan.enabled).assertFalse();
-      expect(plan.delayMsList.length).assertEqual(0);
+    const service = new MediaProbePolicyService();
+    const page = 'https://media.example.org/watch';
+    it('requires a visible active tab and an open panel for discovery', 0, () => {
+      expect(service.allows({
+        fullAppServiceMode: true, webPageVisible: false, mediaResourcesPanelOpen: true
+      }, page, true, 'deep_scan')).assertFalse();
+      expect(service.allows({
+        fullAppServiceMode: true, webPageVisible: true, mediaResourcesPanelOpen: false
+      }, page, true, 'resource_panel')).assertFalse();
+      expect(service.allows({
+        fullAppServiceMode: true, webPageVisible: true, mediaResourcesPanelOpen: true
+      }, page, false, 'deep_scan')).assertFalse();
     });
-
-    it('keeps the existing three-pass budget for visible pages', 0, () => {
-      const service = new MediaProbePolicyService();
-      const plan = service.buildVideoPageEndDeepProbePlan({
-        fullAppServiceMode: true,
-        webVideoTakeoverEnabled: true,
-        tabActive: true,
-        webPageVisible: true
-      });
-
-      expect(plan.enabled).assertTrue();
-      expect(plan.delayMsList.length).assertEqual(3);
-      expect(plan.budget.maxDeepProbeRunsPerNavigation).assertEqual(3);
-      expect(plan.budget.maxInFlightDeepProbes).assertEqual(1);
+    it('permits user scans independently of the video player preference', 0, () => {
+      expect(service.allows({
+        fullAppServiceMode: true, webPageVisible: true, mediaResourcesPanelOpen: true
+      }, page, true, 'deep_scan', true)).assertTrue();
+      expect(service.allows({
+        fullAppServiceMode: true, webPageVisible: true, mediaResourcesPanelOpen: true
+      }, page, true, 'userscript', true)).assertFalse();
     });
-
-    it('keeps generic resource capture enabled while takeover is active', 0, () => {
-      const service = new MediaProbePolicyService();
-      const decision = service.decideGenericResourceRequestObservation({
-        fullAppServiceMode: true,
-        webVideoTakeoverEnabled: true,
-        mediaResourcesPanelOpen: false
-      });
-
-      expect(decision.enabled).assertTrue();
-      expect(decision.reason).assertEqual('takeover_resource_observation');
+    it('restricts the explicit player download exception to ordinary visible pages', 0, () => {
+      expect(service.allows({
+        fullAppServiceMode: true, webPageVisible: true, mediaResourcesPanelOpen: false
+      }, page, true, 'playback_download')).assertTrue();
+      expect(service.allows({
+        fullAppServiceMode: true, webPageVisible: true, mediaResourcesPanelOpen: false
+      }, 'https://passport.example.org/', true, 'playback_download')).assertFalse();
     });
   });
 }

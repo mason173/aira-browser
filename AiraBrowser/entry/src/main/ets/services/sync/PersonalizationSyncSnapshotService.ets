@@ -1,3 +1,5 @@
+import { AiraSyncSnapshotJson } from './AiraSyncSnapshotJson';
+import { AiraSyncWorkThrottleService } from './AiraSyncWorkThrottleService';
 import {
   BrowserBottomToolbarScrollBehavior,
   BrowserToolbarChromeStyle,
@@ -24,7 +26,8 @@ import {
 } from '../../common/models/ActivityModels';
 import {
   PERSONALIZATION_SYNC_ITEM_IDS,
-  PERSONALIZATION_SYNC_SCHEMA_VERSION,
+  hasHomeShortcutFolderData,
+  resolvePersonalizationSchemaVersion,
   PersonalizationActivityHeatmapPayload,
   PersonalizationCollectionPayload,
   PersonalizationCorePreferencesPayload,
@@ -75,167 +78,27 @@ export interface PersonalizationSyncSnapshotDependencies {
 
 type PersonalizationSyncItemPrepareHandler = (accountUid: string) => Promise<void>;
 type PersonalizationSyncItemBuildHandler = (deviceId: string, config: PersonalizationSyncConfig) => Object;
+export type PersonalizationCoreApplyProgress = (payload: PersonalizationCorePreferencesPayload) => Promise<void>;
 type PersonalizationSyncItemApplyHandler = (
   payload: Object,
   deviceId: string,
-  accountUid: string
+  accountUid: string,
+  onCoreApplied?: PersonalizationCoreApplyProgress
 ) => Promise<void>;
-type PersonalizationSyncItemMergeHandler = (
-  localSection: PersonalizationSyncSection,
-  remoteSection: PersonalizationSyncSection,
-  intent?: PersonalizationSyncMergeIntent
-) => PersonalizationSyncSection;
 
 interface PersonalizationSyncItemAdapter {
   id: PersonalizationSyncItemId;
   prepare: PersonalizationSyncItemPrepareHandler;
   build: PersonalizationSyncItemBuildHandler;
   apply: PersonalizationSyncItemApplyHandler;
-  merge?: PersonalizationSyncItemMergeHandler;
 }
 
-export class PersonalizationSyncSnapshotService {
-  private dependencies: PersonalizationSyncSnapshotDependencies;
-  private itemAdapters: PersonalizationSyncItemAdapter[];
-  private collectionMergeService: PersonalizationSyncCollectionMergeService =
+// Repository-free policy shared by the TaskPool worker, local backups and the fallback path.
+export class PersonalizationSyncSnapshotPolicy {
+  protected collectionMergeService: PersonalizationSyncCollectionMergeService =
     new PersonalizationSyncCollectionMergeService();
-  private activityContributionService: ActivityContributionService = new ActivityContributionService();
-  private homePageRecoveryEntryPolicyService: HomePageRecoveryEntryPolicyService =
-    new HomePageRecoveryEntryPolicyService();
-  private homeShortcutLogicService: HomeShortcutLogicService = new HomeShortcutLogicService();
-
-  constructor(dependencies: PersonalizationSyncSnapshotDependencies) {
-    this.dependencies = dependencies;
-    this.itemAdapters = this.buildItemAdapters();
-  }
-
-  async buildLocalSnapshot(
-    deviceId: string,
-    config: PersonalizationSyncConfig,
-    now: number = Date.now(),
-    accountUid: string = ''
-  ): Promise<PersonalizationSyncSnapshot> {
-    if (config.lastSyncAt <= 0) {
-      await this.dependencies.shortcutRepository.initialize();
-      await this.dependencies.shortcutRepository.purgeDeletedSyncRecords();
-    }
-    const sections: Record<string, PersonalizationSyncSection> = {};
-    for (let index = 0; index < PERSONALIZATION_SYNC_ITEM_IDS.length; index += 1) {
-      const id = PERSONALIZATION_SYNC_ITEM_IDS[index];
-      const item = this.findItemSetting(config, id);
-      const previous = this.findPreviousSection(config, id);
-      if (id === 'activity_heatmap') {
-        await this.prepareActivityHistoryStateForSnapshot(
-          config,
-          item?.enabled !== false,
-          accountUid,
-          now
-        );
-      }
-      if (item !== undefined && item.enabled === false) {
-        const emptyPayload: Record<string, string> = {};
-        const disabledSection: PersonalizationSyncSection = {
-          enabled: false,
-          updatedAt: this.normalizeTimestamp(previous?.updatedAt),
-          payload: emptyPayload
-        };
-        sections[id] = disabledSection;
-        continue;
-      }
-      const adapter = this.findItemAdapter(id);
-      await adapter.prepare(accountUid);
-      const payload = adapter.build(deviceId, config);
-      const checksum = this.buildChecksum(payload);
-      const updatedAt = previous !== undefined && previous.checksum === checksum
-        ? previous.updatedAt
-        : now;
-      sections[id] = {
-        enabled: true,
-        updatedAt: updatedAt,
-        payload: payload
-      };
-    }
-    return {
-      meta: {
-        version: PERSONALIZATION_SYNC_SCHEMA_VERSION,
-        deviceId: deviceId,
-        generatedAt: new Date(now).toISOString()
-      },
-      sections: sections,
-      checksum: this.buildChecksum(sections)
-    };
-  }
-
-  buildLocalSectionStates(
-    snapshot: PersonalizationSyncSnapshot,
-    config: PersonalizationSyncConfig
-  ): PersonalizationSyncSectionState[] {
-    const result: PersonalizationSyncSectionState[] = [];
-    PERSONALIZATION_SYNC_ITEM_IDS.forEach((id: PersonalizationSyncItemId) => {
-      const item = this.findItemSetting(config, id);
-      if (item?.enabled === false) {
-        const previous = this.findPreviousSection(config, id);
-        if (previous !== undefined) {
-          result.push(previous);
-        }
-        return;
-      }
-      const section = snapshot.sections[id];
-      if (section === undefined) {
-        return;
-      }
-      result.push({
-        id: id,
-        enabled: section.enabled !== false,
-        updatedAt: this.normalizeTimestamp(section.updatedAt),
-        checksum: this.buildChecksum(section.payload)
-      });
-    });
-    return result;
-  }
-
-  buildLocalDeletionStates(
-    snapshot: PersonalizationSyncSnapshot,
-    config: PersonalizationSyncConfig
-  ): PersonalizationSyncDeletionState[] {
-    const result: PersonalizationSyncDeletionState[] = [];
-    config.deletions.forEach((value: PersonalizationSyncDeletionState): void => {
-      const item = this.findItemSetting(config, value.sectionId);
-      if (item?.enabled === false) {
-        result.push(value);
-      }
-    });
-    const append = (sectionId: PersonalizationSyncItemId, tombstones: PersonalizationSyncItemTombstone[]): void => {
-      const item = this.findItemSetting(config, sectionId);
-      if (item?.enabled === false) {
-        return;
-      }
-      tombstones.forEach((value: PersonalizationSyncItemTombstone) => {
-        const id = `${value?.id ?? ''}`.trim();
-        const deletedAt = this.normalizeTimestamp(value?.deletedAt);
-        if (id.length > 0 && deletedAt > 0) {
-          result.push({
-            sectionId: sectionId,
-            id: id,
-            deletedAt: deletedAt
-          });
-        }
-      });
-    };
-    append('search', this.readTombstones(snapshot.sections.search?.payload));
-    return result;
-  }
-
-  async applySection(
-    id: PersonalizationSyncItemId,
-    section: PersonalizationSyncSection,
-    deviceId: string,
-    accountUid: string
-  ): Promise<void> {
-    const adapter = this.findItemAdapter(id);
-    await adapter.prepare(accountUid);
-    await adapter.apply(section.payload, deviceId, accountUid);
-  }
+  protected activityContributionService: ActivityContributionService = new ActivityContributionService();
+  protected homeShortcutLogicService: HomeShortcutLogicService = new HomeShortcutLogicService();
 
   mergeConcurrentSection(
     id: PersonalizationSyncItemId,
@@ -243,11 +106,16 @@ export class PersonalizationSyncSnapshotService {
     remoteSection: PersonalizationSyncSection,
     intent: PersonalizationSyncMergeIntent = 'ordinary'
   ): PersonalizationSyncSection | undefined {
-    const adapter = this.findItemAdapter(id);
-    if (adapter.merge === undefined) {
-      return undefined;
+    if (id === 'home_shortcuts') {
+      return this.mergeHomeShortcutsSection(localSection, remoteSection, intent);
     }
-    return adapter.merge(localSection, remoteSection, intent);
+    if (id === 'search') {
+      return this.mergeSearchSection(localSection, remoteSection, intent);
+    }
+    if (id === 'activity_heatmap') {
+      return this.mergeActivityHeatmapSection(localSection, remoteSection);
+    }
+    return undefined;
   }
 
   mergeLocalBackupSection(
@@ -259,46 +127,6 @@ export class PersonalizationSyncSnapshotService {
       return this.mergeSearchSection(localSection, backupSection, 'provider-switch', true);
     }
     return this.mergeConcurrentSection(id, localSection, backupSection, 'provider-switch');
-  }
-
-  buildLocalBackupActivityHeatmapPayload(): PersonalizationActivityHeatmapPayload {
-    const state = this.dependencies.activityRepository.getState();
-    return this.activityContributionService.buildGenerationPayload(
-      LOCAL_BACKUP_ACTIVITY_SOURCE_ID,
-      [],
-      state.totals,
-      state.updatedAt
-    );
-  }
-
-  async applyLocalBackupActivityHeatmapPayload(
-    payload: PersonalizationActivityHeatmapPayload,
-    accountUid: string
-  ): Promise<void> {
-    await this.dependencies.activityRepository.initialize();
-    await this.dependencies.activityRepository.ensureAccountScope(accountUid);
-    await this.dependencies.activityRepository.prepareG2VisibleHistorySeed(accountUid);
-    const incomingTotals = this.activityContributionService.buildTotals(payload);
-    await this.dependencies.activityRepository.updateActivityState(
-      accountUid,
-      (state: AiraActivityStoreState) => {
-        const totals: AiraActivityDailyAggregate[] = this.activityContributionService.mergePortableTotals(
-          state.totals,
-          incomingTotals
-        );
-        const localBackupTotalsFloor: AiraActivityDailyAggregate[] =
-          this.activityContributionService.mergePortableTotals(
-            state.localBackupTotalsFloor,
-            incomingTotals
-          );
-        return {
-          totals: totals,
-          localContributions: state.localContributions,
-          localBackupTotalsFloor: localBackupTotalsFloor
-        };
-      },
-      Date.now()
-    );
   }
 
   mergePreferredCorePreferencesSection(
@@ -330,21 +158,19 @@ export class PersonalizationSyncSnapshotService {
     };
   }
 
-  buildCorePreferencesFingerprint(): string {
-    return this.buildChecksum(this.buildCorePreferencesPayload());
-  }
-
   sanitizeSectionForProvider(
     id: PersonalizationSyncItemId,
     section: PersonalizationSyncSection
   ): PersonalizationSyncSection {
-    let payload: Object = this.cloneObject(section.payload);
+    let payload: Object;
     if (id === 'core_preferences') {
       payload = this.sanitizeCorePreferencesPayload(section.payload as PersonalizationCorePreferencesPayload);
     } else if (id === 'activity_heatmap') {
       payload = this.activityContributionService.sanitizePayload(
         section.payload as PersonalizationActivityHeatmapPayload
       );
+    } else {
+      payload = this.cloneObject(section.payload);
     }
     return {
       enabled: section.enabled !== false,
@@ -414,192 +240,6 @@ export class PersonalizationSyncSnapshotService {
     return this.buildChecksum(section) === this.buildChecksum(this.sanitizeSectionForProvider(id, section));
   }
 
-  private buildItemAdapters(): PersonalizationSyncItemAdapter[] {
-    return [{
-      id: 'home_shortcuts',
-      prepare: async (_accountUid: string): Promise<void> => {
-        await this.dependencies.shortcutRepository.initialize();
-      },
-      build: (deviceId: string, config: PersonalizationSyncConfig): Object => {
-        return this.buildHomeShortcutsPayload(deviceId, config.lastSyncAt <= 0);
-      },
-      apply: async (payload: Object, _deviceId: string, _accountUid: string): Promise<void> => {
-        await this.applyHomeShortcuts(payload as PersonalizationHomeShortcutsPayload);
-      },
-      merge: (
-        localSection: PersonalizationSyncSection,
-        remoteSection: PersonalizationSyncSection,
-        intent: PersonalizationSyncMergeIntent = 'ordinary'
-      ): PersonalizationSyncSection => this.mergeHomeShortcutsSection(localSection, remoteSection, intent)
-    }, {
-      id: 'core_preferences',
-      prepare: async (_accountUid: string): Promise<void> => {
-        await this.dependencies.preferencesRepository.initialize();
-        await this.dependencies.homePagePresentationSettingsRepository.initialize();
-        await this.dependencies.customHomepageRepository.initialize();
-        await this.dependencies.wallpaperRepository.initialize();
-      },
-      build: (_deviceId: string, _config: PersonalizationSyncConfig): Object => this.buildCorePreferencesPayload(),
-      apply: async (payload: Object, _deviceId: string, _accountUid: string): Promise<void> => {
-        await this.applyCorePreferences(payload as PersonalizationCorePreferencesPayload);
-      }
-    }, {
-      id: 'activity_heatmap',
-      prepare: async (accountUid: string): Promise<void> => {
-        await this.dependencies.activityRepository.initialize();
-        await this.dependencies.activityRepository.ensureAccountScope(accountUid);
-      },
-      build: (deviceId: string, _config: PersonalizationSyncConfig): Object => {
-        return this.buildActivityHeatmapPayload(deviceId);
-      },
-      apply: async (payload: Object, deviceId: string, accountUid: string): Promise<void> => {
-        await this.applyActivityHeatmap(
-          payload as PersonalizationActivityHeatmapPayload,
-          deviceId,
-          accountUid
-        );
-      },
-      merge: (
-        localSection: PersonalizationSyncSection,
-        remoteSection: PersonalizationSyncSection
-      ): PersonalizationSyncSection => this.mergeActivityHeatmapSection(localSection, remoteSection)
-    }, {
-      id: 'search',
-      prepare: async (_accountUid: string): Promise<void> => {
-        const preferences = await this.dependencies.preferencesRepository.initialize();
-        await this.dependencies.searchEngineRepository.initialize(preferences.searchEngineId);
-      },
-      build: (_deviceId: string, config: PersonalizationSyncConfig): Object => this.buildSearchPayload(config),
-      apply: async (payload: Object, _deviceId: string, _accountUid: string): Promise<void> => {
-        await this.applySearch(payload as PersonalizationSearchPayload);
-      },
-      merge: (
-        localSection: PersonalizationSyncSection,
-        remoteSection: PersonalizationSyncSection,
-        intent: PersonalizationSyncMergeIntent = 'ordinary'
-      ): PersonalizationSyncSection => this.mergeSearchSection(localSection, remoteSection, intent)
-    }];
-  }
-
-  private findItemAdapter(id: PersonalizationSyncItemId): PersonalizationSyncItemAdapter {
-    const adapter = this.itemAdapters.find((value: PersonalizationSyncItemAdapter): boolean => value.id === id);
-    if (adapter === undefined) {
-      throw new Error(`Unsupported personalization sync item: ${id}`);
-    }
-    return adapter;
-  }
-
-  private buildHomeShortcutsPayload(
-    deviceId: string,
-    generationSeed: boolean
-  ): PersonalizationHomeShortcutsPayload {
-    const scenarios = this.dependencies.shortcutRepository.listSyncScenarios()
-      .filter((scenario: ShortcutScenarioRecord): boolean => {
-        return !generationSeed || scenario.sync.deletedAt === undefined;
-      })
-      .map((scenario: ShortcutScenarioRecord): ShortcutScenarioRecord => {
-        return generationSeed ? this.buildFreshScenarioSeed(scenario, deviceId) : this.cloneObject(scenario);
-      });
-    const activeShortcuts = this.homeShortcutLogicService
-      .projectUniqueActiveDestinations(this.dependencies.shortcutRepository.listAll())
-      .map((shortcut: ShortcutRecord): ShortcutRecord => {
-        return generationSeed ? this.buildFreshShortcutSeed(shortcut, deviceId) : this.cloneObject(shortcut);
-      });
-    const preparedShortcuts = this.dependencies.shortcutRepository.listSyncShortcuts()
-      .filter((shortcut: ShortcutRecord): boolean => {
-        return (!generationSeed || shortcut.sync?.deletedAt === undefined) &&
-          this.shouldSyncHomeShortcut(shortcut);
-      })
-      .map((shortcut: ShortcutRecord): ShortcutRecord => {
-        const prepared = generationSeed ?
-          this.buildFreshShortcutSeed(shortcut, deviceId) : this.cloneObject(shortcut);
-        return this.stripDeviceLocalIconFromShortcut(prepared);
-      });
-    const shortcuts = this.homeShortcutLogicService.convergeDuplicateDestinations(preparedShortcuts).shortcuts
-      .sort((left: ShortcutRecord, right: ShortcutRecord): number => {
-        return this.compareHomeShortcutRecordOrder(left, right);
-      });
-    return {
-      scenarios: scenarios,
-      shortcuts: shortcuts,
-      orders: this.buildHomeShortcutOrders(scenarios, activeShortcuts)
-    };
-  }
-
-  private buildFreshScenarioSeed(
-    scenario: ShortcutScenarioRecord,
-    deviceId: string
-  ): ShortcutScenarioRecord {
-    const next = this.cloneObject<ShortcutScenarioRecord>(scenario);
-    next.sync = {
-      state: 'pending_push',
-      source: 'local',
-      lastModifiedAt: Math.max(scenario.updatedAt, scenario.createdAt),
-      lastModifiedBy: deviceId,
-      deviceId: deviceId
-    };
-    return next;
-  }
-
-  private buildFreshShortcutSeed(shortcut: ShortcutRecord, deviceId: string): ShortcutRecord {
-    const next = this.cloneObject<ShortcutRecord>(shortcut);
-    next.sync = {
-      state: 'pending_push',
-      source: 'local',
-      lastModifiedAt: Math.max(shortcut.updatedAt ?? 0, shortcut.createdAt ?? 0),
-      lastModifiedBy: deviceId,
-      deviceId: deviceId
-    };
-    return next;
-  }
-
-  private buildCorePreferencesPayload(): PersonalizationCorePreferencesPayload {
-    const preferences = this.dependencies.preferencesRepository.getPreferences();
-    const presentation = this.dependencies.homePagePresentationSettingsRepository.getSettings();
-    const customHomepage = this.dependencies.customHomepageRepository.getSettings();
-    const wallpaper = this.dependencies.wallpaperRepository.getSettings();
-    const payload: PersonalizationCorePreferencesPayload = {
-      themeMode: preferences.themeMode,
-      appearance: {
-        bottomToolbarScrollBehavior: preferences.appearance.bottomToolbarScrollBehavior,
-        toolbarChromeStyle: preferences.appearance.toolbarChromeStyle,
-        globalImmersionEnabled: preferences.appearance.globalImmersionEnabled,
-        alwaysTopImmersionEnabled: preferences.appearance.alwaysTopImmersionEnabled,
-        forceDarkWebContentEnabled: preferences.appearance.forceDarkWebContentEnabled,
-        blurPrivateTabPreviews: preferences.appearance.blurPrivateTabPreviews,
-        showHomeRecentlyClosed: preferences.appearance.showHomeRecentlyClosed,
-        showHomeShortcuts: preferences.appearance.showHomeShortcuts,
-        showHomeFavoritesTitle: presentation.showFavoritesTitle,
-        showHomeShortcutNames: presentation.showShortcutNames,
-        showHomeRecentlyClosedTitle: presentation.showRecentlyClosedTitle,
-        showHomeSettingsButton: presentation.showSettingsButton,
-        showHomeSystemSearch: customHomepage.systemHomepageShowSystemSearchBar,
-        hideHomeSystemSearchOnScroll: customHomepage.hideToolbarOnScroll,
-        homeWallpaperMode: wallpaper.mode,
-        homeRecentlyClosedLimit: preferences.appearance.homeRecentlyClosedLimit,
-        homeShortcutLayoutDensity: preferences.appearance.homeShortcutLayoutDensity,
-        homeShortcutIconSizeRatio: preferences.appearance.homeShortcutIconSizeRatio,
-        siteIconCornerRadiusRatio: preferences.appearance.siteIconCornerRadiusRatio,
-        themePaletteId: preferences.appearance.themePaletteId,
-        tabsOverviewLayoutStyle: preferences.appearance.tabsOverviewLayoutStyle,
-        tabsOverviewCloseButtonAlwaysVisible: preferences.appearance.tabsOverviewCloseButtonAlwaysVisible,
-        homePageStyle: presentation.homePageStyle
-      },
-      general: {
-        startupRestorePolicy: preferences.general.startupRestorePolicy,
-        tabAutoClosePolicy: preferences.general.tabAutoClosePolicy,
-        privateTabRestorePolicy: preferences.general.privateTabRestorePolicy,
-        privateModeThemeEnabled: preferences.general.privateModeThemeEnabled
-      },
-      toolbarLayout: {
-        primaryActionIds: preferences.toolbarLayout.primaryActionIds.slice(),
-        secondaryActionIds: preferences.toolbarLayout.secondaryActionIds.slice(),
-        updatedAt: preferences.toolbarLayout.updatedAt
-      }
-    };
-    return payload;
-  }
-
   private sanitizeCorePreferencesPayload(
     payload: PersonalizationCorePreferencesPayload
   ): PersonalizationCorePreferencesPayload {
@@ -660,19 +300,19 @@ export class PersonalizationSyncSnapshotService {
     return typeof value === 'boolean' ? value : undefined;
   }
 
-  private sanitizeBottomToolbarScrollBehavior(
+  protected sanitizeBottomToolbarScrollBehavior(
     value: BrowserBottomToolbarScrollBehavior | undefined
   ): BrowserBottomToolbarScrollBehavior | undefined {
     return value === 'fixed' || value === 'compact' || value === 'hidden' ? value : undefined;
   }
 
-  private sanitizeToolbarChromeStyle(
+  protected sanitizeToolbarChromeStyle(
     value: BrowserToolbarChromeStyle | undefined
   ): BrowserToolbarChromeStyle | undefined {
     return value === 'floating' || value === 'split' || value === 'dock' ? value : undefined;
   }
 
-  private sanitizeWallpaperMode(value: WallpaperMode | undefined): WallpaperMode | undefined {
+  protected sanitizeWallpaperMode(value: WallpaperMode | undefined): WallpaperMode | undefined {
     // The mode travels; which flat color was picked stays on the device that picked it.
     return readPortableWallpaperMode(value);
   }
@@ -696,11 +336,11 @@ export class PersonalizationSyncSnapshotService {
       .filter((item: string): boolean => item.length > 0);
   }
 
-  private sanitizeThemeMode(value: BrowserThemeMode | undefined): BrowserThemeMode | undefined {
+  protected sanitizeThemeMode(value: BrowserThemeMode | undefined): BrowserThemeMode | undefined {
     return value === 'light' || value === 'dark' || value === 'system' ? value : undefined;
   }
 
-  private sanitizeThemePaletteId(value: BrowserThemePaletteId | undefined): BrowserThemePaletteId | undefined {
+  protected sanitizeThemePaletteId(value: BrowserThemePaletteId | undefined): BrowserThemePaletteId | undefined {
     return BUILT_IN_THEME_PALETTES.some((palette): boolean => palette.id === value) ? value : undefined;
   }
 
@@ -708,100 +348,36 @@ export class PersonalizationSyncSnapshotService {
     return readBrowserHomePageStyle(value);
   }
 
-  private sanitizeTabsOverviewLayoutStyle(
+  protected sanitizeTabsOverviewLayoutStyle(
     value: BrowserTabsOverviewLayoutStyle | undefined
   ): BrowserTabsOverviewLayoutStyle | undefined {
     return value === 'grid' || value === 'horizontal_cards' || value === 'stack' || value === 'list' ?
       value : undefined;
   }
 
-  private sanitizeHomeShortcutLayoutDensity(
+  protected sanitizeHomeShortcutLayoutDensity(
     value: BrowserHomeShortcutLayoutDensity | undefined
   ): BrowserHomeShortcutLayoutDensity | undefined {
     return value === 'standard' || value === 'compact' ? value : undefined;
   }
 
-  private sanitizeStartupRestorePolicy(
+  protected sanitizeStartupRestorePolicy(
     value: BrowserStartupRestorePolicy | undefined
   ): BrowserStartupRestorePolicy | undefined {
     return value === 'restore_regular_tabs' || value === 'open_home' ? value : undefined;
   }
 
-  private sanitizeTabAutoClosePolicy(
+  protected sanitizeTabAutoClosePolicy(
     value: BrowserTabAutoClosePolicy | undefined
   ): BrowserTabAutoClosePolicy | undefined {
     return value === 'manual' || value === 'after_15_days' || value === 'after_7_days' ||
       value === 'after_3_days' || value === 'after_1_day' || value === 'on_app_exit' ? value : undefined;
   }
 
-  private sanitizePrivateTabRestorePolicy(
+  protected sanitizePrivateTabRestorePolicy(
     value: BrowserPrivateTabRestorePolicy | undefined
   ): BrowserPrivateTabRestorePolicy | undefined {
     return value === 'never_restore' || value === 'restore_private_tabs' ? value : undefined;
-  }
-
-  private buildActivityHeatmapPayload(deviceId: string): PersonalizationActivityHeatmapPayload {
-    const state = this.dependencies.activityRepository.getState();
-    const sourceId = deviceId.trim().length > 0 ? deviceId.trim() : 'aira-personalization-device';
-    return this.activityContributionService.buildGenerationPayload(
-      sourceId,
-      state.g2VisibleHistorySeed,
-      state.localContributions,
-      state.updatedAt
-    );
-  }
-
-  private shouldPrepareVisibleActivityHistory(config: PersonalizationSyncConfig): boolean {
-    const previous = this.findPreviousSection(config, 'activity_heatmap');
-    return previous === undefined || previous.enabled === false;
-  }
-
-  private async prepareActivityHistoryStateForSnapshot(
-    config: PersonalizationSyncConfig,
-    enabled: boolean,
-    accountUid: string,
-    now: number
-  ): Promise<void> {
-    await this.dependencies.activityRepository.initialize();
-    await this.dependencies.activityRepository.ensureAccountScope(accountUid);
-    if (this.dependencies.activityRepository.getState().g2VisibleHistorySeedPrepared) {
-      return;
-    }
-    const previous = this.findPreviousSection(config, 'activity_heatmap');
-    if (enabled && this.shouldPrepareVisibleActivityHistory(config)) {
-      await this.dependencies.activityRepository.prepareG2VisibleHistorySeed(accountUid, now);
-      return;
-    }
-    if (previous?.enabled === true) {
-      await this.dependencies.activityRepository.markG2VisibleHistorySeedPrepared(accountUid, now);
-    }
-  }
-
-  private async applyActivityHeatmap(
-    payload: PersonalizationActivityHeatmapPayload,
-    deviceId: string,
-    accountUid: string
-  ): Promise<void> {
-    const syncedTotals = this.activityContributionService.buildTotals(payload);
-    const syncedLocalContributions = this.activityContributionService.findSourceItems(payload, deviceId);
-    await this.dependencies.activityRepository.updateActivityState(
-      accountUid,
-      (state: AiraActivityStoreState) => {
-        const syncedProjection = this.activityContributionService.reconcileSyncedTotals(
-          syncedTotals,
-          syncedLocalContributions,
-          state.localContributions
-        );
-        return {
-          totals: this.activityContributionService.mergePortableTotals(
-            syncedProjection,
-            state.localBackupTotalsFloor
-          ),
-          localContributions: state.localContributions
-        };
-      },
-      Date.now()
-    );
   }
 
   private mergeActivityHeatmapSection(
@@ -927,6 +503,20 @@ export class PersonalizationSyncSnapshotService {
     };
     (Array.isArray(localPayload?.shortcuts) ? localPayload.shortcuts : []).forEach(append);
     (Array.isArray(remotePayload?.shortcuts) ? remotePayload.shortcuts : []).forEach(append);
+    // A flat client can edit a member's title or URL, but cannot express an extraction.
+    // Between two folder-aware sections the normal winner remains authoritative.
+    const localFolders = hasHomeShortcutFolderData(localPayload);
+    if (localFolders !== hasHomeShortcutFolderData(remotePayload)) {
+      const grouped = localFolders ? localPayload : remotePayload;
+      grouped.shortcuts.forEach((member: ShortcutRecord): void => {
+        const winner = byId[member.id];
+        if (member.parentId && member.sync?.deletedAt === undefined && winner !== undefined &&
+          winner.sync?.deletedAt === undefined && winner.kind !== 'folder' &&
+          (winner.scenarioId ?? 'aira_default_scenario') === (member.scenarioId ?? 'aira_default_scenario')) {
+          winner.parentId = member.parentId;
+        }
+      });
+    }
     const merged = Object.keys(byId).map((id: string): ShortcutRecord => byId[id]);
     return this.homeShortcutLogicService.convergeDuplicateDestinations(merged).shortcuts
       .sort((left: ShortcutRecord, right: ShortcutRecord): number => {
@@ -934,7 +524,7 @@ export class PersonalizationSyncSnapshotService {
       });
   }
 
-  private buildHomeShortcutOrders(
+  protected buildHomeShortcutOrders(
     scenarios: ShortcutScenarioRecord[],
     shortcuts: ShortcutRecord[]
   ): PersonalizationHomeShortcutOrder[] {
@@ -1012,10 +602,10 @@ export class PersonalizationSyncSnapshotService {
       });
       const winner = this.selectHomeShortcutOrder(localOrder, remoteOrder);
       const loser = winner === localOrder ? remoteOrder : localOrder;
-      const shortcutIds: string[] = [];
+      const shortcutIds = new Set<string>();
       const appendId = (id: string): void => {
-        if (id.length > 0 && !deletedIds.has(id) && shortcutIds.indexOf(id) < 0) {
-          shortcutIds.push(id);
+        if (id.length > 0 && !deletedIds.has(id)) {
+          shortcutIds.add(id);
         }
       };
       (winner?.shortcutIds ?? []).forEach(appendId);
@@ -1032,26 +622,26 @@ export class PersonalizationSyncSnapshotService {
         .forEach((shortcut: ShortcutRecord): void => appendId(shortcut.id));
       return {
         scenarioId: scenarioId,
-        shortcutIds: shortcutIds,
+        shortcutIds: Array.from(shortcutIds),
         updatedAt: Math.max(localOrder?.updatedAt ?? 0, remoteOrder?.updatedAt ?? 0)
       };
     });
   }
 
-  private readHomeShortcutOrders(payload: PersonalizationHomeShortcutsPayload): PersonalizationHomeShortcutOrder[] {
+  protected readHomeShortcutOrders(payload: PersonalizationHomeShortcutsPayload): PersonalizationHomeShortcutOrder[] {
     const orders = Array.isArray(payload?.orders) ? payload.orders : [];
     return orders
       .map((order: PersonalizationHomeShortcutOrder): PersonalizationHomeShortcutOrder => {
-        const shortcutIds: string[] = [];
+        const shortcutIds = new Set<string>();
         (Array.isArray(order?.shortcutIds) ? order.shortcutIds : []).forEach((value: string): void => {
           const id = `${value ?? ''}`.trim();
-          if (id.length > 0 && shortcutIds.indexOf(id) < 0) {
-            shortcutIds.push(id);
+          if (id.length > 0) {
+            shortcutIds.add(id);
           }
         });
         return {
           scenarioId: `${order?.scenarioId ?? ''}`.trim(),
-          shortcutIds: shortcutIds,
+          shortcutIds: Array.from(shortcutIds),
           updatedAt: this.normalizeTimestamp(order?.updatedAt)
         };
       })
@@ -1076,30 +666,35 @@ export class PersonalizationSyncSnapshotService {
     return localFingerprint >= remoteFingerprint ? localOrder : remoteOrder;
   }
 
-  private applyHomeShortcutOrders(
+  protected applyHomeShortcutOrders(
     shortcuts: ShortcutRecord[],
     orders: PersonalizationHomeShortcutOrder[]
   ): ShortcutRecord[] {
-    const orderByScenario: Record<string, PersonalizationHomeShortcutOrder> = {};
+    const positionsByScenario = new Map<string, Map<string, number>>();
+    const appendPositionByScenario = new Map<string, number>();
     orders.forEach((order: PersonalizationHomeShortcutOrder): void => {
-      orderByScenario[order.scenarioId] = order;
+      const positions = new Map<string, number>();
+      order.shortcutIds.forEach((id: string, index: number): void => {
+        if (!positions.has(id)) {
+          positions.set(id, index);
+        }
+      });
+      positionsByScenario.set(order.scenarioId, positions);
+      appendPositionByScenario.set(order.scenarioId, order.shortcutIds.length);
     });
-    const appendPositionByScenario: Record<string, number> = {};
     return shortcuts.map((shortcut: ShortcutRecord): ShortcutRecord => {
       if (shortcut.sync?.deletedAt !== undefined) {
         return shortcut;
       }
       const scenarioId = shortcut.scenarioId ?? 'aira_default_scenario';
-      const order = orderByScenario[scenarioId];
-      if (order === undefined) {
+      const positions = positionsByScenario.get(scenarioId);
+      if (positions === undefined) {
         return shortcut;
       }
-      const orderedPosition = order.shortcutIds.indexOf(shortcut.id);
-      let position = orderedPosition;
-      if (orderedPosition < 0) {
-        const nextPosition = appendPositionByScenario[scenarioId] ?? order.shortcutIds.length;
-        position = nextPosition;
-        appendPositionByScenario[scenarioId] = nextPosition + 1;
+      let position = positions.get(shortcut.id);
+      if (position === undefined) {
+        position = appendPositionByScenario.get(scenarioId) ?? positions.size;
+        appendPositionByScenario.set(scenarioId, position + 1);
       }
       const next = this.cloneObject<ShortcutRecord>(shortcut);
       next.position = position;
@@ -1109,7 +704,7 @@ export class PersonalizationSyncSnapshotService {
     });
   }
 
-  private compareHomeShortcutRecordOrder(left: ShortcutRecord, right: ShortcutRecord): number {
+  protected compareHomeShortcutRecordOrder(left: ShortcutRecord, right: ShortcutRecord): number {
     const leftScenarioId = left.scenarioId ?? 'aira_default_scenario';
     const rightScenarioId = right.scenarioId ?? 'aira_default_scenario';
     const scenarioDelta = this.compareStableString(leftScenarioId, rightScenarioId);
@@ -1120,7 +715,7 @@ export class PersonalizationSyncSnapshotService {
     return positionDelta !== 0 ? positionDelta : this.compareStableString(left.id, right.id);
   }
 
-  private applyHomeShortcutOrderRevisions(
+  protected applyHomeShortcutOrderRevisions(
     scenarios: ShortcutScenarioRecord[],
     orders: PersonalizationHomeShortcutOrder[]
   ): ShortcutScenarioRecord[] {
@@ -1228,21 +823,7 @@ export class PersonalizationSyncSnapshotService {
     return this.normalizeTimestamp(remoteSection.updatedAt) > this.normalizeTimestamp(localSection.updatedAt);
   }
 
-  private readConfigTombstones(
-    config: PersonalizationSyncConfig,
-    sectionId: PersonalizationSyncItemId
-  ): PersonalizationSyncItemTombstone[] {
-    return (config.deletions ?? [])
-      .filter((value: PersonalizationSyncDeletionState): boolean => value.sectionId === sectionId)
-      .map((value: PersonalizationSyncDeletionState): PersonalizationSyncItemTombstone => {
-        return {
-          id: value.id,
-          deletedAt: value.deletedAt
-        };
-      });
-  }
-
-  private readTombstones(payload: Object | undefined): PersonalizationSyncItemTombstone[] {
+  protected readTombstones(payload: Object | undefined): PersonalizationSyncItemTombstone[] {
     if (payload === undefined || payload === null) {
       return [];
     }
@@ -1258,6 +839,490 @@ export class PersonalizationSyncSnapshotService {
         };
       })
       .filter((item: PersonalizationSyncItemTombstone): boolean => item.id.length > 0 && item.deletedAt > 0);
+  }
+
+  protected stripDeviceLocalIconFromShortcut(shortcut: ShortcutRecord): ShortcutRecord {
+    const sanitized = this.cloneObject<ShortcutRecord>(shortcut);
+    if (this.isDeviceLocalIconPath(sanitized.icon)) {
+      sanitized.icon = undefined;
+    }
+    return sanitized;
+  }
+
+  protected isDeviceLocalIconPath(value: string | undefined): boolean {
+    const normalized = (value ?? '').trim();
+    return normalized.startsWith('file://') || normalized.startsWith('/');
+  }
+
+  protected normalizeTimestamp(value: number | undefined): number {
+    const numberValue = Number(value ?? 0);
+    if (!Number.isFinite(numberValue) || numberValue < 0) {
+      return 0;
+    }
+    return Math.floor(numberValue);
+  }
+
+  private compareStableString(left: string, right: string): number {
+    if (left === right) {
+      return 0;
+    }
+    return left < right ? -1 : 1;
+  }
+
+  protected buildChecksum(value: Object): string {
+    return JSON.stringify(value);
+  }
+
+  private arePayloadsEqual(left: Object, right: Object): boolean {
+    return this.buildChecksum(left) === this.buildChecksum(right);
+  }
+
+  protected cloneObject<T>(value: T): T {
+    return JSON.parse(JSON.stringify(value)) as T;
+  }
+}
+
+export class PersonalizationSyncSnapshotService extends PersonalizationSyncSnapshotPolicy {
+  private dependencies: PersonalizationSyncSnapshotDependencies;
+  private itemAdapters: PersonalizationSyncItemAdapter[];
+  private homePageRecoveryEntryPolicyService: HomePageRecoveryEntryPolicyService =
+    new HomePageRecoveryEntryPolicyService();
+
+  constructor(dependencies: PersonalizationSyncSnapshotDependencies) {
+    super();
+    this.dependencies = dependencies;
+    this.itemAdapters = this.buildItemAdapters();
+  }
+
+  async buildLocalSnapshot(
+    deviceId: string,
+    config: PersonalizationSyncConfig,
+    now: number = Date.now(),
+    accountUid: string = ''
+  ): Promise<PersonalizationSyncSnapshot> {
+    if (config.lastSyncAt <= 0) {
+      await this.dependencies.shortcutRepository.initialize();
+      await this.dependencies.shortcutRepository.purgeDeletedSyncRecords();
+    }
+    const throttle = new AiraSyncWorkThrottleService();
+    const sections: Record<string, PersonalizationSyncSection> = {};
+    for (let index = 0; index < PERSONALIZATION_SYNC_ITEM_IDS.length; index += 1) {
+      const id = PERSONALIZATION_SYNC_ITEM_IDS[index];
+      const item = this.findItemSetting(config, id);
+      const previous = this.findPreviousSection(config, id);
+      if (id === 'activity_heatmap') {
+        await this.prepareActivityHistoryStateForSnapshot(
+          config,
+          item?.enabled !== false,
+          accountUid,
+          now
+        );
+      }
+      if (item !== undefined && item.enabled === false) {
+        const emptyPayload: Record<string, string> = {};
+        const disabledSection: PersonalizationSyncSection = {
+          enabled: false,
+          updatedAt: this.normalizeTimestamp(previous?.updatedAt),
+          payload: emptyPayload
+        };
+        sections[id] = disabledSection;
+        continue;
+      }
+      await throttle.afterBatchItem(index + 1);
+      const adapter = this.findItemAdapter(id);
+      await adapter.prepare(accountUid);
+      const payload = adapter.build(deviceId, config);
+      // With no baseline the section timestamp is already known. Avoid a throwaway encoding.
+      const checksum = previous === undefined ? '' : await AiraSyncSnapshotJson.stringify(payload);
+      const updatedAt = previous !== undefined && previous.checksum === checksum
+        ? previous.updatedAt
+        : now;
+      sections[id] = {
+        enabled: true,
+        updatedAt: updatedAt,
+        payload: payload
+      };
+    }
+    return {
+      meta: {
+        version: resolvePersonalizationSchemaVersion(sections),
+        deviceId: deviceId,
+        generatedAt: new Date(now).toISOString()
+      },
+      sections: sections,
+      checksum: await AiraSyncSnapshotJson.stringify(sections)
+    };
+  }
+
+  async buildLocalSectionStates(
+    snapshot: PersonalizationSyncSnapshot,
+    config: PersonalizationSyncConfig
+  ): Promise<PersonalizationSyncSectionState[]> {
+    const result: PersonalizationSyncSectionState[] = [];
+    for (let index = 0; index < PERSONALIZATION_SYNC_ITEM_IDS.length; index += 1) {
+      const id = PERSONALIZATION_SYNC_ITEM_IDS[index];
+      const item = this.findItemSetting(config, id);
+      if (item?.enabled === false) {
+        const previous = this.findPreviousSection(config, id);
+        if (previous !== undefined) {
+          result.push(previous);
+        }
+        continue;
+      }
+      const section = snapshot.sections[id];
+      if (section === undefined) {
+        continue;
+      }
+      result.push({
+        id: id,
+        enabled: section.enabled !== false,
+        updatedAt: this.normalizeTimestamp(section.updatedAt),
+        checksum: await AiraSyncSnapshotJson.stringify(section.payload)
+      });
+    }
+    return result;
+  }
+
+  buildLocalDeletionStates(
+    snapshot: PersonalizationSyncSnapshot,
+    config: PersonalizationSyncConfig
+  ): PersonalizationSyncDeletionState[] {
+    const result: PersonalizationSyncDeletionState[] = [];
+    config.deletions.forEach((value: PersonalizationSyncDeletionState): void => {
+      const item = this.findItemSetting(config, value.sectionId);
+      if (item?.enabled === false) {
+        result.push(value);
+      }
+    });
+    const append = (sectionId: PersonalizationSyncItemId, tombstones: PersonalizationSyncItemTombstone[]): void => {
+      const item = this.findItemSetting(config, sectionId);
+      if (item?.enabled === false) {
+        return;
+      }
+      tombstones.forEach((value: PersonalizationSyncItemTombstone) => {
+        const id = `${value?.id ?? ''}`.trim();
+        const deletedAt = this.normalizeTimestamp(value?.deletedAt);
+        if (id.length > 0 && deletedAt > 0) {
+          result.push({
+            sectionId: sectionId,
+            id: id,
+            deletedAt: deletedAt
+          });
+        }
+      });
+    };
+    append('search', this.readTombstones(snapshot.sections.search?.payload));
+    return result;
+  }
+
+  async applySection(
+    id: PersonalizationSyncItemId,
+    section: PersonalizationSyncSection,
+    deviceId: string,
+    accountUid: string,
+    onCoreApplied?: PersonalizationCoreApplyProgress
+  ): Promise<void> {
+    const adapter = this.findItemAdapter(id);
+    await adapter.prepare(accountUid);
+    await adapter.apply(section.payload, deviceId, accountUid, onCoreApplied);
+  }
+
+  buildLocalBackupActivityHeatmapPayload(): PersonalizationActivityHeatmapPayload {
+    const state = this.dependencies.activityRepository.getState();
+    return this.activityContributionService.buildGenerationPayload(
+      LOCAL_BACKUP_ACTIVITY_SOURCE_ID,
+      [],
+      state.totals,
+      state.updatedAt
+    );
+  }
+
+  async applyLocalBackupActivityHeatmapPayload(
+    payload: PersonalizationActivityHeatmapPayload,
+    accountUid: string
+  ): Promise<void> {
+    await this.dependencies.activityRepository.initialize();
+    await this.dependencies.activityRepository.ensureAccountScope(accountUid);
+    await this.dependencies.activityRepository.prepareG2VisibleHistorySeed(accountUid);
+    const incomingTotals = this.activityContributionService.buildTotals(payload);
+    await this.dependencies.activityRepository.updateActivityState(
+      accountUid,
+      (state: AiraActivityStoreState) => {
+        const totals: AiraActivityDailyAggregate[] = this.activityContributionService.mergePortableTotals(
+          state.totals,
+          incomingTotals
+        );
+        const localBackupTotalsFloor: AiraActivityDailyAggregate[] =
+          this.activityContributionService.mergePortableTotals(
+            state.localBackupTotalsFloor,
+            incomingTotals
+          );
+        return {
+          totals: totals,
+          localContributions: state.localContributions,
+          localBackupTotalsFloor: localBackupTotalsFloor
+        };
+      },
+      Date.now()
+    );
+  }
+
+  buildCorePreferencesFingerprint(): string {
+    return this.buildChecksum(this.buildCorePreferencesPayload());
+  }
+
+  private buildItemAdapters(): PersonalizationSyncItemAdapter[] {
+    return [{
+      id: 'home_shortcuts',
+      prepare: async (_accountUid: string): Promise<void> => {
+        await this.dependencies.shortcutRepository.initialize();
+      },
+      build: (deviceId: string, config: PersonalizationSyncConfig): Object => {
+        return this.buildHomeShortcutsPayload(deviceId, config.lastSyncAt <= 0);
+      },
+      apply: async (payload: Object, _deviceId: string, _accountUid: string): Promise<void> => {
+        await this.applyHomeShortcuts(payload as PersonalizationHomeShortcutsPayload);
+      }
+    }, {
+      id: 'core_preferences',
+      prepare: async (_accountUid: string): Promise<void> => {
+        await this.dependencies.preferencesRepository.ensureInitialized();
+        await this.dependencies.homePagePresentationSettingsRepository.initialize();
+        await this.dependencies.customHomepageRepository.initialize();
+        await this.dependencies.wallpaperRepository.initialize();
+      },
+      build: (_deviceId: string, _config: PersonalizationSyncConfig): Object => this.buildCorePreferencesPayload(),
+      apply: async (payload: Object, _deviceId: string, _accountUid: string,
+        onCoreApplied?: PersonalizationCoreApplyProgress): Promise<void> => {
+        await this.applyCorePreferences(payload as PersonalizationCorePreferencesPayload, onCoreApplied);
+      }
+    }, {
+      id: 'activity_heatmap',
+      prepare: async (accountUid: string): Promise<void> => {
+        await this.dependencies.activityRepository.initialize();
+        await this.dependencies.activityRepository.ensureAccountScope(accountUid);
+      },
+      build: (deviceId: string, _config: PersonalizationSyncConfig): Object => {
+        return this.buildActivityHeatmapPayload(deviceId);
+      },
+      apply: async (payload: Object, deviceId: string, accountUid: string): Promise<void> => {
+        await this.applyActivityHeatmap(
+          payload as PersonalizationActivityHeatmapPayload,
+          deviceId,
+          accountUid
+        );
+      }
+    }, {
+      id: 'search',
+      prepare: async (_accountUid: string): Promise<void> => {
+        await this.dependencies.preferencesRepository.ensureInitialized();
+        await this.dependencies.searchEngineRepository.ensureInitialized(
+          this.dependencies.preferencesRepository.getPreferences().searchEngineId
+        );
+      },
+      build: (_deviceId: string, config: PersonalizationSyncConfig): Object => this.buildSearchPayload(config),
+      apply: async (payload: Object, _deviceId: string, _accountUid: string): Promise<void> => {
+        await this.applySearch(payload as PersonalizationSearchPayload);
+      }
+    }];
+  }
+
+  private findItemAdapter(id: PersonalizationSyncItemId): PersonalizationSyncItemAdapter {
+    const adapter = this.itemAdapters.find((value: PersonalizationSyncItemAdapter): boolean => value.id === id);
+    if (adapter === undefined) {
+      throw new Error(`Unsupported personalization sync item: ${id}`);
+    }
+    return adapter;
+  }
+
+  private buildHomeShortcutsPayload(
+    deviceId: string,
+    generationSeed: boolean
+  ): PersonalizationHomeShortcutsPayload {
+    const scenarios = this.dependencies.shortcutRepository.listSyncScenarios()
+      .filter((scenario: ShortcutScenarioRecord): boolean => {
+        return !generationSeed || scenario.sync.deletedAt === undefined;
+      })
+      .map((scenario: ShortcutScenarioRecord): ShortcutScenarioRecord => {
+        return generationSeed ? this.buildFreshScenarioSeed(scenario, deviceId) : this.cloneObject(scenario);
+      });
+    // The order builder only reads IDs, positions and revisions. It never mutates these records.
+    // The flat UI hides folder containers, but their IDs retain their slots in the synced order.
+    const syncShortcuts = this.dependencies.shortcutRepository.listSyncShortcuts();
+    const active = this.homeShortcutLogicService.filterAppOwnedShortcuts(syncShortcuts);
+    const activeShortcuts = generationSeed
+      ? active.map((shortcut: ShortcutRecord): ShortcutRecord => this.buildFreshShortcutSeed(shortcut, deviceId))
+      : active;
+    const preparedShortcuts = syncShortcuts
+      .filter((shortcut: ShortcutRecord): boolean => {
+        return (!generationSeed || shortcut.sync?.deletedAt === undefined) &&
+          this.shouldSyncHomeShortcut(shortcut);
+      })
+      .map((shortcut: ShortcutRecord): ShortcutRecord => {
+        const prepared = generationSeed ? this.buildFreshShortcutSeed(shortcut, deviceId) : shortcut;
+        return this.stripDeviceLocalIconFromShortcut(prepared);
+      });
+    const shortcuts = this.homeShortcutLogicService.convergeDuplicateDestinations(preparedShortcuts).shortcuts
+      .sort((left: ShortcutRecord, right: ShortcutRecord): number => {
+        return this.compareHomeShortcutRecordOrder(left, right);
+      });
+    return {
+      scenarios: scenarios,
+      shortcuts: shortcuts,
+      orders: this.buildHomeShortcutOrders(scenarios, activeShortcuts)
+    };
+  }
+
+  private buildFreshScenarioSeed(
+    scenario: ShortcutScenarioRecord,
+    deviceId: string
+  ): ShortcutScenarioRecord {
+    const next = this.cloneObject<ShortcutScenarioRecord>(scenario);
+    next.sync = {
+      state: 'pending_push',
+      source: 'local',
+      lastModifiedAt: Math.max(scenario.updatedAt, scenario.createdAt),
+      lastModifiedBy: deviceId,
+      deviceId: deviceId
+    };
+    return next;
+  }
+
+  private buildFreshShortcutSeed(shortcut: ShortcutRecord, deviceId: string): ShortcutRecord {
+    const next = this.cloneObject<ShortcutRecord>(shortcut);
+    next.sync = {
+      state: 'pending_push',
+      source: 'local',
+      lastModifiedAt: Math.max(shortcut.updatedAt ?? 0, shortcut.createdAt ?? 0),
+      lastModifiedBy: deviceId,
+      deviceId: deviceId
+    };
+    return next;
+  }
+
+  private buildCorePreferencesPayload(): PersonalizationCorePreferencesPayload {
+    const preferences = this.dependencies.preferencesRepository.getPreferences();
+    const presentation = this.dependencies.homePagePresentationSettingsRepository.getSettings();
+    const customHomepage = this.dependencies.customHomepageRepository.getSettings();
+    const wallpaper = this.dependencies.wallpaperRepository.getSettings();
+    const payload: PersonalizationCorePreferencesPayload = {
+      themeMode: preferences.themeMode,
+      appearance: {
+        bottomToolbarScrollBehavior: preferences.appearance.bottomToolbarScrollBehavior,
+        toolbarChromeStyle: preferences.appearance.toolbarChromeStyle,
+        globalImmersionEnabled: preferences.appearance.globalImmersionEnabled,
+        alwaysTopImmersionEnabled: preferences.appearance.alwaysTopImmersionEnabled,
+        forceDarkWebContentEnabled: preferences.appearance.forceDarkWebContentEnabled,
+        blurPrivateTabPreviews: preferences.appearance.blurPrivateTabPreviews,
+        showHomeRecentlyClosed: preferences.appearance.showHomeRecentlyClosed,
+        showHomeShortcuts: preferences.appearance.showHomeShortcuts,
+        showHomeFavoritesTitle: presentation.showFavoritesTitle,
+        showHomeShortcutNames: presentation.showShortcutNames,
+        showHomeRecentlyClosedTitle: presentation.showRecentlyClosedTitle,
+        showHomeSettingsButton: presentation.showSettingsButton,
+        showHomeSystemSearch: customHomepage.systemHomepageShowSystemSearchBar,
+        hideHomeSystemSearchOnScroll: customHomepage.hideToolbarOnScroll,
+        homeWallpaperMode: wallpaper.mode,
+        homeRecentlyClosedLimit: preferences.appearance.homeRecentlyClosedLimit,
+        homeShortcutLayoutDensity: preferences.appearance.homeShortcutLayoutDensity,
+        homeShortcutIconSizeRatio: preferences.appearance.homeShortcutIconSizeRatio,
+        siteIconCornerRadiusRatio: preferences.appearance.siteIconCornerRadiusRatio,
+        themePaletteId: preferences.appearance.themePaletteId,
+        tabsOverviewLayoutStyle: preferences.appearance.tabsOverviewLayoutStyle,
+        tabsOverviewCloseButtonAlwaysVisible: preferences.appearance.tabsOverviewCloseButtonAlwaysVisible,
+        homePageStyle: presentation.homePageStyle
+      },
+      general: {
+        startupRestorePolicy: preferences.general.startupRestorePolicy,
+        tabAutoClosePolicy: preferences.general.tabAutoClosePolicy,
+        privateTabRestorePolicy: preferences.general.privateTabRestorePolicy,
+        privateModeThemeEnabled: preferences.general.privateModeThemeEnabled
+      },
+      toolbarLayout: {
+        primaryActionIds: preferences.toolbarLayout.primaryActionIds.slice(),
+        secondaryActionIds: preferences.toolbarLayout.secondaryActionIds.slice(),
+        updatedAt: preferences.toolbarLayout.updatedAt
+      }
+    };
+    return payload;
+  }
+
+  private buildActivityHeatmapPayload(deviceId: string): PersonalizationActivityHeatmapPayload {
+    const state = this.dependencies.activityRepository.getState();
+    const sourceId = deviceId.trim().length > 0 ? deviceId.trim() : 'aira-personalization-device';
+    return this.activityContributionService.buildGenerationPayload(
+      sourceId,
+      state.g2VisibleHistorySeed,
+      state.localContributions,
+      state.updatedAt
+    );
+  }
+
+  private shouldPrepareVisibleActivityHistory(config: PersonalizationSyncConfig): boolean {
+    const previous = this.findPreviousSection(config, 'activity_heatmap');
+    return previous === undefined || previous.enabled === false;
+  }
+
+  private async prepareActivityHistoryStateForSnapshot(
+    config: PersonalizationSyncConfig,
+    enabled: boolean,
+    accountUid: string,
+    now: number
+  ): Promise<void> {
+    await this.dependencies.activityRepository.initialize();
+    await this.dependencies.activityRepository.ensureAccountScope(accountUid);
+    if (this.dependencies.activityRepository.getState().g2VisibleHistorySeedPrepared) {
+      return;
+    }
+    const previous = this.findPreviousSection(config, 'activity_heatmap');
+    if (enabled && this.shouldPrepareVisibleActivityHistory(config)) {
+      await this.dependencies.activityRepository.prepareG2VisibleHistorySeed(accountUid, now);
+      return;
+    }
+    if (previous?.enabled === true) {
+      await this.dependencies.activityRepository.markG2VisibleHistorySeedPrepared(accountUid, now);
+    }
+  }
+
+  private async applyActivityHeatmap(
+    payload: PersonalizationActivityHeatmapPayload,
+    deviceId: string,
+    accountUid: string
+  ): Promise<void> {
+    const syncedTotals = this.activityContributionService.buildTotals(payload);
+    const syncedLocalContributions = this.activityContributionService.findSourceItems(payload, deviceId);
+    await this.dependencies.activityRepository.updateActivityState(
+      accountUid,
+      (state: AiraActivityStoreState) => {
+        const syncedProjection = this.activityContributionService.reconcileSyncedTotals(
+          syncedTotals,
+          syncedLocalContributions,
+          state.localContributions
+        );
+        return {
+          totals: this.activityContributionService.mergePortableTotals(
+            syncedProjection,
+            state.localBackupTotalsFloor
+          ),
+          localContributions: state.localContributions
+        };
+      },
+      Date.now()
+    );
+  }
+
+  private readConfigTombstones(
+    config: PersonalizationSyncConfig,
+    sectionId: PersonalizationSyncItemId
+  ): PersonalizationSyncItemTombstone[] {
+    return (config.deletions ?? [])
+      .filter((value: PersonalizationSyncDeletionState): boolean => value.sectionId === sectionId)
+      .map((value: PersonalizationSyncDeletionState): PersonalizationSyncItemTombstone => {
+        return {
+          id: value.id,
+          deletedAt: value.deletedAt
+        };
+      });
   }
 
   private buildSearchPayload(config: PersonalizationSyncConfig): PersonalizationSearchPayload {
@@ -1285,11 +1350,15 @@ export class PersonalizationSyncSnapshotService {
     this.dependencies.shortcutRepository.listSyncShortcuts().forEach((shortcut: ShortcutRecord): void => {
       currentById[shortcut.id] = shortcut;
     });
-    const shortcuts = incomingShortcuts.map((shortcut: ShortcutRecord): ShortcutRecord => {
-      return this.restoreLocalHomeShortcutIcon(shortcut, currentById[shortcut.id]);
-    });
-    const incomingIds = new Set<string>(shortcuts.map((shortcut: ShortcutRecord): string => shortcut.id));
-    const records = shortcuts.slice();
+    const throttle = new AiraSyncWorkThrottleService();
+    const records: ShortcutRecord[] = [];
+    const incomingIds = new Set<string>();
+    for (let index = 0; index < incomingShortcuts.length; index++) {
+      const shortcut = incomingShortcuts[index];
+      records.push(this.restoreLocalHomeShortcutIcon(shortcut, currentById[shortcut.id]));
+      incomingIds.add(shortcut.id);
+      await throttle.afterBatchItem(index + 1);
+    }
     orders.forEach((order: PersonalizationHomeShortcutOrder): void => {
       order.shortcutIds.forEach((id: string): void => {
         const current = currentById[id];
@@ -1320,6 +1389,7 @@ export class PersonalizationSyncSnapshotService {
         incomingIds.add(id);
       }
     });
+    await throttle.afterBatchItem(1);
     const convergedRecords = this.homeShortcutLogicService.convergeDuplicateDestinations(records).shortcuts;
     await this.dependencies.shortcutRepository.applySyncSnapshot(
       this.applyHomeShortcutOrderRevisions(scenarios, orders),
@@ -1327,7 +1397,10 @@ export class PersonalizationSyncSnapshotService {
     );
   }
 
-  private async applyCorePreferences(payload: PersonalizationCorePreferencesPayload): Promise<void> {
+  private async applyCorePreferences(
+    payload: PersonalizationCorePreferencesPayload,
+    onCoreApplied?: PersonalizationCoreApplyProgress
+  ): Promise<void> {
     const preferences = this.dependencies.preferencesRepository.getPreferences();
     const currentAppearance = preferences.appearance;
     const incomingAppearance = payload.appearance;
@@ -1337,6 +1410,7 @@ export class PersonalizationSyncSnapshotService {
     const incomingThemeMode = this.sanitizeThemeMode(payload.themeMode);
     if (incomingThemeMode !== undefined) {
       await this.dependencies.preferencesRepository.updateThemeMode(incomingThemeMode, 'sync');
+      await onCoreApplied?.(this.buildCorePreferencesPayload());
     }
     if (incomingAppearance !== undefined) {
       const current = currentAppearance;
@@ -1373,6 +1447,7 @@ export class PersonalizationSyncSnapshotService {
         verticalTabsCollapsed: current.verticalTabsCollapsed,
         verticalTabsDoubleClickCloseEnabled: current.verticalTabsDoubleClickCloseEnabled
       }, 'sync');
+      await onCoreApplied?.(this.buildCorePreferencesPayload());
     }
     const presentation = this.dependencies.homePagePresentationSettingsRepository.getSettings();
     const incomingHomePageStyle = readBrowserHomePageStyle(incomingAppearance?.homePageStyle);
@@ -1404,6 +1479,7 @@ export class PersonalizationSyncSnapshotService {
         presentation,
         repairedRecoveryEntry ? 'local' : 'sync'
       );
+      await onCoreApplied?.(this.buildCorePreferencesPayload());
     }
     if (incomingAppearance?.showHomeSystemSearch !== undefined ||
       incomingAppearance?.hideHomeSystemSearchOnScroll !== undefined) {
@@ -1413,12 +1489,14 @@ export class PersonalizationSyncSnapshotService {
       customHomepage.hideToolbarOnScroll =
         incomingAppearance.hideHomeSystemSearchOnScroll ?? customHomepage.hideToolbarOnScroll;
       await this.dependencies.customHomepageRepository.saveSettings(customHomepage, 'sync');
+      await onCoreApplied?.(this.buildCorePreferencesPayload());
     }
     const incomingWallpaperMode = this.sanitizeWallpaperMode(incomingAppearance?.homeWallpaperMode);
     if (incomingWallpaperMode !== undefined) {
       await this.dependencies.wallpaperRepository.updateSettings({
         mode: incomingWallpaperMode
       }, 'sync');
+      await onCoreApplied?.(this.buildCorePreferencesPayload());
     }
     if (payload.general !== undefined) {
       const current = preferences.general;
@@ -1433,6 +1511,7 @@ export class PersonalizationSyncSnapshotService {
         privateModePreserveCookiesOnClose: current.privateModePreserveCookiesOnClose,
         privateModeThemeEnabled: payload.general.privateModeThemeEnabled ?? current.privateModeThemeEnabled
       }, 'sync');
+      await onCoreApplied?.(this.buildCorePreferencesPayload());
     }
     if (payload.toolbarLayout !== undefined) {
       const current = preferences.toolbarLayout;
@@ -1441,6 +1520,7 @@ export class PersonalizationSyncSnapshotService {
         secondaryActionIds: payload.toolbarLayout.secondaryActionIds?.slice() ?? current.secondaryActionIds.slice(),
         updatedAt: payload.toolbarLayout.updatedAt ?? current.updatedAt
       }, 'sync');
+      await onCoreApplied?.(this.buildCorePreferencesPayload());
     }
   }
 
@@ -1489,14 +1569,6 @@ export class PersonalizationSyncSnapshotService {
     return shortcut.sync?.deletedAt !== undefined;
   }
 
-  private stripDeviceLocalIconFromShortcut(shortcut: ShortcutRecord): ShortcutRecord {
-    const sanitized = this.cloneObject<ShortcutRecord>(shortcut);
-    if (this.isDeviceLocalIconPath(sanitized.icon)) {
-      sanitized.icon = undefined;
-    }
-    return sanitized;
-  }
-
   private restoreLocalHomeShortcutIcon(
     incoming: ShortcutRecord,
     current: ShortcutRecord | undefined
@@ -1514,11 +1586,6 @@ export class PersonalizationSyncSnapshotService {
     return sanitized;
   }
 
-  private isDeviceLocalIconPath(value: string | undefined): boolean {
-    const normalized = (value ?? '').trim();
-    return normalized.startsWith('file://') || normalized.startsWith('/');
-  }
-
   private findItemSetting(
     config: PersonalizationSyncConfig,
     id: PersonalizationSyncItemId
@@ -1531,32 +1598,5 @@ export class PersonalizationSyncSnapshotService {
     id: PersonalizationSyncItemId
   ): PersonalizationSyncSectionState | undefined {
     return config.sections.find((section: PersonalizationSyncSectionState) => section.id === id);
-  }
-
-  private normalizeTimestamp(value: number | undefined): number {
-    const numberValue = Number(value ?? 0);
-    if (!Number.isFinite(numberValue) || numberValue < 0) {
-      return 0;
-    }
-    return Math.floor(numberValue);
-  }
-
-  private compareStableString(left: string, right: string): number {
-    if (left === right) {
-      return 0;
-    }
-    return left < right ? -1 : 1;
-  }
-
-  private buildChecksum(value: Object): string {
-    return JSON.stringify(value);
-  }
-
-  private arePayloadsEqual(left: Object, right: Object): boolean {
-    return this.buildChecksum(left) === this.buildChecksum(right);
-  }
-
-  private cloneObject<T>(value: T): T {
-    return JSON.parse(JSON.stringify(value)) as T;
   }
 }

@@ -4,7 +4,7 @@ export class WebClipboardPermissionScriptService {
   buildDocumentStartScriptItem(rule: SitePermissionRule): ScriptItem {
     return {
       script: this.buildDocumentStartScript(rule),
-      scriptRules: ['.*']
+      scriptRules: ['*']
     };
   }
 
@@ -13,13 +13,10 @@ export class WebClipboardPermissionScriptService {
     return `
 (function airaClipboardPermissionBootstrap() {
   var rule = ${ruleLiteral};
-  if (window.__airaClipboardPermissionRule === rule) {
+  if (rule !== 'block' || window.__airaClipboardPermissionRule === rule) {
     return;
   }
   window.__airaClipboardPermissionRule = rule;
-  if (rule !== 'block') {
-    return;
-  }
   var clipboard = navigator.clipboard;
   if (!clipboard) {
     return;

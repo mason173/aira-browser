@@ -124,16 +124,6 @@ export class AdBlockRuntimeStatsCoordinator {
 
   recordNetworkBlocked(event: AdBlockRuntimeNetworkBlockedEvent): void {
     this.incrementPageActions(event.tabId, 1, 0, 0, event.dataScope);
-    const snapshot = this.getPageProtectionSnapshot(event.tabId);
-    hilog.info(
-      PROTECTION_DEBUG_DOMAIN,
-      PROTECTION_DEBUG_TAG,
-      '%{public}s network generation=%{public}d total=%{public}d request=%{public}d',
-      PROTECTION_DEBUG_PREFIX,
-      snapshot.navigationGeneration,
-      snapshot.totalActionCount,
-      snapshot.requestBlockingCount
-    );
     void this.repository.recordBlockedRequest(
       event.profileId ?? DEFAULT_BROWSER_PROFILE_ID,
       event.dataScope

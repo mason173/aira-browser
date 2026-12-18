@@ -22,3 +22,17 @@ that destination becomes a normal versioned tombstone with a revision newer than
 all Providers and devices converge without a startup migration, database sweep, physical deletion, or presentation-only
 exception. Existing tombstones retain their ordinary ID-based merge semantics, and Provider-switch live-preservation
 rules remain unchanged.
+
+Amended 2026-12-18. A previous folder-capable build wrote personalization schema 3. Readers accept
+schemas 2 and 3. Writers derive the version from the final portable section, preserving schema 2
+for ordinary data and schema 3 for folder records, membership metadata and related tombstones.
+The visible home collection remains flat. Hidden containers and parent links remain in storage,
+backups and the synchronization order when a flat client edits or reorders visible links. An older
+client that reads only schema 2 still needs an update to read a grouped snapshot.
+
+Two deployments used local database schema 8 for different additions. Schema 9 checks the shortcut
+columns and creates the history enrollment table idempotently before advancing the version.
+
+A whole-list edit enters the same serialized mutation queue as incoming synchronization. The first
+visible list in a batch supplies the expected IDs, order, titles and destinations. A stale replacement
+refreshes the view instead of treating newly arrived members as removed or restoring deleted members.

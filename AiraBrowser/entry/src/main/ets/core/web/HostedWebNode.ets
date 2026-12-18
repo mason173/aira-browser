@@ -1,14 +1,17 @@
 import { BuilderNode, FrameNode, NodeController, UIContext } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
-import { PAGE_CHROME_THEME_SIGNAL_SCRIPT } from '../../services/web/WebPageChromeThemeScript';
+import { AIRA_VIDEO_TAKEOVER_ENABLED } from '../../common/config/BuildVariantFlags';
+import { isRestrictedWebDocument } from '../../services/web/WebDocumentInjectionPolicy';
+import { buildPlaybackActivationScript, WEB_DOCUMENT_EDITS_SCRIPT } from '../../services/web/WebDocumentActivityScript';
+import { buildWebDocumentStartPlan } from './WebDocumentScriptPlan';
 import { WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT } from '../../services/video/WebVideoPlaybackDiagnosticsService';
+import { isSensitiveMediaPage, MEDIA_DOCUMENT_POLICY_SCRIPT } from '../../features/mediaDiscovery/MediaDocumentPolicyScript';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   buildWebAppearanceDocumentStartScriptItem,
   resolveWebAppearancePolicy,
   WebAppearancePolicy
 } from './WebAppearancePolicy';
-import { BrowserHistoryApiBridgeScriptService } from './BrowserHistoryApiBridge';
 import { BrowserWebAttributeModifier } from './WebDefaultContextMenuModifier';
 import { WebTextSelectionMenuController } from './WebTextSelectionMenuController';
 import { documentViewerHtmlFileTransport } from '../../services/viewer/DocumentViewerHtmlFileTransport';
@@ -35,7 +38,7 @@ import { AiraLoadScrollJankProbe } from '../../common/debug/AiraLoadScrollJankPr
 
 const HOSTED_WEB_NODE_LOG_DOMAIN: number = 0x0000;
 const HOSTED_WEB_NODE_LOG_TAG: string = 'HostedWebNode';
-const HOSTED_WEB_DOCUMENT_SCRIPT_KEY_VERSION: string = 'hosted-web-document-start-v6';
+const HOSTED_WEB_DOCUMENT_SCRIPT_KEY_VERSION: string = 'hosted-web-document-start-v11';
 const HOSTED_WEB_VIDEO_RUNTIME_ID_PROPERTY_LITERAL: string = JSON.stringify(WEB_VIDEO_RUNTIME_ID_PROPERTY);
 const HOSTED_WEB_VIDEO_FULLSCREEN_REQUEST_RESULT_EVENT_LITERAL: string =
   JSON.stringify(WEB_VIDEO_FULLSCREEN_REQUEST_RESULT_EVENT);
@@ -127,6 +130,7 @@ export interface HostedWebNodeConfig {
   userScriptNativeBridge?: Object;
   hostedNativeBridge?: Object;
   textSelectionMenu?: WebTextSelectionMenuController;
+  videoTakeoverEnabled?: boolean;
   webVideoControllerBridge?: HostedWebVideoControllerBridge;
   forceEnableWebZoom?: boolean;
   textZoomRatio?: number;
@@ -141,7 +145,7 @@ const HOSTED_WEB_NODE_IDEAL_HEIGHT: number = 844;
 const HOSTED_WEB_BFCACHE_COORDINATOR: WebBackForwardCacheCoordinator = new WebBackForwardCacheCoordinator();
 const HOSTED_WEB_NATIVE_BRIDGE_NAME: string = USER_SCRIPT_NATIVE_BRIDGE_NAME;
 const PAGE_BEHAVIOR_NATIVE_BRIDGE_NAME: string = '__airaPageBehaviorNativeBridge';
-const PAGE_BEHAVIOR_NATIVE_BRIDGE_METHODS: string[] = ['onSignal'];
+const PAGE_BEHAVIOR_NATIVE_BRIDGE_METHODS: string[] = ['onSignal', 'isVideoTakeoverEnabled', 'requestPlayback'];
 const HOSTED_WEB_NATIVE_BRIDGE_METHODS: string[] = [
   'request',
   'readValue',
@@ -153,59 +157,18 @@ const HOSTED_WEB_NATIVE_BRIDGE_METHODS: string[] = [
   'adBlockCosmeticQuery',
   'adBlockCosmeticHidden',
   'adBlockManualHidden',
-  'linkTextSelectionChanged',
+  'linkTextSelectionChanged'
+];
+const HOSTED_WEB_VIDEO_NATIVE_BRIDGE_METHODS: string[] = HOSTED_WEB_NATIVE_BRIDGE_METHODS.concat([
   'webVideoEnterFullscreen',
   'webVideoExitFullscreen',
   'webVideoCast',
   'webVideoReadSystemControl',
   'webVideoSetSystemControl',
   'webVideoClose'
-];
-const HOSTED_WEB_NATIVE_BRIDGE_ALIAS_SCRIPT: string = `
-;(function airaInstallHostedWebNativeBridgeAliases() {
-  var remainingAttempts = 60;
-  function installAliases() {
-    var bridge = window.__airaUserScriptNativeBridge;
-    if (!bridge) {
-      if (remainingAttempts > 0) {
-        remainingAttempts -= 1;
-        setTimeout(installAliases, 100);
-      }
-      return;
-    }
-    window.__airaHistoryApiNativeBridge = {
-      onUrlChange: function (payloadJson) { return bridge.historyApiUrlChange(payloadJson); }
-    };
-    window.__airaPageChromeThemeNativeBridge = {
-      onSignal: function (payloadJson) { return bridge.pageChromeThemeSignal(payloadJson); }
-    };
-    window.__airaAdBlockNativeBridge = {
-      onCosmeticHidden: function (payloadJson) { return bridge.adBlockCosmeticHidden(payloadJson); },
-      onManualHidden: function (payloadJson) { return bridge.adBlockManualHidden(payloadJson); }
-    };
-    window.__airaWebVideoControllerBridge = {
-      enterFullscreen: function (payloadJson) { return bridge.webVideoEnterFullscreen(payloadJson); },
-      exitFullscreen: function () { return bridge.webVideoExitFullscreen(); },
-      cast: function (payloadJson) { return bridge.webVideoCast(payloadJson); },
-      readSystemControl: function (kind) { return bridge.webVideoReadSystemControl(kind); },
-      setSystemControl: function (payloadJson) { return bridge.webVideoSetSystemControl(payloadJson); },
-      close: function () { return bridge.webVideoClose(); }
-    };
-  }
-  installAliases();
-})();
-//# sourceURL=aira-hosted-web-native-bridge-aliases.js
-`;
-const HOSTED_WEB_NATIVE_BRIDGE_ALIAS_SCRIPTS: ScriptItem[] = [{
-  script: HOSTED_WEB_NATIVE_BRIDGE_ALIAS_SCRIPT,
-  scriptRules: ['.*']
-}];
+]);
 const WEB_LINK_DRAG_SUPPRESSION_SCRIPT: string = `
 (function () {
-  if (window.__airaLinkDragSuppressed === true) {
-    return;
-  }
-  window.__airaLinkDragSuppressed = true;
   document.addEventListener('dragstart', function (event) {
     var target = event.target;
     while (target && target !== document) {
@@ -222,10 +185,6 @@ const WEB_LINK_DRAG_SUPPRESSION_SCRIPT: string = `
 `;
 const USER_SCRIPT_INSTALL_LINK_CAPTURE_SCRIPT: string = `
 (function () {
-  if (window.__airaUserScriptInstallCapture === true) {
-    return;
-  }
-  window.__airaUserScriptInstallCapture = true;
   var installUrlPattern = /\\.user\\.js(?:[?#]|$)/i;
   function isGreasyForkHost() {
     var host = String(location.hostname || '').toLowerCase();
@@ -323,104 +282,15 @@ const USER_SCRIPT_INSTALL_LINK_CAPTURE_SCRIPT: string = `
     event.stopImmediatePropagation();
     openInstallUrl(action);
   }, true);
-  var originalOpen = window.open;
-  window.open = function (url, target, features) {
-    if (isUserScriptInstallUrl(url) && openInstallUrl(String(url))) {
-      return null;
-    }
-    return originalOpen ? originalOpen.apply(window, arguments) : null;
-  };
-  function patchLocationMethod(name) {
-    try {
-      var original = window.location[name];
-      if (typeof original !== 'function') {
-        return;
-      }
-      window.location[name] = function (url) {
-        if (isUserScriptInstallUrl(url) && openInstallUrl(String(url))) {
-          return;
-        }
-        return original.apply(window.location, arguments);
-      };
-    } catch (_error) {
-    }
-  }
-  patchLocationMethod('assign');
-  patchLocationMethod('replace');
 })();
 `;
-const WEB_FILE_SAVE_PICKER_COMPAT_SCRIPT: string = `
+
+// Constructed only when requested by a playing top document.
+function buildPageBehaviorSignalScript(videoTakeoverEnabled: boolean): string {
+  return `
 (function () {
-  function hideShowSaveFilePicker() {
-    try {
-      Object.defineProperty(window, 'showSaveFilePicker', {
-        configurable: true,
-        set: function (_value) {
-        },
-        get: function () {
-          return undefined;
-        }
-      });
-      return;
-    } catch (_error) {
-    }
-    try {
-      window.showSaveFilePicker = undefined;
-    } catch (_error) {
-    }
-  }
-  // "Holding" means our accessor is still in place: the property must exist AND not be a callable
-  // picker. A page that deletes the property, or redefines it as a function, both count as lost and
-  // get re-applied on the next probe.
-  function isCompatHolding() {
-    try {
-      if (Object.getOwnPropertyDescriptor(window, 'showSaveFilePicker') === undefined) {
-        return false;
-      }
-      return typeof window.showSaveFilePicker !== 'function';
-    } catch (_error) {
-      return true;
-    }
-  }
-  function applyCompat() {
-    hideShowSaveFilePicker();
-  }
-  applyCompat();
-  if (window.__airaWebFileSavePickerCompatTimerInstalled === true) {
-    return;
-  }
-  window.__airaWebFileSavePickerCompatTimerInstalled = true;
-  // Assignment cannot undo the compat (the defined setter swallows it), so only a page that
-  // redefines the property itself can bring the native picker back. Probe for that instead of
-  // redefining the descriptor on every tick.
-  var attempts = 0;
-  var timer = setInterval(function () {
-    attempts += 1;
-    if (!isCompatHolding()) {
-      applyCompat();
-    }
-    if (attempts >= 80) {
-      clearInterval(timer);
-    }
-  }, 250);
-})();
-`;
-const PAGE_BEHAVIOR_RESAMPLE_INSTALLED_RESULT: string = 'aira-page-behavior-installed';
-const PAGE_BEHAVIOR_RESAMPLE_SCRIPT: string = `
-(function () {
-  try {
-    if (typeof window.__airaPageBehaviorSignalForceSample === 'function') {
-      window.__airaPageBehaviorSignalForceSample('reinjected');
-      return '${PAGE_BEHAVIOR_RESAMPLE_INSTALLED_RESULT}';
-    }
-  } catch (_error) {
-  }
-  return 'aira-page-behavior-missing';
-})();
-`;
-const PAGE_BEHAVIOR_SIGNAL_SCRIPT: string = `
-(function () {
-${WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT}
+${videoTakeoverEnabled ? WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT : ''}
+${videoTakeoverEnabled ? MEDIA_DOCUMENT_POLICY_SCRIPT : ''}
   if (window.__airaPageBehaviorSignalInstalled === true) {
     try {
       if (typeof window.__airaPageBehaviorSignalForceSample === 'function') {
@@ -436,167 +306,37 @@ ${WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT}
   var heartbeatTimer = -1;
   var bridgeRetryTimer = -1;
   var bridgeRetryCount = 0;
-  var screenCaptureTrackCount = 0;
-  var userEdited = false;
-  var editedContentCacheValue = false;
-  var editedContentCacheAt = 0;
-  var editedContentCacheValid = false;
-  var editedContentCacheTtlMs = 1500;
-  var mediaPlaybackHintActive = false;
-  var mediaPlaybackHintExpiresAt = 0;
+  var activation = typeof initialPlayback === 'undefined' ? null : initialPlayback;
+  ${WEB_DOCUMENT_EDITS_SCRIPT}
+  var editedFields = activation && activation.fields || [];
   var trackedMediaElements = [];
-  var trackedAudioContexts = [];
-  var pendingMediaRoots = [];
-  var pendingMediaRootIndex = 0;
-  var pendingMediaRootTimer = -1;
-  var pendingMediaFallbackDocuments = [];
+  var pageHidden = false;
+${videoTakeoverEnabled ? `
   var videoGeometryTimer = -1;
   var videoDocumentEpoch = Date.now().toString(36);
   var nextVideoRuntimeSequence = 1;
   var videoRuntimeIdProperty = ${HOSTED_WEB_VIDEO_RUNTIME_ID_PROPERTY_LITERAL};
   var videoFullscreenRequestResultEvent = ${HOSTED_WEB_VIDEO_FULLSCREEN_REQUEST_RESULT_EVENT_LITERAL};
-  var videoTimeUpdateSentAt = typeof WeakMap === 'function' ? new WeakMap() : null;
-  var nativeAudioContextConstructor = null;
-  var nativeWebkitAudioContextConstructor = null;
-
-  // Child media probes may initialize before ArkWeb exposes the registered proxy in that frame.
-  // Keep the channel handshake and signal relay in the host document, where the proxy is owned.
-  window.addEventListener('message', function (event) {
-    var payload = event && event.data;
-    if (!payload || payload.protocol !== 'aira.media_frame_probe.v1' || !event.source) {
-      return;
-    }
-    if (payload.kind === 'channel_request') {
-      try {
-        var videoBridge = window.__airaWebVideoControllerBridge;
-        var raw = videoBridge && typeof videoBridge.readSystemControl === 'function' ?
-          videoBridge.readSystemControl('aira_media_frame_probe_v1') : '{}';
-        var snapshot = JSON.parse(String(raw || '{}'));
-        event.source.postMessage({
-          protocol: 'aira.media_frame_probe.v1',
-          kind: 'channel_response',
-          frameRuntimeId: String(payload.frameRuntimeId || ''),
-          channelId: typeof snapshot.channelId === 'string' ? snapshot.channelId : ''
-        }, '*');
-      } catch (_channelRelayError) {
-      }
-      return;
-    }
-    if (payload.kind === 'signal_relay' && typeof payload.payloadJson === 'string') {
-      try {
-        var pageBridge = window.__airaPageBehaviorNativeBridge;
-        if (pageBridge && typeof pageBridge.onSignal === 'function') {
-          pageBridge.onSignal(payload.payloadJson);
-        }
-      } catch (_signalRelayError) {
-      }
-    }
-  }, false);
-
-  function isEditableElement(node) {
-    if (!node || node === document || !node.tagName) {
-      return false;
-    }
-    var tagName = String(node.tagName || '').toLowerCase();
-    if (tagName === 'textarea') {
-      return true;
-    }
-    if (tagName === 'input') {
-      var type = String(node.type || '').toLowerCase();
-      return ['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit'].indexOf(type) < 0;
-    }
-    if (node.isContentEditable === true) {
-      return true;
-    }
+  var videoTimeUpdateSentAt = new WeakMap();
+  var playedVideos = new WeakSet();
+  var videoAllowed = false;
+  var videoRoute = '';
+  function refreshVideoPolicy() {
+    videoAllowed = false;
     try {
-      if (typeof node.getAttribute === 'function') {
-        var role = String(node.getAttribute('role') || '').toLowerCase();
-        if (role === 'textbox' || role === 'searchbox') {
-          return true;
-        }
-        if (String(node.getAttribute('aria-multiline') || '').toLowerCase() === 'true') {
-          return true;
-        }
-      }
-    } catch (_error) {
-    }
-    return false;
+      videoRoute = location.pathname;
+      videoAllowed = window === window.top && isVideoTakeoverAllowed();
+    } catch (_error) {}
   }
 
-  function findEditableElement(node) {
-    var current = node;
-    var depth = 0;
-    while (current && current !== document && depth < 12) {
-      if (isEditableElement(current)) {
-        return current;
-      }
-      if (current.parentElement) {
-        current = current.parentElement;
-      } else if (current.parentNode && current.parentNode !== current) {
-        current = current.parentNode;
-      } else {
-        var root = typeof current.getRootNode === 'function' ? current.getRootNode() : null;
-        current = root && root.host ? root.host : null;
-      }
-      depth += 1;
-    }
-    return null;
+  function canReportVideo() {
+    if (pageHidden || window.__airaVideoTakeoverDisabled) return false;
+    if (videoRoute !== location.pathname) refreshVideoPolicy();
+    return videoAllowed;
   }
+` : ''}
 
-  function readEditableText(node) {
-    try {
-      if (!node) {
-        return '';
-      }
-      if (typeof node.value === 'string') {
-        return node.value;
-      }
-      if (typeof node.innerText === 'string') {
-        return node.innerText;
-      }
-      return String(node.textContent || '');
-    } catch (_error) {
-      return '';
-    }
-  }
-
-  function hasFocusedEditableContent() {
-    var active = findEditableElement(document.activeElement);
-    return isEditableElement(active) && readEditableText(active).trim().length > 0;
-  }
-
-  // The selector below scans the whole document, so the answer is memoized. User-edit events
-  // invalidate it precisely; the TTL bounds staleness for edits made programmatically, which are
-  // not observable. Child list mutations deliberately do NOT invalidate: content-heavy pages
-  // insert nodes continuously, and re-scanning on that churn is exactly what this cache avoids.
-  function invalidateEditedContentCache() {
-    editedContentCacheValid = false;
-  }
-
-  function hasEditedContent() {
-    var now = Date.now();
-    if (editedContentCacheValid && now - editedContentCacheAt < editedContentCacheTtlMs) {
-      return editedContentCacheValue;
-    }
-    var found = false;
-    try {
-      var nodes = document.querySelectorAll('input, textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"], [role="searchbox"], [aria-multiline="true"]');
-      var limit = Math.min(nodes.length, 80);
-      for (var index = 0; index < limit; index += 1) {
-        var node = nodes[index];
-        if (isEditableElement(node) && readEditableText(node).trim().length > 0) {
-          found = true;
-          break;
-        }
-      }
-    } catch (_error) {
-    }
-    editedContentCacheValue = found;
-    editedContentCacheAt = now;
-    editedContentCacheValid = true;
-    return found;
-  }
-
+${videoTakeoverEnabled ? `
   function resolveVideoRuntimeId(node) {
     try {
       if (!node || String(node.tagName || '').toLowerCase() !== 'video') {
@@ -647,16 +387,11 @@ ${WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT}
     }
   }
 
+` : ''}
   function rememberMediaElement(node) {
-    if (!node) {
-      return;
-    }
-    try {
-      resolveVideoRuntimeId(node);
-      if (trackedMediaElements.indexOf(node) < 0) {
-        trackedMediaElements.push(node);
-      }
-    } catch (_error) {
+    if (trackedMediaElements.indexOf(node) < 0) {
+      if (trackedMediaElements.length >= 120) trackedMediaElements.shift();
+      trackedMediaElements.push(node);
     }
   }
 
@@ -668,50 +403,9 @@ ${WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT}
     }
   }
 
-  function collectDocumentMediaElements(doc, depth) {
-    try {
-      if (!doc || depth > 2) {
-        return;
-      }
-      var nodes = doc.querySelectorAll('audio, video');
-      var limit = Math.min(nodes.length, 120);
-      for (var index = 0; index < limit; index += 1) {
-        rememberMediaElement(nodes[index]);
-      }
-      var frames = doc.querySelectorAll('iframe, frame');
-      var frameLimit = Math.min(frames.length, 40);
-      for (var frameIndex = 0; frameIndex < frameLimit; frameIndex += 1) {
-        var frame = frames[frameIndex];
-        collectDocumentMediaElements(frame.contentDocument, depth + 1);
-      }
-    } catch (_error) {
-    }
-  }
-
   function hasTrackedMediaElementPlaying() {
-    var retained = [];
-    var playing = false;
-    try {
-      trackedMediaElements.forEach(function (node) {
-        if (!node) {
-          return;
-        }
-        var connected = true;
-        try {
-          connected = node.isConnected !== false;
-        } catch (_error) {
-        }
-        if (connected || isMediaElementPlaying(node)) {
-          retained.push(node);
-        }
-        if (isMediaElementPlaying(node)) {
-          playing = true;
-        }
-      });
-    } catch (_error) {
-    }
-    trackedMediaElements = retained.slice(0, 120);
-    return playing;
+    trackedMediaElements = trackedMediaElements.filter(isMediaElementPlaying);
+    return trackedMediaElements.length > 0;
   }
 
   function hasTrackedVideoElementPlaying() {
@@ -727,61 +421,19 @@ ${WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT}
     return false;
   }
 
-  function hasRunningAudioContext() {
-    var retained = [];
-    var playing = false;
-    try {
-      trackedAudioContexts.forEach(function (context) {
-        if (!context) {
-          return;
-        }
-        var state = String(context.state || '').toLowerCase();
-        if (state !== 'closed') {
-          retained.push(context);
-        }
-        if (state === 'running') {
-          playing = true;
-        }
-      });
-    } catch (_error) {
-    }
-    trackedAudioContexts = retained.slice(0, 40);
-    return playing;
-  }
-
-  function hasRecentMediaPlaybackHint() {
-    return mediaPlaybackHintActive && Date.now() < mediaPlaybackHintExpiresAt;
-  }
-
-  function refreshMediaPlaybackHint(active, reason) {
-    mediaPlaybackHintActive = active === true;
-    mediaPlaybackHintExpiresAt = mediaPlaybackHintActive ? Date.now() + 15000 : 0;
-    schedule(reason || 'media_hint', 40);
-  }
-
-  function hasPlayingMedia() {
-    try {
-      return hasTrackedMediaElementPlaying() || hasRunningAudioContext() || hasRecentMediaPlaybackHint();
-    } catch (_error) {
-    }
-    return false;
-  }
-
   function buildSnapshot(reason) {
-    var editing = hasFocusedEditableContent() || (userEdited && hasEditedContent());
-    if (!editing && userEdited) {
-      userEdited = false;
-    }
+    var editing = hasEdits(editedFields);
     return {
       source: String(reason || 'sample'),
       timestamp: Date.now(),
-      isScreenCapture: screenCaptureTrackCount > 0,
-      isMediaPlaying: hasPlayingMedia(),
+      isScreenCapture: false,
+      isMediaPlaying: hasTrackedMediaElementPlaying(),
       isVideoPlaying: hasTrackedVideoElementPlaying(),
       isUserEditing: editing
     };
   }
 
+${videoTakeoverEnabled ? `
   function buildVideoPlaybackEvent(node, eventName, sourceEvent) {
     try {
       if (String(node && node.tagName || '').toLowerCase() !== 'video') {
@@ -886,6 +538,9 @@ ${WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT}
 
   function sendVideoPlaybackEvent(node, eventName, sourceEvent) {
     try {
+      // A login form can appear without a URL change. Check only on a report,
+      // after frequent timeupdate notifications have been throttled.
+      if (!canReportVideo() || !isVideoTakeoverAllowed()) return;
       var videoEvent = buildVideoPlaybackEvent(node, eventName, sourceEvent);
       if (!videoEvent) {
         return;
@@ -903,13 +558,11 @@ ${WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT}
         return;
       }
       var now = Date.now();
-      var lastSentAt = videoTimeUpdateSentAt ? Number(videoTimeUpdateSentAt.get(node) || 0) : 0;
+      var lastSentAt = Number(videoTimeUpdateSentAt.get(node) || 0);
       if (now - lastSentAt < 500) {
         return;
       }
-      if (videoTimeUpdateSentAt) {
-        videoTimeUpdateSentAt.set(node, now);
-      }
+      videoTimeUpdateSentAt.set(node, now);
       sendVideoPlaybackEvent(node, 'timeupdate');
     } catch (_error) {
     }
@@ -931,6 +584,7 @@ ${WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT}
   }
 
   function scheduleVideoGeometryRefresh(reason) {
+    if (!canReportVideo() || !hasTrackedVideoElementPlaying()) return;
     if (videoGeometryTimer >= 0) {
       clearTimeout(videoGeometryTimer);
     }
@@ -956,12 +610,6 @@ ${WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT}
       }
       doc.__airaPageBehaviorVideoGeometryTracked = true;
       doc.addEventListener('scroll', function () {
-        // The deferred refresh only reports playing videos, so with nothing playing it is a
-        // guaranteed no-op. Checking first keeps the scroll path from re-arming a timer on every
-        // scroll event of documents that have no video at all.
-        if (!hasTrackedVideoElementPlaying()) {
-          return;
-        }
         scheduleVideoGeometryRefresh('geometry_scroll');
       }, true);
       ['fullscreenchange', 'webkitfullscreenchange'].forEach(function (eventName) {
@@ -989,6 +637,7 @@ ${WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT}
     }
   }
 
+` : ''}
   function buildSignature(snapshot) {
     return [
       snapshot.isScreenCapture ? 'screen' : 'noScreen',
@@ -1000,6 +649,9 @@ ${WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT}
 
   function sendSnapshot(snapshot, force) {
     try {
+${videoTakeoverEnabled ? `
+      if (snapshot.videoEvent && !canReportVideo()) return;
+` : ''}
       var signature = buildSignature(snapshot);
       if (force !== true && signature === lastSignature) {
         syncHeartbeat(snapshot);
@@ -1028,18 +680,22 @@ ${WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT}
     }
   }
 
+${videoTakeoverEnabled ? `
   function shouldRecoverPlayingVideoIdentity(reason) {
     var source = String(reason || '');
-    return source === 'heartbeat' || source === 'reinjected' || source === 'install' ||
-      source === 'media_probe_install' || source === 'media_added_playing' || source === 'pageshow' ||
+    return source === 'heartbeat' || source === 'reinjected' || source === 'install' || source === 'pageshow' ||
       source === 'visibility' || source === 'dom_ready';
   }
 
+` : ''}
   function notify(reason, force) {
+    if (pageHidden) return;
     var snapshot = buildSnapshot(reason);
-    if (snapshot.isVideoPlaying && shouldRecoverPlayingVideoIdentity(reason)) {
+${videoTakeoverEnabled ? `
+    if (snapshot.isVideoPlaying && canReportVideo() && shouldRecoverPlayingVideoIdentity(reason)) {
       sendPlayingVideoGeometry('playing');
     }
+` : ''}
     sendSnapshot(snapshot, force === true);
   }
 
@@ -1060,6 +716,7 @@ ${WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT}
 
   function syncHeartbeat(snapshot) {
     var active = snapshot.isScreenCapture || snapshot.isMediaPlaying || snapshot.isUserEditing;
+    if (typeof snapshot.isPictureInPicture === 'boolean') return;
     if (!active) {
       if (heartbeatTimer >= 0) {
         clearTimeout(heartbeatTimer);
@@ -1074,479 +731,6 @@ ${WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT}
       heartbeatTimer = -1;
       notify('heartbeat', true);
     }, 5000);
-  }
-
-  function markEditing(reason) {
-    userEdited = true;
-    schedule(reason || 'editing', 40);
-  }
-
-  function clearEditingIfEmpty(reason) {
-    // Clearing is only meaningful once an edit was recorded. With userEdited already false the
-    // scan below cannot change any state, so skip the whole-document query it would otherwise run
-    // on every blur.
-    if (userEdited && !hasEditedContent() && !hasFocusedEditableContent()) {
-      userEdited = false;
-    }
-    schedule(reason || 'editing_check', 80);
-  }
-
-  function trackScreenCaptureStream(stream) {
-    try {
-      if (!stream || typeof stream.getTracks !== 'function') {
-        return;
-      }
-      var tracks = stream.getTracks();
-      if (!tracks || tracks.length <= 0) {
-        return;
-      }
-      screenCaptureTrackCount += tracks.length;
-      notify('screen_capture_start', true);
-      tracks.forEach(function (track) {
-        var ended = false;
-        var finish = function () {
-          if (ended) {
-            return;
-          }
-          ended = true;
-          screenCaptureTrackCount = Math.max(0, screenCaptureTrackCount - 1);
-          notify('screen_capture_end', true);
-        };
-        try {
-          track.addEventListener('ended', finish, { once: true });
-        } catch (_error) {
-        }
-      });
-    } catch (_error) {
-    }
-  }
-
-  function installScreenCaptureProbe() {
-    try {
-      var devices = navigator.mediaDevices;
-      if (!devices || typeof devices.getDisplayMedia !== 'function' || devices.getDisplayMedia.__airaWrapped === true) {
-        return;
-      }
-      var originalGetDisplayMedia = devices.getDisplayMedia.bind(devices);
-      var wrappedGetDisplayMedia = function () {
-        var result = originalGetDisplayMedia.apply(devices, arguments);
-        if (result && typeof result.then === 'function') {
-          return result.then(function (stream) {
-            trackScreenCaptureStream(stream);
-            return stream;
-          });
-        }
-        trackScreenCaptureStream(result);
-        return result;
-      };
-      wrappedGetDisplayMedia.__airaWrapped = true;
-      devices.getDisplayMedia = wrappedGetDisplayMedia;
-    } catch (_error) {
-    }
-  }
-
-  function attachMediaElementListeners(node) {
-    try {
-      if (!node || node.__airaPageBehaviorMediaTracked === true) {
-        return;
-      }
-      node.__airaPageBehaviorMediaTracked = true;
-      rememberMediaElement(node);
-      ['loadstart', 'loadedmetadata', 'canplay', 'canplaythrough', 'playing', 'play', 'timeupdate',
-        'waiting', 'stalled', 'seeking', 'seeked', 'pause', 'ended', 'emptied', 'abort', 'error', 'volumechange', 'ratechange',
-        'fullscreenerror', 'webkitfullscreenerror', videoFullscreenRequestResultEvent,
-        'webkitbeginfullscreen', 'webkitendfullscreen'].forEach(function (eventName) {
-        node.addEventListener(eventName, function (event) {
-          if (eventName === 'timeupdate') {
-            sendVideoTimeUpdateIfDue(node);
-          } else {
-            sendVideoPlaybackEvent(node, eventName, event);
-          }
-          if (eventName === 'ratechange') {
-            return;
-          }
-          if (eventName === 'pause' || eventName === 'ended' || eventName === 'emptied' || eventName === 'abort' ||
-            eventName === 'error') {
-            refreshMediaPlaybackHint(hasTrackedMediaElementPlaying() || hasRunningAudioContext(), 'media_' + eventName);
-            return;
-          }
-          if (eventName === 'loadstart' || eventName === 'loadedmetadata' || eventName === 'canplay' ||
-            eventName === 'canplaythrough' || eventName === 'waiting' || eventName === 'stalled' ||
-            eventName === 'seeking' || eventName === 'seeked') {
-            return;
-          }
-          refreshMediaPlaybackHint(true, 'media_' + eventName);
-        }, true);
-      });
-    } catch (_error) {
-    }
-  }
-
-  function attachKnownMediaElements() {
-    try {
-      collectDocumentMediaElements(document, 0);
-      trackedMediaElements.forEach(function (node) {
-        attachMediaElementListeners(node);
-      });
-      var frames = document.querySelectorAll('iframe, frame');
-      var frameLimit = Math.min(frames.length, 40);
-      for (var frameIndex = 0; frameIndex < frameLimit; frameIndex += 1) {
-        attachFrameMediaElements(frames[frameIndex], 0);
-      }
-    } catch (_error) {
-    }
-  }
-
-  function attachFrameMediaElements(frame, depth) {
-    if (!frame || depth > 2) {
-      return false;
-    }
-    try {
-      if (frame.__airaPageBehaviorFrameTracked !== true) {
-        frame.__airaPageBehaviorFrameTracked = true;
-        frame.addEventListener('load', function () {
-          try {
-            var frameDocument = frame.contentDocument;
-            observeMediaDocument(frameDocument, depth + 1);
-            enqueueMediaRoot(frameDocument, depth + 1, frameDocument);
-          } catch (_error) {
-          }
-        }, true);
-      }
-      var frameDocument = frame.contentDocument;
-      observeMediaDocument(frameDocument, depth + 1);
-      enqueueMediaRoot(frameDocument, depth + 1, frameDocument);
-      return false;
-    } catch (_error) {
-      return false;
-    }
-  }
-
-  function inspectMediaElementNode(node, depth) {
-    if (!node || depth > 2) {
-      return false;
-    }
-    var found = false;
-    try {
-      var tagName = String(node.tagName || '').toLowerCase();
-      if (tagName === 'audio' || tagName === 'video') {
-        attachMediaElementListeners(node);
-        found = true;
-      } else if (tagName === 'iframe' || tagName === 'frame') {
-        found = attachFrameMediaElements(node, depth) || found;
-      }
-    } catch (_error) {
-    }
-    return found;
-  }
-
-  function createMediaTreeWalker(root) {
-    try {
-      var doc = root && root.nodeType === 9 ? root : (root ? root.ownerDocument : null);
-      if (!doc || typeof doc.createTreeWalker !== 'function') {
-        return null;
-      }
-      return doc.createTreeWalker(root, 1, null);
-    } catch (_error) {
-      return null;
-    }
-  }
-
-  function schedulePendingMediaRoots() {
-    if (pendingMediaRootTimer < 0 && pendingMediaRootIndex < pendingMediaRoots.length) {
-      pendingMediaRootTimer = setTimeout(processPendingMediaRoots, 40);
-    }
-  }
-
-  function queueMediaFallbackDocument(doc, depth) {
-    if (!doc || depth > 2) {
-      return;
-    }
-    try {
-      if (doc.__airaPageBehaviorMediaFallbackQueued === true) {
-        return;
-      }
-      doc.__airaPageBehaviorMediaFallbackQueued = true;
-    } catch (_error) {
-    }
-    pendingMediaFallbackDocuments.push({
-      node: doc,
-      depth: depth
-    });
-  }
-
-  function enqueueMediaRoot(node, depth, fallbackDocument) {
-    if (!node || depth > 2) {
-      return true;
-    }
-    try {
-      if (node.__airaPageBehaviorMediaRootQueued === true) {
-        return true;
-      }
-    } catch (_error) {
-    }
-    if (pendingMediaRoots.length - pendingMediaRootIndex >= 512) {
-      queueMediaFallbackDocument(fallbackDocument || node.ownerDocument || document, depth);
-      return false;
-    }
-    try {
-      node.__airaPageBehaviorMediaRootQueued = true;
-    } catch (_error) {
-    }
-    pendingMediaRoots.push({
-      node: node,
-      depth: depth,
-      inspected: false,
-      walker: null
-    });
-    schedulePendingMediaRoots();
-    return true;
-  }
-
-  function processPendingMediaRoots() {
-    pendingMediaRootTimer = -1;
-    var found = false;
-    try {
-      var remainingElementBudget = 48;
-      while (pendingMediaRootIndex < pendingMediaRoots.length && remainingElementBudget > 0) {
-        var entry = pendingMediaRoots[pendingMediaRootIndex];
-        if (entry.inspected !== true) {
-          found = inspectMediaElementNode(entry.node, entry.depth) || found;
-          entry.inspected = true;
-          entry.walker = createMediaTreeWalker(entry.node);
-          remainingElementBudget -= 1;
-        }
-        if (remainingElementBudget <= 0) {
-          break;
-        }
-        var nextNode = entry.walker && typeof entry.walker.nextNode === 'function' ? entry.walker.nextNode() : null;
-        if (nextNode) {
-          found = inspectMediaElementNode(nextNode, entry.depth) || found;
-          remainingElementBudget -= 1;
-          continue;
-        }
-        try {
-          entry.node.__airaPageBehaviorMediaRootQueued = false;
-        } catch (_error) {
-        }
-        pendingMediaRootIndex += 1;
-      }
-      if (found && hasTrackedMediaElementPlaying()) {
-        refreshMediaPlaybackHint(true, 'media_added_playing');
-      }
-    } catch (_error) {
-    }
-    if (pendingMediaRootIndex < pendingMediaRoots.length) {
-      if (pendingMediaRootIndex >= 256) {
-        pendingMediaRoots = pendingMediaRoots.slice(pendingMediaRootIndex);
-        pendingMediaRootIndex = 0;
-      }
-      pendingMediaRootTimer = setTimeout(processPendingMediaRoots, 40);
-      return;
-    }
-    pendingMediaRoots = [];
-    pendingMediaRootIndex = 0;
-    if (pendingMediaFallbackDocuments.length > 0) {
-      var fallbackDocuments = pendingMediaFallbackDocuments;
-      pendingMediaFallbackDocuments = [];
-      for (var fallbackIndex = 0; fallbackIndex < fallbackDocuments.length; fallbackIndex += 1) {
-        var fallback = fallbackDocuments[fallbackIndex];
-        try {
-          fallback.node.__airaPageBehaviorMediaFallbackQueued = false;
-        } catch (_error) {
-        }
-        enqueueMediaRoot(fallback.node, fallback.depth, fallback.node);
-      }
-    }
-  }
-
-  // Every inserted node in the document reaches this callback on DOM-heavy pages, so reject roots
-  // that cannot hold media before they cost a queue entry and a TreeWalker.
-  function canContainMediaNode(node) {
-    try {
-      if (!node || node.nodeType !== 1) {
-        return false;
-      }
-      var tagName = String(node.tagName || '').toLowerCase();
-      if (tagName === 'audio' || tagName === 'video' || tagName === 'iframe' || tagName === 'frame') {
-        return true;
-      }
-      return node.firstElementChild !== null;
-    } catch (_error) {
-    }
-    return false;
-  }
-
-  function enqueueAddedMediaElements(mutations, depth, observedDocument) {
-    if (depth > 2) {
-      return;
-    }
-    try {
-      var mutationCount = mutations ? mutations.length : 0;
-      for (var mutationIndex = 0; mutationIndex < mutationCount; mutationIndex += 1) {
-        var addedNodes = mutations[mutationIndex].addedNodes;
-        var addedCount = addedNodes ? addedNodes.length : 0;
-        for (var nodeIndex = 0; nodeIndex < addedCount; nodeIndex += 1) {
-          var node = addedNodes[nodeIndex];
-          if (!canContainMediaNode(node)) {
-            continue;
-          }
-          if (!enqueueMediaRoot(node, depth, observedDocument)) {
-            return;
-          }
-        }
-      }
-    } catch (_error) {
-    }
-  }
-
-  function observeMediaDocument(doc, depth) {
-    if (!doc || depth > 2) {
-      return;
-    }
-    installVideoGeometryListeners(doc);
-    if (typeof MutationObserver !== 'function') {
-      return;
-    }
-    try {
-      if (doc.__airaPageBehaviorMediaDocumentObserved === true) {
-        return;
-      }
-      doc.__airaPageBehaviorMediaDocumentObserved = true;
-      var observer = new MutationObserver(function (mutations) {
-        enqueueAddedMediaElements(mutations, depth, doc);
-      });
-      observer.observe(doc.documentElement || doc, {
-        childList: true,
-        subtree: true
-      });
-      doc.__airaPageBehaviorMediaObserver = observer;
-    } catch (_error) {
-    }
-  }
-
-  function trackAudioContext(context, reason) {
-    try {
-      if (!context) {
-        return context;
-      }
-      if (trackedAudioContexts.indexOf(context) < 0) {
-        trackedAudioContexts.push(context);
-      }
-      if (context.__airaPageBehaviorAudioContextTracked !== true) {
-        context.__airaPageBehaviorAudioContextTracked = true;
-        if (typeof context.addEventListener === 'function') {
-          context.addEventListener('statechange', function () {
-            refreshMediaPlaybackHint(hasRunningAudioContext() || hasTrackedMediaElementPlaying(), 'web_audio_statechange');
-          });
-        }
-      }
-      refreshMediaPlaybackHint(hasRunningAudioContext() || hasTrackedMediaElementPlaying(), reason || 'web_audio_context');
-    } catch (_error) {
-    }
-    return context;
-  }
-
-  function wrapAudioContextConstructor(name) {
-    try {
-      var OriginalConstructor = window[name];
-      if (typeof OriginalConstructor !== 'function' || OriginalConstructor.__airaWrapped === true) {
-        return;
-      }
-      var WrappedConstructor = function () {
-        var context = new (Function.prototype.bind.apply(OriginalConstructor, [null].concat(Array.prototype.slice.call(arguments))))();
-        return trackAudioContext(context, 'web_audio_context_created');
-      };
-      WrappedConstructor.prototype = OriginalConstructor.prototype;
-      Object.keys(OriginalConstructor).forEach(function (key) {
-        try {
-          WrappedConstructor[key] = OriginalConstructor[key];
-        } catch (_error) {
-        }
-      });
-      WrappedConstructor.__airaWrapped = true;
-      window[name] = WrappedConstructor;
-      if (name === 'AudioContext') {
-        nativeAudioContextConstructor = OriginalConstructor;
-      } else if (name === 'webkitAudioContext') {
-        nativeWebkitAudioContextConstructor = OriginalConstructor;
-      }
-    } catch (_error) {
-    }
-  }
-
-  function wrapAudioContextPrototype(Constructor) {
-    try {
-      if (!Constructor || !Constructor.prototype || Constructor.prototype.__airaPageBehaviorWrapped === true) {
-        return;
-      }
-      Constructor.prototype.__airaPageBehaviorWrapped = true;
-      ['resume', 'suspend', 'close'].forEach(function (methodName) {
-        var original = Constructor.prototype[methodName];
-        if (typeof original !== 'function') {
-          return;
-        }
-        Constructor.prototype[methodName] = function () {
-          var context = this;
-          var result = original.apply(context, arguments);
-          var report = function () {
-            trackAudioContext(context, 'web_audio_' + methodName);
-          };
-          if (result && typeof result.then === 'function') {
-            result.then(report, report);
-          } else {
-            report();
-          }
-          return result;
-        };
-      });
-    } catch (_error) {
-    }
-  }
-
-  function wrapMediaElementPlay() {
-    try {
-      var prototype = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
-      if (!prototype || prototype.__airaPageBehaviorPlayWrapped === true) {
-        return;
-      }
-      prototype.__airaPageBehaviorPlayWrapped = true;
-      var originalPlay = prototype.play;
-      var originalPause = prototype.pause;
-      if (typeof originalPlay === 'function') {
-        prototype.play = function () {
-          attachMediaElementListeners(this);
-          refreshMediaPlaybackHint(true, 'media_play_method');
-          var result = originalPlay.apply(this, arguments);
-          if (result && typeof result.then === 'function') {
-            result.then(function () {
-              refreshMediaPlaybackHint(true, 'media_play_resolved');
-            }, function () {
-              refreshMediaPlaybackHint(hasTrackedMediaElementPlaying() || hasRunningAudioContext(), 'media_play_rejected');
-            });
-          }
-          return result;
-        };
-      }
-      if (typeof originalPause === 'function') {
-        prototype.pause = function () {
-          var result = originalPause.apply(this, arguments);
-          refreshMediaPlaybackHint(hasTrackedMediaElementPlaying() || hasRunningAudioContext(), 'media_pause_method');
-          return result;
-        };
-      }
-    } catch (_error) {
-    }
-  }
-
-  function installMediaPlaybackProbe() {
-    attachKnownMediaElements();
-    wrapMediaElementPlay();
-    wrapAudioContextConstructor('AudioContext');
-    wrapAudioContextConstructor('webkitAudioContext');
-    wrapAudioContextPrototype(nativeAudioContextConstructor || window.AudioContext);
-    wrapAudioContextPrototype(nativeWebkitAudioContextConstructor || window.webkitAudioContext);
-    schedule('media_probe_install', 120);
   }
 
   var pictureInPictureActive = false;
@@ -1605,35 +789,18 @@ ${WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT}
   }
 
   function notifyPageHide() {
+    pageHidden = true;
     if (pictureInPictureActive && !readPictureInPictureElement()) {
       reportPictureInPicture(false, pictureInPicturePageHideSource);
     }
-    screenCaptureTrackCount = 0;
-    userEdited = false;
-    invalidateEditedContentCache();
-    if (pendingMediaRootTimer >= 0) {
-      clearTimeout(pendingMediaRootTimer);
-      pendingMediaRootTimer = -1;
-    }
-    if (videoGeometryTimer >= 0) {
-      clearTimeout(videoGeometryTimer);
-      videoGeometryTimer = -1;
-    }
-    for (var pendingIndex = pendingMediaRootIndex; pendingIndex < pendingMediaRoots.length; pendingIndex += 1) {
-      try {
-        pendingMediaRoots[pendingIndex].node.__airaPageBehaviorMediaRootQueued = false;
-      } catch (_error) {
-      }
-    }
-    for (var fallbackIndex = 0; fallbackIndex < pendingMediaFallbackDocuments.length; fallbackIndex += 1) {
-      try {
-        pendingMediaFallbackDocuments[fallbackIndex].node.__airaPageBehaviorMediaFallbackQueued = false;
-      } catch (_error) {
-      }
-    }
-    pendingMediaRoots = [];
-    pendingMediaRootIndex = 0;
-    pendingMediaFallbackDocuments = [];
+    if (notifyTimer >= 0) clearTimeout(notifyTimer);
+    if (bridgeRetryTimer >= 0) clearTimeout(bridgeRetryTimer);
+    if (heartbeatTimer >= 0) clearTimeout(heartbeatTimer);
+    notifyTimer = bridgeRetryTimer = heartbeatTimer = -1;
+${videoTakeoverEnabled ? `
+    if (videoGeometryTimer >= 0) clearTimeout(videoGeometryTimer);
+    videoGeometryTimer = -1;
+` : ''}
     sendSnapshot({
       source: 'pagehide',
       timestamp: Date.now(),
@@ -1644,75 +811,110 @@ ${WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT}
     }, true);
   }
 
-  ['loadstart', 'loadedmetadata', 'canplay', 'canplaythrough', 'playing', 'play', 'waiting', 'stalled',
-    'seeking', 'seeked', 'pause', 'ended', 'emptied', 'abort', 'error', 'volumechange'].forEach(function (eventName) {
+  // Capture reaches dynamically inserted media before its first play listener. One listener
+  // per event replaces the subtree observer and per-element listeners.
+  var mediaEvents = ['play', 'playing', 'pause', 'ended', 'emptied', 'abort', 'error'];
+${videoTakeoverEnabled ? `
+  if (window === window.top && isVideoTakeoverAllowed()) {
+    mediaEvents.push('timeupdate', 'waiting', 'stalled', 'seeking', 'seeked', 'volumechange', 'ratechange',
+      'fullscreenerror', 'webkitfullscreenerror', videoFullscreenRequestResultEvent,
+      'webkitbeginfullscreen', 'webkitendfullscreen');
+  }
+` : ''}
+  mediaEvents.forEach(function (eventName) {
     document.addEventListener(eventName, function (event) {
-      attachMediaElementListeners(event.target);
-      if (eventName === 'playing' || eventName === 'play') {
-        refreshMediaPlaybackHint(true, 'media_' + eventName);
-        return;
+      var node = event.target;
+      var tag = String(node && node.tagName || '').toLowerCase();
+      if (pageHidden || (tag !== 'audio' && tag !== 'video')) return;
+      var start = eventName === 'play' || eventName === 'playing';
+      var stop = eventName === 'pause' || eventName === 'ended' || eventName === 'emptied' ||
+        eventName === 'abort' || eventName === 'error';
+      if (start) rememberMediaElement(node);
+      else if (trackedMediaElements.indexOf(node) < 0${videoTakeoverEnabled ? ' && !playedVideos.has(node)' : ''}) return;
+      if (start || stop) schedule('media_' + eventName, 40);
+${videoTakeoverEnabled ? `
+      if (tag !== 'video') return;
+      if (start) refreshVideoPolicy();
+      if (!canReportVideo()) return;
+      if (start) {
+        playedVideos.add(node);
+        installVideoGeometryListeners(document);
       }
-      if (eventName === 'pause' || eventName === 'ended' || eventName === 'emptied' || eventName === 'abort' ||
-        eventName === 'error') {
-        refreshMediaPlaybackHint(hasTrackedMediaElementPlaying() || hasRunningAudioContext(), 'media_' + eventName);
-        return;
-      }
-      schedule('media_' + eventName, 40);
+      if (eventName === 'timeupdate') sendVideoTimeUpdateIfDue(node);
+      else sendVideoPlaybackEvent(node, eventName, event);
+` : ''}
     }, true);
   });
-  ['input', 'beforeinput', 'change', 'compositionend', 'paste', 'cut', 'keyup'].forEach(function (eventName) {
-    document.addEventListener(eventName, function (event) {
-      invalidateEditedContentCache();
-      if (findEditableElement(event.target) || hasFocusedEditableContent() || hasEditedContent()) {
-        markEditing('editing_' + eventName);
+
+  // A fallback injection may arrive after play. Check only the two native tag collections
+  // once in that case. Normal document-start installs need no initial DOM walk.
+  function recoverExistingPlayback() {
+    ['audio', 'video'].forEach(function (tag) {
+      var elements = document.getElementsByTagName(tag);
+      var limit = Math.min(elements.length, 120);
+      for (var index = 0; index < limit; index++) {
+        if (isMediaElementPlaying(elements[index])) rememberMediaElement(elements[index]);
       }
-    }, true);
-  });
-  document.addEventListener('focusin', function (event) {
-    invalidateEditedContentCache();
-    if (findEditableElement(event.target)) {
-      clearEditingIfEmpty('editing_focus');
+    });
+${videoTakeoverEnabled ? `
+    if (hasTrackedVideoElementPlaying()) {
+      refreshVideoPolicy();
+      if (canReportVideo()) installVideoGeometryListeners(document);
     }
-  }, true);
-  document.addEventListener('focusout', function () {
-    invalidateEditedContentCache();
-    clearEditingIfEmpty('editing_blur');
-  }, true);
-  document.addEventListener('reset', function () {
-    userEdited = false;
-    invalidateEditedContentCache();
-    schedule('editing_reset', 40);
-  }, true);
+` : ''}
+  }
+  if (document.readyState !== 'loading') recoverExistingPlayback();
+
+  function updateEdits(event) {
+    var previous = editedFields.length > 0;
+    if (previous !== hasEdits(editedFields, event)) schedule('editing_' + event.type, 40);
+  }
+  document.addEventListener('input', updateEdits, true);
+  document.addEventListener('reset', updateEdits, true);
   document.addEventListener('visibilitychange', function () {
     schedule('visibility', 80);
   }, true);
   window.addEventListener('pageshow', function (event) {
-    if (event && event.persisted === true) {
-      attachKnownMediaElements();
-    }
+    pageHidden = false;
+    if (event && event.persisted) recoverExistingPlayback();
     schedule('pageshow', 80);
   }, true);
   window.addEventListener('pagehide', notifyPageHide, true);
   bindPictureInPictureSignal(document);
-  observeMediaDocument(document, 0);
-  installMediaPlaybackProbe();
-  installScreenCaptureProbe();
+  if (activation && activation.media) {
+    rememberMediaElement(activation.media);
+${videoTakeoverEnabled ? `
+    if (String(activation.media.tagName).toLowerCase() === 'video') {
+      refreshVideoPolicy();
+      if (canReportVideo()) {
+        playedVideos.add(activation.media);
+        installVideoGeometryListeners(document);
+        sendVideoPlaybackEvent(activation.media, 'playing', null);
+      }
+    }
+` : ''}
+    if (readPictureInPictureElement()) reportPictureInPicture(true, pictureInPictureEnterSource);
+    activation = null;
+  }
   schedule('install', 160);
   document.addEventListener('DOMContentLoaded', function () {
     schedule('dom_ready', 80);
   }, { once: true });
 })();
 `;
-const WEB_LINK_DRAG_SUPPRESSION_SCRIPTS: ScriptItem[] = [{
-  script: WEB_LINK_DRAG_SUPPRESSION_SCRIPT,
-  scriptRules: ['.*']
-}, {
-  script: USER_SCRIPT_INSTALL_LINK_CAPTURE_SCRIPT,
-  scriptRules: ['.*']
-}, {
-  script: WEB_FILE_SAVE_PICKER_COMPAT_SCRIPT,
-  scriptRules: ['.*']
-}];
+}
+
+let basicPlaybackScript: string = '';
+let videoPlaybackScript: string = '';
+
+function playbackRuntime(video: boolean): string {
+  if (video && AIRA_VIDEO_TAKEOVER_ENABLED) {
+    if (videoPlaybackScript.length === 0) videoPlaybackScript = buildPageBehaviorSignalScript(true);
+    return videoPlaybackScript;
+  }
+  if (basicPlaybackScript.length === 0) basicPlaybackScript = buildPageBehaviorSignalScript(false);
+  return basicPlaybackScript;
+}
 
 class HostedWebNodeNoopUserScriptBridge {
   request(_payloadJson: string): void {
@@ -1736,14 +938,30 @@ const HOSTED_WEB_NODE_NOOP_USER_SCRIPT_BRIDGE: HostedWebNodeNoopUserScriptBridge
   new HostedWebNodeNoopUserScriptBridge();
 
 class HostedWebNodePageBehaviorBridge {
-  private signalHandler: ((payloadJson: string) => void) | undefined;
+  videoTakeoverEnabled: boolean = false;
 
-  bind(signalHandler: (payloadJson: string) => void): void {
+  isVideoTakeoverEnabled(): boolean {
+    return this.videoTakeoverEnabled;
+  }
+
+  private signalHandler: ((payloadJson: string) => void) | undefined;
+  private playbackHandler?: (ticket: string) => void;
+
+  requestPlayback(ticket: string): void {
+    if (typeof ticket === 'string' && /^[a-z0-9]{1,16}-[a-z0-9]{1,20}$/.test(ticket)) {
+      this.playbackHandler?.(ticket);
+    }
+  }
+
+  bind(signalHandler: (payloadJson: string) => void, playbackHandler: (ticket: string) => void): void {
     this.signalHandler = signalHandler;
+    this.playbackHandler = playbackHandler;
   }
 
   unbind(): void {
     this.signalHandler = undefined;
+    this.playbackHandler = undefined;
+    this.videoTakeoverEnabled = false;
   }
 
   onSignal(payloadJson: string): void {
@@ -1758,12 +976,16 @@ class HostedWebNodeNativeBridge {
   private callbacks: HostedWebNodeCallbacks | undefined;
   private webVideoRuntimeBridge: HostedWebVideoControllerBridge | undefined;
 
-  bind(config: HostedWebNodeConfig): void {
+  bind(config: HostedWebNodeConfig, videoEnabled: boolean = false): void {
     this.tabId = config.tabId;
     this.controller = config.controller;
     this.userScriptRuntimeBridge = config.userScriptNativeBridge ?? HOSTED_WEB_NODE_NOOP_USER_SCRIPT_BRIDGE;
     this.callbacks = config.callbacks;
-    this.webVideoRuntimeBridge = config.webVideoControllerBridge;
+    this.webVideoRuntimeBridge = videoEnabled ? config.webVideoControllerBridge : undefined;
+  }
+
+  disableVideoTakeover(): void {
+    this.webVideoRuntimeBridge = undefined;
   }
 
   unbind(): void {
@@ -1892,21 +1114,14 @@ function resolveHostedWebAppearancePolicy(config: HostedWebNodeConfig): WebAppea
 }
 
 function buildHostedWebDocumentStartScripts(config: HostedWebNodeConfig): ScriptItem[] {
-  const appearancePolicy = resolveHostedWebAppearancePolicy(config);
-  const historyApiBridgeScript = new BrowserHistoryApiBridgeScriptService().buildDocumentStartScriptItem();
-  const scripts = HOSTED_WEB_NATIVE_BRIDGE_ALIAS_SCRIPTS
-    .concat(WEB_LINK_DRAG_SUPPRESSION_SCRIPTS)
-    .concat([buildWebAppearanceDocumentStartScriptItem(appearancePolicy)])
-    .concat([historyApiBridgeScript])
-    .concat([{
-      script: PAGE_BEHAVIOR_SIGNAL_SCRIPT,
-      scriptRules: ['*']
-    }])
-    .concat([{
-      script: PAGE_CHROME_THEME_SIGNAL_SCRIPT,
-      scriptRules: ['.*']
-    }]);
-  return scripts.concat(config.documentStartScripts ?? []);
+  const appearance = resolveHostedWebAppearancePolicy(config);
+  return buildWebDocumentStartPlan({
+    interaction: WEB_LINK_DRAG_SUPPRESSION_SCRIPT,
+    installLinks: USER_SCRIPT_INSTALL_LINK_CAPTURE_SCRIPT,
+    appearance: appearance.prefersDarkColorScheme ?
+      buildWebAppearanceDocumentStartScriptItem(appearance).script : undefined,
+    supplied: config.documentStartScripts ?? []
+  });
 }
 
 function buildHostedWebDocumentEndScripts(config: HostedWebNodeConfig): ScriptItem[] {
@@ -1939,38 +1154,11 @@ function buildHostedWebDocumentScriptKey(config: HostedWebNodeConfig): string | 
   }
   return [
     HOSTED_WEB_DOCUMENT_SCRIPT_KEY_VERSION,
+    config.videoTakeoverEnabled === true ? 'video' : 'basic',
     buildHostedWebAppearancePolicySignature(config),
     config.documentStartScriptKey,
     config.documentEndScriptKey
   ].join('|');
-}
-
-function injectWebFileSavePickerCompat(config: HostedWebNodeConfig): void {
-  void config.controller.runJavaScript(WEB_FILE_SAVE_PICKER_COMPAT_SCRIPT)
-    .catch((_error: Error) => {
-    });
-}
-
-function injectPageBehaviorSignal(config: HostedWebNodeConfig): void {
-  void config.controller.runJavaScript(PAGE_BEHAVIOR_SIGNAL_SCRIPT)
-    .catch((_error: Error) => {
-    });
-}
-
-// PAGE_BEHAVIOR_SIGNAL_SCRIPT is normally installed as a document-start script, so by load-finished
-// re-shipping its ~40 KB body only re-forces a sample. Ask the installed runtime to sample instead,
-// and fall back to the full injection when it never installed (for example a document that never
-// fired page-end), so the signal can never be silently lost.
-function requestPageBehaviorResample(config: HostedWebNodeConfig): void {
-  void config.controller.runJavaScript(PAGE_BEHAVIOR_RESAMPLE_SCRIPT)
-    .then((resampled: string): void => {
-      if (String(resampled).indexOf(PAGE_BEHAVIOR_RESAMPLE_INSTALLED_RESULT) < 0) {
-        injectPageBehaviorSignal(config);
-      }
-    })
-    .catch((_error: Error) => {
-      injectPageBehaviorSignal(config);
-    });
 }
 
 function registerHostedWebNativeMediaObservation(config: HostedWebNodeConfig): void {
@@ -2079,7 +1267,8 @@ function HostedWebNodeBuilder(config: HostedWebNodeConfig) {
       .javaScriptProxy({
         object: config.hostedNativeBridge ?? HOSTED_WEB_NODE_NOOP_NATIVE_BRIDGE,
         name: HOSTED_WEB_NATIVE_BRIDGE_NAME,
-        methodList: HOSTED_WEB_NATIVE_BRIDGE_METHODS,
+        methodList: config.videoTakeoverEnabled === true ?
+          HOSTED_WEB_VIDEO_NATIVE_BRIDGE_METHODS : HOSTED_WEB_NATIVE_BRIDGE_METHODS,
         controller: config.controller
       })
       .runJavaScriptOnDocumentStart(buildHostedWebDocumentStartScripts(config))
@@ -2113,7 +1302,9 @@ function HostedWebNodeBuilder(config: HostedWebNodeConfig) {
       .onPageBegin((event: OnPageBeginEvent) => {
         const probeStartedAt = AiraLoadScrollJankProbe.beginUiTask('web_page_begin');
         config.textSelectionMenu?.clearSelection();
-        registerHostedWebNativeMediaObservation(config);
+        if (config.videoTakeoverEnabled === true && !isSensitiveMediaPage(event.url)) {
+          registerHostedWebNativeMediaObservation(config);
+        }
         config.callbacks.onPageBegin(config.tabId, event);
         AiraLoadScrollJankProbe.endUiTask('web_page_begin', probeStartedAt);
       })
@@ -2125,15 +1316,11 @@ function HostedWebNodeBuilder(config: HostedWebNodeConfig) {
           '[DEBUG-desktop-zoom-20260726] scale-probe page-end tab=%{public}s',
           config.tabId
         );
-        injectWebFileSavePickerCompat(config);
-        injectPageBehaviorSignal(config);
         config.callbacks.onPageEnd(config.tabId, event);
         AiraLoadScrollJankProbe.endUiTask('web_page_end', probeStartedAt);
       })
       .onLoadFinished(() => {
         const probeStartedAt = AiraLoadScrollJankProbe.beginUiTask('web_load_finished');
-        injectWebFileSavePickerCompat(config);
-        requestPageBehaviorResample(config);
         config.callbacks.onLoadFinished(config.tabId);
         AiraLoadScrollJankProbe.endUiTask('web_load_finished', probeStartedAt);
       })
@@ -2228,6 +1415,22 @@ function HostedWebNodeBuilder(config: HostedWebNodeConfig) {
     .backgroundColor(resolveHostedWebAppearancePolicy(config).backgroundColor)
 }
 
+const DISABLE_HOSTED_WEB_VIDEO_TAKEOVER_SCRIPT: string = `
+(function () {
+  window.__airaVideoTakeoverDisabled = true;
+  delete window.__airaWebVideoControllerBridge;
+  if (typeof window.__airaDisableMediaFrameProbe === 'function') window.__airaDisableMediaFrameProbe();
+})();
+`;
+
+export function disableHostedWebVideoTakeover(controller: webview.WebviewController): void {
+  try {
+    void controller.runJavaScript(DISABLE_HOSTED_WEB_VIDEO_TAKEOVER_SCRIPT).catch((_error: Error) => {});
+  } catch (_error) {
+    // The native bridge is already disabled if the renderer is no longer attached.
+  }
+}
+
 export class HostedWebNodeController extends NodeController {
   private readonly tabId: string;
   private readonly hostedNativeBridge: HostedWebNodeNativeBridge = new HostedWebNodeNativeBridge();
@@ -2237,6 +1440,9 @@ export class HostedWebNodeController extends NodeController {
   private builderNode: BuilderNode<[HostedWebNodeConfig]> | undefined;
   private rootNode: FrameNode | null = null;
   private webControllerAttached: boolean = false;
+  private sensitiveDocument: boolean = false;
+  private playbackTimer: number = -1;
+  private playbackBlocked: boolean = false;
   private webController: webview.WebviewController | undefined;
   private pageBehaviorBridgeController: webview.WebviewController | undefined;
   private documentScriptSignature: string = '';
@@ -2277,6 +1483,10 @@ export class HostedWebNodeController extends NodeController {
     return this.webControllerAttached;
   }
 
+  ownsController(controller: webview.WebviewController): boolean {
+    return this.webController === controller;
+  }
+
   markWebControllerAttached(): void {
     this.webControllerAttached = true;
   }
@@ -2289,6 +1499,9 @@ export class HostedWebNodeController extends NodeController {
     this.textSelectionMenu.clearSelection();
     this.webController = controller;
     this.webControllerAttached = false;
+    this.sensitiveDocument = false;
+    this.cancelPlaybackRequest();
+    this.playbackBlocked = false;
   }
 
   bindTextSelectionMenu(config: HostedWebNodeConfig): WebTextSelectionMenuController {
@@ -2299,11 +1512,69 @@ export class HostedWebNodeController extends NodeController {
     return this.textSelectionMenu;
   }
 
-  bindHostedNativeBridge(config: HostedWebNodeConfig): HostedWebNodeNativeBridge {
-    this.hostedNativeBridge.bind(config);
+  private revokeVideoBridge(): void {
+    this.hostedNativeBridge.disableVideoTakeover();
+    this.pageBehaviorNativeBridge.videoTakeoverEnabled = false;
+  }
+
+  // PageBegin can precede the tab model update. Revoke old native callbacks
+  // before forwarding navigation, without injecting cleanup into a new document.
+  beginDocument(url: string): void {
+    this.playbackBlocked = isRestrictedWebDocument(url);
+    if (this.playbackBlocked) this.cancelPlaybackRequest();
+    this.sensitiveDocument = isSensitiveMediaPage(url);
+    if (this.sensitiveDocument) {
+      this.revokeVideoBridge();
+    }
+  }
+
+  private cancelPlaybackRequest(): void {
+    if (this.playbackTimer >= 0) clearTimeout(this.playbackTimer);
+    this.playbackTimer = -1;
+  }
+
+  private requestPlayback(controller: webview.WebviewController, ticket: string): void {
+    if (!this.ownsController(controller) || this.playbackBlocked || this.playbackTimer >= 0) return;
+    // Leave the synchronous JS bridge before entering ArkWeb. The document ticket
+    // fences late results even on a same-URL reload that kept the controller.
+    this.playbackTimer = setTimeout((): void => {
+      this.playbackTimer = -1;
+      if (!this.ownsController(controller) || this.playbackBlocked) return;
+      try {
+        const source = buildPlaybackActivationScript(ticket, playbackRuntime(this.isVideoTakeoverEnabled()));
+        void controller.runJavaScript(source).catch((): void => {});
+      } catch (_) {}
+    }, 0);
+  }
+
+  allowsVideoDocument(): boolean {
+    return !this.sensitiveDocument;
+  }
+
+  disableVideoTakeover(): void {
+    this.revokeVideoBridge();
+    if (this.webController !== undefined && this.webControllerAttached) {
+      disableHostedWebVideoTakeover(this.webController);
+    }
+  }
+
+  isVideoTakeoverEnabled(): boolean {
+    return this.pageBehaviorNativeBridge.videoTakeoverEnabled;
+  }
+
+  bindHostedNativeBridge(config: HostedWebNodeConfig, enabled: boolean): HostedWebNodeNativeBridge {
+    if (!enabled && this.isVideoTakeoverEnabled()) {
+      if (isSensitiveMediaPage(config.pageUrl)) {
+        this.revokeVideoBridge();
+      } else {
+        this.disableVideoTakeover();
+      }
+    }
+    this.pageBehaviorNativeBridge.videoTakeoverEnabled = enabled;
+    this.hostedNativeBridge.bind(config, enabled);
     this.pageBehaviorNativeBridge.bind((payloadJson: string): void => {
       config.callbacks.onPageBehaviorSignal(config.tabId, payloadJson);
-    });
+    }, (ticket: string): void => this.requestPlayback(config.controller, ticket));
     return this.hostedNativeBridge;
   }
 
@@ -2409,6 +1680,7 @@ export class HostedWebNodeController extends NodeController {
   dispose(): void {
     HOSTED_WEB_BFCACHE_COORDINATOR.removeTabId(this.tabId, this.webController);
     this.releasePageBehaviorBridge();
+    this.cancelPlaybackRequest();
     this.pageBehaviorNativeBridge.unbind();
     this.hostedNativeBridge.unbind();
     this.textSelectionMenu.unbind();
@@ -2447,7 +1719,9 @@ function buildTrackedHostedWebNodeConfig(
   hostedController.rememberDocumentScripts(config);
   hostedController.rememberAppearancePolicy(config);
   hostedController.rememberRuntimeSecurityPolicy(config);
-  const hostedNativeBridge = hostedController.bindHostedNativeBridge(config);
+  const videoEnabled = AIRA_VIDEO_TAKEOVER_ENABLED && config.videoTakeoverEnabled === true &&
+    !isSensitiveMediaPage(config.pageUrl) && hostedController.allowsVideoDocument();
+  const hostedNativeBridge = hostedController.bindHostedNativeBridge(config, videoEnabled);
   return {
     tabId: config.tabId,
     componentSnapshotId: config.componentSnapshotId,
@@ -2467,7 +1741,8 @@ function buildTrackedHostedWebNodeConfig(
     userScriptNativeBridge: config.userScriptNativeBridge,
     hostedNativeBridge: hostedNativeBridge,
     textSelectionMenu: hostedController.bindTextSelectionMenu(config),
-    webVideoControllerBridge: config.webVideoControllerBridge,
+    videoTakeoverEnabled: videoEnabled,
+    webVideoControllerBridge: videoEnabled ? config.webVideoControllerBridge : undefined,
     forceEnableWebZoom: config.forceEnableWebZoom,
     textZoomRatio: config.textZoomRatio,
     pullRefreshNestedScrollEnabled: config.pullRefreshNestedScrollEnabled === true,
@@ -2480,15 +1755,30 @@ function buildTrackedHostedWebNodeConfig(
       },
       onPageVisible: config.callbacks.onPageVisible,
       onRenderExited: config.callbacks.onRenderExited,
-      onPageBegin: config.callbacks.onPageBegin,
+      onPageBegin: (tabId: string, event: OnPageBeginEvent): void => {
+        if (hostedController.ownsController(config.controller)) {
+          hostedController.beginDocument(event.url);
+        }
+        config.callbacks.onPageBegin(tabId, event);
+      },
       onPageEnd: config.callbacks.onPageEnd,
-      onNativeMediaPlayerObserved: config.callbacks.onNativeMediaPlayerObserved,
+      onNativeMediaPlayerObserved: videoEnabled && config.callbacks.onNativeMediaPlayerObserved !== undefined ?
+        (tabId: string, info: webview.MediaInfo): void => {
+          if (hostedController.ownsController(config.controller) && hostedController.isVideoTakeoverEnabled()) {
+            config.callbacks.onNativeMediaPlayerObserved?.(tabId, info);
+          }
+        } : undefined,
       onLoadFinished: config.callbacks.onLoadFinished,
       onProgressChange: config.callbacks.onProgressChange,
       onScroll: config.callbacks.onScroll,
       onTouch: config.callbacks.onTouch,
       onScaleChange: config.callbacks.onScaleChange,
-      onNavigationEntryCommitted: config.callbacks.onNavigationEntryCommitted,
+      onNavigationEntryCommitted: (tabId: string, details: LoadCommittedDetails): void => {
+        if (details.isMainFrame && hostedController.ownsController(config.controller)) {
+          hostedController.beginDocument(details.url);
+        }
+        config.callbacks.onNavigationEntryCommitted(tabId, details);
+      },
       onTitleReceive: config.callbacks.onTitleReceive,
       onFaviconReceived: config.callbacks.onFaviconReceived,
       onSearchResultReceive: config.callbacks.onSearchResultReceive,

@@ -1,5 +1,6 @@
 import { webview } from '@kit.ArkWeb';
 import urlUtils from '@ohos.url';
+import { isSensitiveMediaPage, MEDIA_DOCUMENT_POLICY_SCRIPT } from '../../features/mediaDiscovery/MediaDocumentPolicyScript';
 import {
   MediaCompatibilitySelectorEvidenceObservation
 } from '../../features/mediaDiscovery/MediaEvidenceGraphModels';
@@ -38,7 +39,8 @@ export class VideoCompatibilityProfileSelectorProbeService {
     profileAttribution: string,
     plans: VideoCompatibilityProfileSelectorPlan[]
   ): Promise<MediaCompatibilitySelectorEvidenceObservation[]> {
-    if (controller === undefined || plans.length <= 0 || profileAttribution.trim().length <= 0) {
+    if (controller === undefined || plans.length <= 0 || profileAttribution.trim().length <= 0 ||
+      isSensitiveMediaPage(pageUrl)) {
       return [];
     }
     const expectedOrigin = this.resolveOrigin(pageUrl);
@@ -70,6 +72,9 @@ export class VideoCompatibilityProfileSelectorProbeService {
     })));
     return `(function(){
       try {
+        ${MEDIA_DOCUMENT_POLICY_SCRIPT}
+        if (isSignInDocument()) return JSON.stringify({ ok: false, results: [] });
+        var deadline = Date.now() + 12;
         var plans = ${serializedPlans};
         var results = [];
         function visible(node) {
@@ -101,14 +106,14 @@ export class VideoCompatibilityProfileSelectorProbeService {
           }
           return false;
         }
-        for (var planIndex = 0; planIndex < plans.length && planIndex < 8; planIndex++) {
+        for (var planIndex = 0; planIndex < plans.length && planIndex < 8 && Date.now() < deadline; planIndex++) {
           var plan = plans[planIndex];
           var matchedCount = 0;
           var qualityGateMatchCount = 0;
           var attributeMatchCount = 0;
           try {
             var nodes = document.querySelectorAll(plan.selector);
-            for (var nodeIndex = 0; nodeIndex < nodes.length && nodeIndex < 32; nodeIndex++) {
+            for (var nodeIndex = 0; nodeIndex < nodes.length && nodeIndex < 32 && Date.now() < deadline; nodeIndex++) {
               var node = nodes[nodeIndex];
               if (!node || node.tagName.toLowerCase() !== plan.mediaStructure) continue;
               matchedCount++;

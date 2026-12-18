@@ -4,6 +4,7 @@ import {
   SiteIconCandidateSource,
   SiteIconResult
 } from '../../common/models/SiteIconModels';
+import { isRestrictedWebDocument, WEB_DOCUMENT_RESTRICTED_EXPRESSION } from '../web/WebDocumentInjectionPolicy';
 import { SiteIconDiscoveryService } from './SiteIconDiscoveryService';
 import { SiteIconResolutionPolicyService } from './SiteIconResolutionPolicyService';
 import { SiteIconService } from './SiteIconService';
@@ -59,6 +60,9 @@ export class SiteIconCurrentPageDiscoveryService {
     controller: webview.WebviewController,
     expectedDocumentUrl: string
   ): Promise<SiteIconCurrentPageCollectionResult | undefined> {
+    if (isRestrictedWebDocument(expectedDocumentUrl)) {
+      return undefined;
+    }
     const manifestToken = this.buildManifestToken();
     const initial = await this.discover(controller, manifestToken);
     if (!this.isExpectedDocument(initial.documentUrl, expectedDocumentUrl)) {
@@ -117,6 +121,7 @@ export class SiteIconCurrentPageDiscoveryService {
     return `
 (() => {
   try {
+    if (${WEB_DOCUMENT_RESTRICTED_EXPRESSION}) return '';
     var token = ${tokenLiteral};
     var documentUrl = String(window.location.href || '');
     var candidates = [];
@@ -240,6 +245,7 @@ export class SiteIconCurrentPageDiscoveryService {
     return `
 (() => {
   try {
+    if (${WEB_DOCUMENT_RESTRICTED_EXPRESSION}) return '';
     var token = ${tokenLiteral};
     var state = window.__airaFaviconManifestProbe;
     if (!state || state.token !== token) {

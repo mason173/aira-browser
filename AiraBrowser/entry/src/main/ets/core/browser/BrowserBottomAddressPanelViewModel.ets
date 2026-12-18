@@ -1,3 +1,4 @@
+import { AIRA_MEDIA_DISCOVERY_ENABLED } from '../../common/config/BuildVariantFlags';
 import { AppChromeIconTone } from '../resources/AppIconResources';
 import { AiraRenderableIconId } from '../resources/GeneratedAiraIconCatalog';
 import {
@@ -631,7 +632,9 @@ export class BrowserBottomAddressPanelViewModel {
     input: BrowserBottomAddressPanelBuildInput,
     actions: BrowserBottomAddressPanelAction[]
   ): BrowserBottomAddressPanelAction[] {
-    return actions.map((action: BrowserBottomAddressPanelAction): BrowserBottomAddressPanelAction => {
+    const available = AIRA_MEDIA_DISCOVERY_ENABLED ? actions :
+      actions.filter((action: BrowserBottomAddressPanelAction) => action.id !== 'video');
+    return available.map((action: BrowserBottomAddressPanelAction): BrowserBottomAddressPanelAction => {
       const enablement: BrowserBottomPanelActionEnablement = resolveBrowserBottomPanelActionEnablement(
         input.actionEnablement,
         action.id,

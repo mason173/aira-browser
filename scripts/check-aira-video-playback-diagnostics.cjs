@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('./lib/deveco-typescript.cjs');
 const root = path.resolve(__dirname, '../AiraBrowser/entry/src/main/ets');
+const localizedError = '控制失败 "$&" $\' $$ \\ \n🎥';
 let now = 10000;
 const lines = [];
 function load(relative) {
@@ -17,10 +18,13 @@ function load(relative) {
     module, exports: module.exports, $r: key => key,
     Date: { now: () => now },
     require(specifier) {
+      if (specifier.endsWith('/WebDocumentInjectionPolicy')) return load('services/web/WebDocumentInjectionPolicy.ets');
+      if (specifier.endsWith('/MediaDocumentPolicyScript')) return load('features/mediaDiscovery/MediaDocumentPolicyScript.ets');
+      if (specifier.endsWith('/MediaVideoFrameProbeGenerated')) return load('features/mediaDiscovery/MediaVideoFrameProbeGenerated.ets');
       if (specifier === '@kit.PerformanceAnalysisKit') return { hilog: { info: (...args) => lines.push(args.at(-1)) } };
       if (specifier.endsWith('/WebVideoRuntimeProtocol')) return load('services/video/WebVideoRuntimeProtocol.ets');
       if (specifier.endsWith('/WebVideoPlaybackDiagnosticsService')) return load('services/video/WebVideoPlaybackDiagnosticsService.ets');
-      if (specifier.endsWith('/AppResourceText')) return { resolveAppResourceText: key => key };
+      if (specifier.endsWith('/AppResourceText')) return { resolveAppResourceText: () => localizedError };
       throw new Error(`Unexpected dependency: ${specifier}`);
     }
   }, { filename });
@@ -103,12 +107,19 @@ logger.observe('tab', payload('playing'), false, 'frame_proxy');
 assert.match(lines.at(-1), /waits=0 recoveredMs=-1/);
 assert.doesNotMatch(lines.join('\n'), /SECRET|private|token|https/);
 
+const { MEDIA_VIDEO_FRAME_PROBE_SCRIPT: source } = load('features/mediaDiscovery/MediaVideoFrameProbeSource.ets');
+assert.ok(source.includes(script), 'child frames must use the same health reader');
+assert.match(source, /playbackHealth: readAiraVideoPlaybackHealth\(video\)/);
+const { COMPACT_MEDIA_VIDEO_FRAME_PROBE_SCRIPT: compact } = load('features/mediaDiscovery/MediaVideoFrameProbeGenerated.ets');
 const { MediaVideoFrameProbeScript } = load('features/mediaDiscovery/MediaVideoFrameProbeScript.ets');
 const frame = new MediaVideoFrameProbeScript().buildDocumentStartScriptItem().script;
 new vm.Script(frame);
-assert.ok(frame.includes(script), 'child frames must use the same health reader');
-assert.match(frame, /playbackHealth: readAiraVideoPlaybackHealth\(video\)/);
-assert.match(frame, /diagnosticSampleAt.*5000/);
+assert.ok(frame.length < source.length);
+assert.ok(frame === compact.replace('__AIRA_VIDEO_CONTROL_FAILED__', () => JSON.stringify(localizedError)),
+  'execute the checked-in compact probe with the literal localized message');
+assert.ok(frame.includes('userVisibleMessage:' + JSON.stringify(localizedError)));
+assert.ok(frame.includes('playbackHealth:'));
+assert.match(frame, /diagnosticSampleAt[^)]*\)<(?:5000|5e3)\b/);
 const hosted = fs.readFileSync(path.join(root, 'core/web/HostedWebNode.ets'), 'utf8');
 assert.match(hosted, /playbackHealth: readAiraVideoPlaybackHealth\(node\)/);
 const observation = fs.readFileSync(path.join(root,

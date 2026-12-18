@@ -78,7 +78,10 @@ async function scenario(source, privatePolicy, onlyPrivate = false, disableBefor
   const database = {
     initialize: async () => {},
     listTabRecords: async () => structuredClone(disk),
-    replaceTabRecords: async (_window, records) => { disk = structuredClone(records); }
+    replaceTabRecords: async (_window, records) => {
+      disk = structuredClone(records);
+      return structuredClone(disk);
+    }
   };
   const repository = new Repository(database);
   const general = { privateTabRestorePolicy: privatePolicy, tabAutoClosePolicy: 'manual' };

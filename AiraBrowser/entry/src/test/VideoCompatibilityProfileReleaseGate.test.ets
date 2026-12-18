@@ -18,9 +18,7 @@ import {
 } from '../main/ets/services/media/VideoCompatibilityProfileCatalog';
 import {
   VideoCompatibilityAcquisitionResource,
-  VideoCompatibilityAcquisitionReport,
-  VideoCompatibilityProfileAcquisitionInterceptInput,
-  VideoCompatibilityProfileAcquisitionScheduler
+  VideoCompatibilityAcquisitionReport
 } from '../main/ets/services/media/VideoCompatibilityProfileAcquisitionRecipeService';
 import { MediaEvidenceGraph } from '../main/ets/services/media/MediaEvidenceGraph';
 import { MediaSessionResolutionService } from '../main/ets/services/media/MediaSessionResolutionService';
@@ -199,14 +197,6 @@ function selectorEvidence(
   };
 }
 
-function profileIntercept(pageUrl: string, tabId: string): VideoCompatibilityProfileAcquisitionInterceptInput {
-  return {
-    tabId: tabId,
-    pageUrl: pageUrl,
-    requestUrl: 'https://rr.example.googlevideo.com/videoplayback?itag=22'
-  };
-}
-
 function missingCastMedia(): BrowserArkWebMediaCastMediaResolution {
   return { reason: 'missing_target', mediaFormat: '', requestHeaderCount: 0 };
 }
@@ -332,21 +322,16 @@ export default function videoCompatibilityProfileReleaseGateTest(): void {
       expect(diagnosticOutput.indexOf('Private secret title') >= 0).assertFalse();
     });
 
-    it('clears the route Catalog and YouTube scheduler state on tab close', 0, () => {
+    it('clears the active YouTube recipe and route on tab close', 0, () => {
       const catalog = new VideoCompatibilityProfileCatalog(youtubeProfiles());
       const tabId = 'tab-youtube-close';
       const pageUrl = `https://www.youtube.com/watch?v=${YOUTUBE_VIDEO_ID}`;
       const routeScope = scope('route-youtube-close', tabId);
       const resolution = catalog.activateRoute({ scope: routeScope, pageUrl: pageUrl }, routeScope);
-      const scheduler: VideoCompatibilityProfileAcquisitionScheduler | undefined =
-        resolution.getAcquisitionCapability()?.getScheduler();
-
-      expect(catalog.getCurrentResolution(tabId) !== undefined).assertTrue();
-      expect(scheduler?.observeIntercept(profileIntercept(pageUrl, tabId)) !== undefined).assertTrue();
-      expect(scheduler?.observeIntercept(profileIntercept(pageUrl, tabId))).assertUndefined();
+      expect(resolution.getAcquisitionCapability() !== undefined).assertTrue();
+      expect(catalog.getCurrentResolution(tabId) === resolution).assertTrue();
       catalog.clearTab(tabId);
       expect(catalog.getCurrentResolution(tabId)).assertUndefined();
-      expect(scheduler?.observeIntercept(profileIntercept(pageUrl, tabId)) !== undefined).assertTrue();
       expect(catalog.resolve({ scope: routeScope, pageUrl: pageUrl }) === resolution).assertFalse();
     });
 

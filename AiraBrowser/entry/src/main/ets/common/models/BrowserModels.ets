@@ -738,7 +738,8 @@ function normalizeBrowserDataBoundaryStoragePartitionId(
   return `${profileId}:persistent`;
 }
 
-export type ShortcutKind = 'web' | 'system';
+// Legacy folder records are portable data. Home still presents only their links.
+export type ShortcutKind = 'web' | 'system' | 'folder';
 
 export type HomeSystemShortcutTarget =
   'bookmarks' |
@@ -752,6 +753,8 @@ export type HomeSystemShortcutTarget =
 
 export interface ShortcutRecord {
   id: string;
+  parentId?: string;
+  folderDisplayMode?: 'small' | 'large';
   scenarioId?: string;
   kind?: ShortcutKind;
   title: string;
@@ -789,6 +792,7 @@ export interface UpdateShortcutCommand {
 
 export interface ReplaceScenarioShortcutsCommand {
   scenarioId: string;
+  expected: ShortcutRecord[];
   shortcuts: ShortcutRecord[];
 }
 

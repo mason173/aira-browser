@@ -12,6 +12,8 @@ const ts = require('./lib/deveco-typescript.cjs');
 const filename = path.resolve(__dirname,
   '../AiraBrowser/entry/src/main/ets/data/sync/HuaweiSpaceHistoryRemoteStore.ets');
 
+class AiraHistoryMirrorDecodeError extends Error {}
+
 function scenario({ mismatch = false, rejectConfirmation = false, failCloud = false } = {}) {
   const tableFor = kind => kind === 'snapshot_head' ? 'heads' : kind === 'snapshot_block' ? 'blocks' : 'legacy';
   const row = (id, kind, data) => ({ rowId: id, accountUid: 'owner', recordKind: kind,
@@ -78,7 +80,7 @@ function scenario({ mismatch = false, rejectConfirmation = false, failCloud = fa
       async afterBatchItem() {} async afterStage() {}
     } };
     if (name.endsWith('/AiraSyncJankProbe')) return { AiraSyncJankProbe: { endExtra() {}, markExtra() {} } };
-    if (name.endsWith('/AiraSyncComputeExecutor')) return { AiraSyncComputeExecutor: class {
+    if (name.endsWith('/AiraSyncComputeExecutor')) return { AiraHistoryMirrorDecodeError, AiraSyncComputeExecutor: class {
       async decodeHuaweiHistoryTransferredState() { stats.deferredDecodes++; return desired; }
       async confirmHuaweiHistoryRemoteWrite(_uid, _device, rows) {
         stats.confirmations++;
@@ -105,10 +107,31 @@ function scenario({ mismatch = false, rejectConfirmation = false, failCloud = fa
     } };
     if (name.endsWith('/AppRuntimeContext')) return {};
     throw new Error(`Unexpected dependency: ${name}`);
-  } });
+  }, Error });
   return { api: new module.exports.HuaweiSpaceHistoryRemoteStore('owner', 'phone', 'test', {}),
     stats, tables, desired, projection, row, tableFor };
 }
+
+test('only an invalid local mirror triggers a new Blocks pull after worker dispatch', async () => {
+  for (const invalidMirror of [true, false]) {
+    const s = scenario();
+    s.tables.blocks.length = 1;
+    let calls = 0;
+    s.api.computeExecutor.decodePackedHuaweiHistoryRemoteState = async () => {
+      calls++;
+      if (invalidMirror) throw new AiraHistoryMirrorDecodeError('incomplete replica');
+      throw new Error('worker unavailable');
+    };
+    const matching = s.api.extractHeadChecksum(s.tables.heads);
+    const attempt = s.api.tryReadLocalReplicaMatchingHead(matching);
+    if (invalidMirror) assert.equal(await attempt, undefined);
+    else await assert.rejects(attempt, /worker unavailable/);
+    assert.equal(calls, 1);
+    assert.equal(s.api.takePackedReplicaRows(), undefined);
+    assert.equal(s.stats.open, 0);
+    assert.deepEqual(s.stats.cloud, []);
+  }
+});
 
 test('a small prepared write materializes changed rows and Head, not the 30 MB replica twice', async () => {
   const s = scenario();

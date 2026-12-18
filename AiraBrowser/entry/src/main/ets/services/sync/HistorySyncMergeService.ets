@@ -11,7 +11,34 @@ import urlUtils from '@ohos.url';
 
 const HISTORY_RETENTION_FRONTIER_GRANULARITY_MS: number = 24 * 60 * 60 * 1000;
 
+export interface HistorySyncMergePlan {
+  merged: HuaweiSpaceHistorySyncState;
+  localApplyRequired: boolean;
+  remoteWriteRequired: boolean;
+}
+
 export class HistorySyncMergeService {
+  // A detached publication may contain a deletion we cannot see. The retention
+  // frontier alone cannot establish causal order between different device clocks.
+  // Allow deletions and new activity, but never reintroduce a missing historical
+  // visit while its deletion evidence is unavailable. Do not drop it silently.
+  assertNoDetachedReplay(
+    merged: HuaweiSpaceHistorySyncState, local: HuaweiSpaceHistorySyncState, protectedThrough: number
+  ): void {
+    if (!(protectedThrough > 0)) {
+      return;
+    }
+    const present = new Set<string>();
+    for (const visit of local.visits) {
+      present.add(visit.visitId);
+    }
+    for (const visit of merged.visits) {
+      if (visit.visitedAt <= protectedThrough && !present.has(visit.visitId)) {
+        throw new Error('华为云空间旧快照尚未恢复，已暂停导入无法确认删除状态的历史记录。');
+      }
+    }
+  }
+
   emptyState(): HuaweiSpaceHistorySyncState {
     return {
       visits: [],
@@ -27,7 +54,8 @@ export class HistorySyncMergeService {
     incoming: HuaweiSpaceHistorySyncState,
     now: number = Date.now()
   ): HuaweiSpaceHistorySyncState {
-    return this.mergeInternal(preferred, incoming, now, false);
+    const urls = new Map<string, string>();
+    return this.mergeNormalized(this.normalizeInput(preferred, urls), this.normalizeInput(incoming, urls), now);
   }
 
   mergeKeepingPreferredVisits(
@@ -35,7 +63,25 @@ export class HistorySyncMergeService {
     incoming: HuaweiSpaceHistorySyncState,
     now: number = Date.now()
   ): HuaweiSpaceHistorySyncState {
-    return this.mergeInternal(preferred, incoming, now, true);
+    const urls = new Map<string, string>();
+    return this.mergeNormalized(this.normalizeInput(preferred, urls), this.normalizeInput(incoming, urls), now, true);
+  }
+
+  planMergeKeepingPreferredVisits(
+    remote: HuaweiSpaceHistorySyncState,
+    local: HuaweiSpaceHistorySyncState,
+    now: number = Date.now()
+  ): HistorySyncMergePlan {
+    const urls = new Map<string, string>();
+    const remoteState = this.normalizeInput(remote, urls);
+    const localState = this.normalizeInput(local, urls);
+    const merged = this.mergeNormalized(remoteState, localState, now, true);
+    const comparable = this.orderDeletionFacts(merged);
+    return {
+      merged: merged,
+      localApplyRequired: !this.sameNormalizedState(comparable, localState),
+      remoteWriteRequired: !this.sameNormalizedState(comparable, remoteState)
+    };
   }
 
   async mergeCooperatively(
@@ -365,16 +411,19 @@ export class HistorySyncMergeService {
     return source;
   }
 
-  private mergeInternal(
+  // Only for states returned by normalize or a previous merge. Visits are
+  // already unique, validated and sorted. Deletion facts keep left-first wire
+  // order in a merged result, so restore canonical order before folding it again.
+  mergeNormalized(
     preferred: HuaweiSpaceHistorySyncState,
     incoming: HuaweiSpaceHistorySyncState,
-    now: number,
-    keepPreferredVisitConflicts: boolean
+    now: number = Date.now(),
+    keepPreferredVisitConflicts: boolean = false
   ): HuaweiSpaceHistorySyncState {
-    const preferredState = this.normalize(preferred);
-    const incomingState = this.normalize(incoming);
+    const preferredState = this.orderDeletionFacts(preferred);
+    const incomingState = this.orderDeletionFacts(incoming);
     const tombstones = this.mergeTombstones(preferredState.tombstones, incomingState.tombstones);
-    const deleteRanges = this.mergeDeleteRanges(preferredState.deleteRanges, incomingState.deleteRanges);
+    const deleteRanges = this.mergeNormalizedRanges(preferredState.deleteRanges, incomingState.deleteRanges);
     const clearBefore = Math.max(preferredState.clearBefore, incomingState.clearBefore);
     let retentionFrontier = this.mergeRetentionFrontiers(
       preferredState.retentionFrontier,
@@ -403,7 +452,7 @@ export class HistorySyncMergeService {
       ranges.push(range);
       rangesByUrl.set(range.url, ranges);
     }
-    const visits = this.mergeVisits(
+    const visits = this.mergeSortedVisits(
       preferredState.visits,
       incomingState.visits,
       keepPreferredVisitConflicts
@@ -411,8 +460,7 @@ export class HistorySyncMergeService {
       .filter((visit: HistorySyncVisit): boolean => {
         return visit.visitedAt >= retentionCutoff &&
           !this.isDeleted(visit, tombstoneIds, rangesByUrl, clearBefore, retentionFrontier);
-      })
-      .sort((left: HistorySyncVisit, right: HistorySyncVisit): number => this.compareVisits(left, right));
+      });
     if (visits.length > HISTORY_SYNC_MAX_VISITS) {
       const boundary = visits[HISTORY_SYNC_MAX_VISITS - 1];
       const boundaryAdvances = boundary.visitedAt > retentionFrontier.boundaryVisitedAt ||
@@ -446,36 +494,140 @@ export class HistorySyncMergeService {
   }
 
   sameState(left: HuaweiSpaceHistorySyncState, right: HuaweiSpaceHistorySyncState): boolean {
-    return JSON.stringify(this.normalize(left)) === JSON.stringify(this.normalize(right));
+    const urls = new Map<string, string>();
+    return this.sameNormalizedState(this.normalizeInput(left, urls), this.normalizeInput(right, urls));
   }
 
   normalize(value: HuaweiSpaceHistorySyncState): HuaweiSpaceHistorySyncState {
-    const visits = this.mergeVisits([], Array.isArray(value?.visits) ? value.visits : []);
+    return this.normalizeInput(value, new Map<string, string>());
+  }
+
+  // Only for fully validated compact records. The codec checks canonical fields,
+  // unique ordered keys and deterministic bucket membership before this call.
+  orderValidatedSnapshot(value: HuaweiSpaceHistorySyncState): HuaweiSpaceHistorySyncState {
+    return this.orderDeletionFacts({
+      visits: this.sortedIfNeeded(value.visits, (a: HistorySyncVisit, b: HistorySyncVisit): number =>
+        this.compareVisits(a, b)),
+      tombstones: value.tombstones,
+      deleteRanges: value.deleteRanges,
+      clearBefore: value.clearBefore,
+      retentionFrontier: value.retentionFrontier
+    });
+  }
+
+  private normalizeInput(value: HuaweiSpaceHistorySyncState, urls: Map<string, string>): HuaweiSpaceHistorySyncState {
+    const visits = this.mergeVisits([], Array.isArray(value?.visits) ? value.visits : [], urls);
     const tombstones = this.mergeTombstones([], Array.isArray(value?.tombstones) ? value.tombstones : []);
-    const deleteRanges = this.mergeDeleteRanges([], Array.isArray(value?.deleteRanges) ? value.deleteRanges : []);
-    return {
-      visits: visits.sort((left: HistorySyncVisit, right: HistorySyncVisit): number => {
-        return this.compareVisits(left, right);
-      }),
-      tombstones: tombstones.sort((left: HistorySyncExactTombstone, right: HistorySyncExactTombstone): number => {
-        return left.visitId.localeCompare(right.visitId);
-      }),
-      deleteRanges: deleteRanges.sort((left: HistorySyncDeleteRange, right: HistorySyncDeleteRange): number => {
-        return left.rangeId.localeCompare(right.rangeId);
-      }),
+    const deleteRanges = this.normalizeRanges(Array.isArray(value?.deleteRanges) ? value.deleteRanges : [], urls);
+    return this.orderDeletionFacts({
+      visits: this.sortedIfNeeded(visits, (a: HistorySyncVisit, b: HistorySyncVisit): number => this.compareVisits(a, b)),
+      tombstones: tombstones,
+      deleteRanges: deleteRanges,
       clearBefore: this.normalizeTimestamp(value?.clearBefore),
       retentionFrontier: this.normalizeRetentionFrontier(value?.retentionFrontier)
+    });
+  }
+
+  private sortedIfNeeded<T>(values: T[], compare: (left: T, right: T) => number): T[] {
+    for (let index = 1; index < values.length; index++) {
+      if (compare(values[index - 1], values[index]) > 0) {
+        return values.slice().sort(compare);
+      }
+    }
+    return values;
+  }
+
+  private orderDeletionFacts(value: HuaweiSpaceHistorySyncState): HuaweiSpaceHistorySyncState {
+    return {
+      visits: value.visits,
+      tombstones: this.sortedIfNeeded(value.tombstones, (a: HistorySyncExactTombstone, b: HistorySyncExactTombstone): number =>
+        a.visitId.localeCompare(b.visitId)),
+      deleteRanges: this.sortedIfNeeded(value.deleteRanges, (a: HistorySyncDeleteRange, b: HistorySyncDeleteRange): number =>
+        a.rangeId.localeCompare(b.rangeId)),
+      clearBefore: value.clearBefore,
+      retentionFrontier: value.retentionFrontier
     };
+  }
+
+  private sameNormalizedState(left: HuaweiSpaceHistorySyncState, right: HuaweiSpaceHistorySyncState): boolean {
+    if (left.clearBefore !== right.clearBefore || left.visits.length !== right.visits.length ||
+      left.tombstones.length !== right.tombstones.length || left.deleteRanges.length !== right.deleteRanges.length ||
+      JSON.stringify(left.retentionFrontier) !== JSON.stringify(right.retentionFrontier)) {
+      return false;
+    }
+    for (let index = 0; index < left.visits.length; index++) {
+      if (!this.sameVisit(left.visits[index], right.visits[index])) {
+        return false;
+      }
+    }
+    for (let index = 0; index < left.tombstones.length; index++) {
+      const a = left.tombstones[index];
+      const b = right.tombstones[index];
+      if (a.visitId !== b.visitId || a.deletedAt !== b.deletedAt) {
+        return false;
+      }
+    }
+    for (let index = 0; index < left.deleteRanges.length; index++) {
+      if (!this.sameRange(left.deleteRanges[index], right.deleteRanges[index])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private sameVisit(a: HistorySyncVisit, b: HistorySyncVisit): boolean {
+    if (a === b) {
+      return true;
+    }
+    if (a.visitId !== b.visitId || a.visitedAt !== b.visitedAt || a.url !== b.url ||
+      a.clientId !== b.clientId || a.nativeVisitId !== b.nativeVisitId) {
+      return false;
+    }
+    return (a.title === b.title && a.transition === b.transition && a.referrer === b.referrer &&
+      a.deviceName === b.deviceName && a.source === b.source) || JSON.stringify(a) === JSON.stringify(b);
+  }
+
+  private mergeSortedVisits(
+    preferred: HistorySyncVisit[],
+    incoming: HistorySyncVisit[],
+    keepPreferredConflicts: boolean
+  ): HistorySyncVisit[] {
+    if (preferred.length === 0 || incoming.length === 0) {
+      return preferred.length === 0 ? incoming : preferred;
+    }
+    const byId = new Map<string, HistorySyncVisit>();
+    for (const visit of preferred) {
+      byId.set(visit.visitId, visit);
+    }
+    const result: HistorySyncVisit[] = [];
+    let left = 0;
+    for (const visit of incoming) {
+      const existing = byId.get(visit.visitId);
+      if (existing !== undefined) {
+        if (!keepPreferredConflicts && !this.sameVisit(existing, visit)) {
+          throw new Error('华为云空间存在内容不一致的历史访问标识，已停止同步。');
+        }
+        continue;
+      }
+      while (left < preferred.length && this.compareVisits(preferred[left], visit) <= 0) {
+        result.push(preferred[left++]);
+      }
+      result.push(visit);
+    }
+    while (left < preferred.length) {
+      result.push(preferred[left++]);
+    }
+    return result;
   }
 
   private mergeVisits(
     preferred: HistorySyncVisit[],
     incoming: HistorySyncVisit[],
-    keepPreferredConflicts: boolean = false
+    urls: Map<string, string>
   ): HistorySyncVisit[] {
     const visits = new Map<string, HistorySyncVisit>();
     preferred.concat(incoming).forEach((visit: HistorySyncVisit): void => {
-      const normalized = this.normalizeVisit(visit);
+      const normalized = this.normalizeVisitWithCache(visit, urls);
       if (normalized === undefined) {
         return;
       }
@@ -484,10 +636,7 @@ export class HistorySyncMergeService {
         visits.set(normalized.visitId, normalized);
         return;
       }
-      if (JSON.stringify(existing) === JSON.stringify(normalized)) {
-        return;
-      }
-      if (keepPreferredConflicts) {
+      if (this.sameVisit(existing, normalized)) {
         return;
       }
       throw new Error('华为云空间存在内容不一致的历史访问标识，已停止同步。');
@@ -557,26 +706,43 @@ export class HistorySyncMergeService {
     return Array.from(values.values());
   }
 
-  private mergeDeleteRanges(left: HistorySyncDeleteRange[], right: HistorySyncDeleteRange[]): HistorySyncDeleteRange[] {
+  private sameRange(a: HistorySyncDeleteRange, b: HistorySyncDeleteRange): boolean {
+    return a === b || (a.rangeId === b.rangeId && a.url === b.url &&
+      a.startedAt === b.startedAt && a.endedAt === b.endedAt && a.seq === b.seq);
+  }
+
+  private mergeNormalizedRanges(left: HistorySyncDeleteRange[], right: HistorySyncDeleteRange[]): HistorySyncDeleteRange[] {
     const values = new Map<string, HistorySyncDeleteRange>();
-    left.concat(right).forEach((value: HistorySyncDeleteRange): void => {
+    for (const range of left) {
+      values.set(range.rangeId, range);
+    }
+    for (const range of right) {
+      this.addRange(values, range);
+    }
+    return Array.from(values.values());
+  }
+
+  private addRange(values: Map<string, HistorySyncDeleteRange>, candidate: HistorySyncDeleteRange): void {
+    const existing = values.get(candidate.rangeId);
+    if (existing === undefined) {
+      values.set(candidate.rangeId, candidate);
+    } else if (!this.sameRange(existing, candidate)) {
+      throw new Error('华为云空间存在内容不一致的历史删除范围，已停止同步。');
+    }
+  }
+
+  private normalizeRanges(input: HistorySyncDeleteRange[], urls: Map<string, string>): HistorySyncDeleteRange[] {
+    const values = new Map<string, HistorySyncDeleteRange>();
+    input.forEach((value: HistorySyncDeleteRange): void => {
       const rangeId = (value?.rangeId ?? '').trim();
-      const url = this.normalizeUrl(value?.url ?? '');
+      const url = this.normalizeUrl(value?.url ?? '', urls);
       const startedAt = this.normalizeTimestamp(value?.startedAt);
       const endedAt = this.normalizeTimestamp(value?.endedAt);
       const seq = this.normalizeTimestamp(value?.seq);
       if (rangeId.length <= 0 || url.length <= 0 || endedAt < startedAt) {
         return;
       }
-      const candidate: HistorySyncDeleteRange = { rangeId, url, startedAt, endedAt, seq };
-      const existing = values.get(rangeId);
-      if (existing === undefined) {
-        values.set(rangeId, candidate);
-        return;
-      }
-      if (JSON.stringify(existing) !== JSON.stringify(candidate)) {
-        throw new Error('华为云空间存在内容不一致的历史删除范围，已停止同步。');
-      }
+      this.addRange(values, { rangeId, url, startedAt, endedAt, seq });
     });
     return Array.from(values.values());
   }
@@ -609,7 +775,7 @@ export class HistorySyncMergeService {
     return Array.from(values.values());
   }
 
-  private mergeRetentionFrontiers(
+  mergeRetentionFrontiers(
     left: HistorySyncRetentionFrontier,
     right: HistorySyncRetentionFrontier
   ): HistorySyncRetentionFrontier {
@@ -664,10 +830,14 @@ export class HistorySyncMergeService {
   // The snapshot codec also validates individual records. Reuse the visit policy
   // without allocating maps, arrays and a retention frontier for a one-item state.
   normalizeVisit(value: HistorySyncVisit): HistorySyncVisit | undefined {
+    return this.normalizeVisitWithCache(value);
+  }
+
+  private normalizeVisitWithCache(value: HistorySyncVisit, urls?: Map<string, string>): HistorySyncVisit | undefined {
     const visitId = (value?.visitId ?? '').trim();
     const clientId = (value?.clientId ?? '').trim();
     const nativeVisitId = (value?.nativeVisitId ?? '').trim();
-    const url = this.normalizeUrl(value?.url ?? '');
+    const url = this.normalizeUrl(value?.url ?? '', urls);
     const visitedAt = this.normalizeTimestamp(value?.visitedAt);
     if (visitId.length <= 0 || clientId.length <= 0 || nativeVisitId.length <= 0 ||
       url.length <= 0 || visitedAt <= 0 || visitId !== `h1:${clientId}:${nativeVisitId}`) {
@@ -730,7 +900,21 @@ export class HistorySyncMergeService {
     return Number.isFinite(candidate) && candidate > 0 ? Math.floor(candidate) : 0;
   }
 
-  private normalizeUrl(value: string): string {
+  private normalizeUrl(value: string, urls?: Map<string, string>): string {
+    const cached = urls?.get(value);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const normalized = this.parseUrl(value);
+    // Bounded to this operation only. Never reuse a caller's mutable state or
+    // retain browsing URLs on a long-lived service.
+    if (urls !== undefined && urls.size < HISTORY_SYNC_MAX_VISITS * 2) {
+      urls.set(value, normalized);
+    }
+    return normalized;
+  }
+
+  private parseUrl(value: string): string {
     try {
       const parsed = urlUtils.URL.parseURL(value.trim());
       const protocol = parsed.protocol.trim().toLowerCase();

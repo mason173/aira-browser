@@ -119,6 +119,7 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
   private persistLeases: BrowserTabsOverviewSnapshotPersistLease[] = [];
   private persistLeaseId: number = 0;
   private externalCaptureGenerations: Map<string, number> = new Map();
+  private memoryCardIds: Set<string> = new Set();
 
   constructor(dependencies: BrowserTabsOverviewSnapshotPipelineDependencies) {
     this.dependencies = dependencies;
@@ -157,13 +158,15 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
    * path. Keeping it out of the overlay build is what lets the overlay stay
    * mounted without the renderer observing its own writes.
    */
-  publishPreviewStatesToThumbnailStore(
+  publishGalleryPreviewStates(
     state: BrowserTabsOverviewSnapshotPipelineState,
     persistedStates: BrowserTabPreviewState[],
+    tabs: BrowserTabState[],
     capturedAt: number
-  ): void {
-    this.thumbnailCoordinator.reconcileFromPreviewStates(
-      this.mergePreviewStatesWithEntrySession(state, persistedStates, capturedAt));
+  ): BrowserTabPreviewState[] {
+    const merged = this.mergePreviewStatesWithEntrySession(state, persistedStates, capturedAt);
+    this.thumbnailCoordinator.reconcileFromPreviewStates(merged);
+    return this.thumbnailCoordinator.buildGalleryPreviewStates(merged, tabs);
   }
 
   buildTransitionPreviewState(
@@ -360,11 +363,60 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
     BrowserTabSnapshotPixelMapCache.put(tabId, pixelMap);
   }
 
+  async publishOutgoingPreview(tabId: string): Promise<void> {
+    const previews = this.dependencies.previewCoordinator;
+    const current = previews.getSharedSnapshotState(tabId);
+    if (current === undefined) {
+      return;
+    }
+    if ((current.sharedSnapshotImageUri?.length ?? 0) > 0) {
+      this.dependencies.notifyChanged();
+      return;
+    }
+    // Private sessions without restore consent and failed encodes have no file.
+    // The gallery needs a drawable copy, not the raw component snapshot.
+    const lease = previews.acquireSharedSnapshot(tabId);
+    if (lease === undefined) {
+      return;
+    }
+    try {
+      const raw = lease.state.sharedSnapshotPixelMap;
+      if (raw === undefined) {
+        return;
+      }
+      const drawable = await this.copyDrawablePixelMap(raw);
+      if (previews.getSharedSnapshotState(tabId)?.sharedSnapshotPixelMap !== raw) {
+        this.dependencies.releasePixelMap(drawable);
+        return;
+      }
+      this.memoryCardIds.add(tabId);
+      this.rememberDrawableSnapshotForGallery(tabId, drawable);
+      this.thumbnailCoordinator.publishMemoryCard(tabId);
+      this.dependencies.notifyChanged();
+    } catch (error) {
+      this.dependencies.recordFailure('tabs_memory_preview_failed', error as Error, tabId);
+    } finally {
+      lease.release();
+    }
+  }
+
   clearMissingTabs(retainedTabs: BrowserTabState[]): boolean {
+    if (this.memoryCardIds.size > 0) {
+      const live = new Set<string>(retainedTabs.filter((tab: BrowserTabState) => !tab.isHome)
+        .map((tab: BrowserTabState) => tab.id));
+      this.memoryCardIds.forEach((tabId: string): void => {
+        if (!live.has(tabId)) {
+          BrowserTabSnapshotPixelMapCache.remove(tabId);
+          this.memoryCardIds.delete(tabId);
+        }
+      });
+    }
     return this.thumbnailCoordinator.clearMissingTabs(retainedTabs);
   }
 
   clearTabThumbnail(tabId: string): boolean {
+    this.memoryCardIds.delete(tabId);
+    BrowserTabSnapshotPixelMapCache.remove(tabId);
     return this.thumbnailCoordinator.clearTab(tabId);
   }
 
@@ -575,23 +627,27 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
 
   private async publishDrawableSnapshotCopy(tabId: string, pixelMap: image.PixelMap): Promise<void> {
     try {
+      const capturedAt = this.dependencies.readState().session.capturedAt;
       const copy = await this.copyDrawablePixelMap(pixelMap);
-      BrowserTabSnapshotPixelMapCache.put(tabId, copy);
       const state = this.dependencies.readState();
-      if (state.session.tabId === tabId) {
-        this.dependencies.updateState({
-          session: {
-            tabId: state.session.tabId,
-            pixelMap: copy,
-            width: state.session.width,
-            height: state.session.height,
-            capturedAt: state.session.capturedAt,
-            transitionSource: state.session.transitionSource
-          },
-          measuredEntryFrame: state.measuredEntryFrame
-        });
-        this.dependencies.notifyChanged();
+      if (state.session.tabId !== tabId || state.session.pixelMap !== pixelMap ||
+        state.session.capturedAt !== capturedAt) {
+        this.dependencies.releasePixelMap(copy);
+        return;
       }
+      BrowserTabSnapshotPixelMapCache.put(tabId, copy);
+      this.dependencies.updateState({
+        session: {
+          tabId: state.session.tabId,
+          pixelMap: copy,
+          width: state.session.width,
+          height: state.session.height,
+          capturedAt: state.session.capturedAt,
+          transitionSource: state.session.transitionSource
+        },
+        measuredEntryFrame: state.measuredEntryFrame
+      });
+      this.dependencies.notifyChanged();
     } catch (_error) {
       return;
     }

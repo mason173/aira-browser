@@ -200,9 +200,8 @@ test('page stopping touch-end propagation cannot leave a stuck direction hint', 
   p.flushTimers();
   assert.ok(p.children.every(child => child.removed)); assert.equal(p.calls.length, 0);
 });
-function nativeRuntime() {
+function nativeRuntime(enabled = true) {
   const calls = [];
-  let enabled = true;
   let active = 'tab';
   let panel = 'low';
   const controller = { url: 'https://example.test/page', getUrl() { return this.url; }, accessStep: () => true,
@@ -216,7 +215,7 @@ function nativeRuntime() {
   return { coordinator, controller, calls, down() { coordinator.handleTouch('tab', { type: TouchType.Down, touches: [{}] }); },
     request(direction = 'back') { controller.bridge.navigate(direction, 'https://example.test/page'); },
     setPanel(value) { panel = value; },
-    disable() { enabled = false; }, switchTab() { active = 'other'; }, replaceController() { currentController = {}; } };
+    enable() { enabled = true; }, disable() { enabled = false; }, switchTab() { active = 'other'; }, replaceController() { currentController = {}; } };
 }
 test('native bridge needs a current physical touch and consumes it exactly once in either touch-end order', () => {
   const n = nativeRuntime(); n.request(); assert.equal(n.calls.length, 0);
@@ -683,4 +682,17 @@ test('a completion without any load start does not create a progress bar', () =>
   const p = loadingProgress(); p.coordinator.finishLoadAndSchedule(p.host);
   assert.equal(p.visible(), false);
   advanceTime(200); assert.equal(p.visible(), false);
+});
+
+test('inactive swipe navigation does not send disposal code on every page', () => {
+  const n = nativeRuntime(false);
+  n.coordinator.sync(['tab']);
+  assert.equal(n.controller.script, undefined);
+  n.enable();
+  n.coordinator.sync(['tab']);
+  const installed = n.controller.script;
+  assert.ok(installed);
+  n.disable();
+  n.coordinator.sync(['tab']);
+  assert.ok(n.controller.script && n.controller.script !== installed, 'remove the previously installed handler');
 });

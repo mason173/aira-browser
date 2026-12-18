@@ -263,6 +263,7 @@ export interface HistorySyncBootstrapKey {
 
 export interface HistorySyncRunResult {
   ok: boolean;
+  deferredSnapshot?: boolean;
   appliedChangeCount: number;
   uploadedMutationCount: number;
   message: string;

@@ -14,6 +14,27 @@ const VALIDATION_LOG_DOMAIN: number = 0x0000;
 const VALIDATION_LOG_TAG: string = 'AiraBookmarkSnapshot';
 
 export class AiraBookmarkSnapshotValidationService {
+  // The framed transfer writes new empty arrays into its header. Reject a
+  // malformed container before it could look like a legitimate empty tree.
+  validateStructure(snapshot: AiraSyncSnapshot, sourceLabel: string): AiraSyncSnapshot {
+    if (!this.hasValidHeader(snapshot) || !this.hasCollections(snapshot) ||
+      (snapshot.appPrivateBookmarks !== undefined && !this.hasCollections(snapshot.appPrivateBookmarks))) {
+      return this.validate(snapshot, sourceLabel);
+    }
+    return snapshot;
+  }
+
+  private hasValidHeader(snapshot: AiraSyncSnapshot): boolean {
+    return snapshot !== undefined && snapshot !== null && typeof snapshot === 'object' &&
+      snapshot.meta !== undefined && snapshot.meta !== null && snapshot.meta.version === AIRA_SYNC_SCHEMA_VERSION &&
+      this.isNonEmptyString(snapshot.meta.deviceId) && this.isNonEmptyString(snapshot.meta.generatedAt);
+  }
+
+  private hasCollections(dataSet: AiraSyncBookmarkDataSet | AiraSyncSnapshot): boolean {
+    return dataSet !== undefined && dataSet !== null && Array.isArray(dataSet.bookmarkFolders) &&
+      Array.isArray(dataSet.bookmarkItems) && Array.isArray(dataSet.bookmarkOrders) && Array.isArray(dataSet.tombstones);
+  }
+
   validate(snapshot: AiraSyncSnapshot, sourceLabel: string): AiraSyncSnapshot {
     if (!this.isValidSnapshot(snapshot)) {
       // Diagnostics only: surface which rule failed and on which record so a
@@ -35,12 +56,7 @@ export class AiraBookmarkSnapshotValidationService {
   }
 
   private isValidSnapshot(snapshot: AiraSyncSnapshot): boolean {
-    if (snapshot === undefined || snapshot === null || typeof snapshot !== 'object' ||
-      snapshot.meta === undefined || snapshot.meta === null ||
-      snapshot.meta.version !== AIRA_SYNC_SCHEMA_VERSION ||
-      !this.isNonEmptyString(snapshot.meta.deviceId) ||
-      !this.isNonEmptyString(snapshot.meta.generatedAt) ||
-      !this.isValidDataSet(snapshot)) {
+    if (!this.hasValidHeader(snapshot) || !this.isValidDataSet(snapshot)) {
       return false;
     }
     if (snapshot.appPrivateBookmarks === undefined) {
@@ -51,10 +67,7 @@ export class AiraBookmarkSnapshotValidationService {
   }
 
   private isValidDataSet(dataSet: AiraSyncBookmarkDataSet | AiraSyncSnapshot): boolean {
-    if (!Array.isArray(dataSet.bookmarkFolders) ||
-      !Array.isArray(dataSet.bookmarkItems) ||
-      !Array.isArray(dataSet.bookmarkOrders) ||
-      !Array.isArray(dataSet.tombstones) ||
+    if (!this.hasCollections(dataSet) ||
       !this.hasValidUniqueValues<AiraSyncBookmarkFolderEntity>(
         dataSet.bookmarkFolders,
         (value: AiraSyncBookmarkFolderEntity) => this.isValidFolder(value),

@@ -24,20 +24,19 @@ function load(relative) {
 }
 const feature = 'features/mediaDiscovery/';
 const { MediaResourceDomProbeScript } = load(feature + 'MediaResourceDomProbeScript.ets');
-const { MediaVideoDomProbeScript, extractMediaUrlsFromText } = load(feature + 'MediaVideoDomProbeScript.ets');
+const { MediaVideoDomProbeScript } = load(feature + 'MediaVideoDomProbeScript.ets');
 const { MediaVideoDeepProbeScript } = load(feature + 'MediaVideoDeepProbeScript.ets');
 const { normalizeMediaLocatorText, MEDIA_LOCATOR_TEXT_RUNTIME } = load(feature + 'MediaLocatorText.ets');
 const scripts = [new MediaResourceDomProbeScript().build(), new MediaVideoDomProbeScript().build(),
-  new MediaVideoDeepProbeScript().build()];
+  new MediaVideoDeepProbeScript().build(true)];
 const signed = 'https://cdn.example.test/a%2Fb/movie.mp4?token=a%2Bb%26c%3Dd&path=%252F&expires=123#part';
 function element(attrs = {}, fields = {}) {
   return { tagName: 'DIV', getAttribute: key => attrs[key] || '', querySelectorAll: () => [],
     getBoundingClientRect: () => ({ width: 640, height: 360 }), ...fields };
 }
 function page(options = {}) {
-  const location = new URL('https://page.example.test/watch');
+  const location = new URL(options.url || 'https://page.example.test/watch');
   let styles = 0, queries = 0;
-  const timers = new Map();
   const document = {
     baseURI: options.baseURI || location.href,
     title: options.title || '',
@@ -53,30 +52,20 @@ function page(options = {}) {
       if (selector === 'script:not([src])') return options.scripts || [];
       return [];
     },
-    createElement: () => element({}, { canPlayType: () => '' }),
     addEventListener() {}
   };
   class PageURL extends URL {}
-  PageURL.createObjectURL = () => 'blob:https://page.example.test/fixture';
-  class XHR {
-    open() {} addEventListener(type, fn) { this.listener = fn; }
-    removeEventListener() {} getResponseHeader(key) { return this.headers?.[key] || ''; }
-  }
   const context = {
     document, location, URL: PageURL, navigator: { userAgent: 'fixture-UA' },
     performance: { getEntriesByType: () => options.entries || [] },
     Date: options.Date || { now: () => 1000 },
-    Blob, TextEncoder, TextDecoder, XMLHttpRequest: XHR,
+    TextDecoder,
     atob: value => Buffer.from(value, 'base64').toString('binary'),
-    setTimeout(fn) { const id = Symbol(); timers.set(id, fn); return id; },
-    clearTimeout(id) { timers.delete(id); },
-    addEventListener() {},
     getComputedStyle() { styles++; return { backgroundImage: 'none', display: 'block', visibility: 'visible' }; },
-    fetch: options.fetch || (() => Promise.reject(new Error('unexpected network request')))
   };
   context.window = context; context.self = context; context.top = context;
   vm.createContext(context);
-  return { context, timers, stats: () => ({ styles, queries }), run(script = scripts[0]) {
+  return { context, stats: () => ({ styles, queries }), run(script = scripts[0]) {
     const payload = JSON.parse(vm.runInContext(script, context, { timeout: options.timeout || 2000 }));
     assert.equal(payload.ok, true, payload.error);
     return payload.results;
@@ -84,7 +73,206 @@ function page(options = {}) {
 }
 const checks = [];
 function check(name, action) { checks.push([name, action]); }
-const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function checkLoginDocument(p) {
+  let reads = 0;
+  const read = () => { reads++; throw new Error('sensitive contents were read'); };
+  for (const prop of ['body', 'title', 'baseURI', 'querySelectorAll']) {
+    Object.defineProperty(p.context.document, prop, { configurable: true, get: read });
+  }
+  for (const prop of ['performance', 'playerConfig', 'fetch', 'XMLHttpRequest']) {
+    Object.defineProperty(p.context, prop, { configurable: true, get: read });
+  }
+  const initialKeys = Reflect.ownKeys(p.context);
+  for (const script of scripts) {
+    const payload = JSON.parse(vm.runInContext(script, p.context));
+    assert.deepEqual(payload, { ok: true, sensitiveDocument: true, results: [] });
+    assert.deepEqual(Reflect.ownKeys(p.context), initialKeys);
+  }
+  assert.equal(reads, 0);
+}
+
+check('sensitive hosts and paths return before inspecting the document', () => {
+  for (const url of ['https://passport.weibo.com/', 'https://loginmyseller.taobao.com/',
+    'https://shop.example.test/member/login?next=/watch', 'https://accounts.example.test/',
+    'https://shop.example.test/checkout', 'https://page.example.test/captcha/']) {
+    const p = page({ url });
+    checkLoginDocument(p);
+    assert.equal(p.stats().queries, 0);
+  }
+});
+
+check('live form checks protect ordinary pages and same-origin child documents', () => {
+  const { JSDOM } = require('jsdom');
+  const { window } = new JSDOM();
+  try {
+    for (const html of ['<input autocomplete="one-time-code">', '<input type="password">',
+      '<input autocomplete="cc-number">', '<input autocomplete="cc-csc">']) {
+      const p = page({ url: 'https://shop.example.test/login-guide?next=/login' });
+      p.context.document.querySelector = selector => window.document.querySelector(selector);
+      window.document.body.innerHTML = html;
+      checkLoginDocument(p);
+      let reads = 0;
+      const frame = { contentDocument: {
+        location: p.context.location, querySelector: p.context.document.querySelector,
+        querySelectorAll() { reads++; return [element({}, { tagName: 'VIDEO', currentSrc: signed })]; }
+      } };
+      const parent = page({ select: selector => selector === 'iframe,frame' ? [frame] : [] });
+      for (const script of scripts.slice(1)) assert.deepEqual(parent.run(script), []);
+      assert.equal(reads, 0);
+    }
+  } finally {
+    window.close();
+  }
+});
+
+check('deep discovery requires a click at the bridge, service and script boundaries', async () => {
+  const { BrowserMediaProbeBridge } = load('core/browser/media/BrowserMediaProbeBridge.ets');
+  const { MediaVideoDeepProbeService } = load('services/media/MediaVideoDeepProbeService.ets');
+  const service = new MediaVideoDeepProbeService();
+  const bridge = Object.create(BrowserMediaProbeBridge.prototype);
+  bridge.videoDeepProbeService = service;
+  bridge.signalClassifier = { buildResourceDomSignal: item => item, buildVideoDomSignal: () => undefined };
+  const p = page({ scripts: [{ textContent: JSON.stringify({ url: signed }) }] });
+  let calls = 0, builds = 0;
+  const build = service.script.build.bind(service.script);
+  service.script.build = (...args) => { builds++; return build(...args); };
+  const input = { pageUrl: p.context.location.href, pageTitle: 'fixture', tabId: 'tab', privacyMode: 'regular',
+    controller: { runJavaScript(script) { calls++; return vm.runInContext(script, p.context); } } };
+  assert.deepEqual(p.run(new MediaVideoDeepProbeScript().build()), []);
+  assert.deepEqual(p.run(new MediaVideoDeepProbeScript().build(false)), []);
+  assert.equal(p.stats().queries, 0);
+  for (const intent of [undefined, 'scheduled', 'page_end', 'userscript']) {
+    assert.equal((await bridge.runDeepProbe({ ...input, intent })).ok, false);
+  }
+  assert.equal((await service.probe(input.controller)).ok, false);
+  const click = { ...input, intent: 'user_intent' };
+  const login = { ...click, pageUrl: 'https://shop.example.test/signin' };
+  for (const method of ['runDeepProbe', 'runResourceDomScan', 'runVideoDomScan']) {
+    const blocked = await bridge[method](login);
+    assert.equal(blocked.sensitiveDocument, true);
+    assert.equal(blocked.ok, false);
+  }
+  assert.deepEqual({ builds, calls }, { builds: 0, calls: 0 });
+  const report = await bridge.runDeepProbe(click);
+  assert.equal(report.ok, true);
+  assert.equal(report.sensitiveDocument, false);
+  assert.equal(report.resultCount, 1);
+  assert.equal(report.signals[0].url, signed);
+  assert.deepEqual({ builds, calls }, { builds: 1, calls: 1 });
+  p.context.document.querySelector = () => element();
+  const redirected = await bridge.runDeepProbe(click);
+  assert.equal(redirected.sensitiveDocument, true);
+  assert.equal(redirected.ok, false);
+  assert.equal(redirected.signals.length, 0);
+  assert.deepEqual({ builds, calls }, { builds: 2, calls: 2 });
+});
+
+check('failed panel and playback probes never authorize subsequent resource observation', async () => {
+  const { BrowserMediaProbeBridge } = load('core/browser/media/BrowserMediaProbeBridge.ets');
+  const bridge = Object.create(BrowserMediaProbeBridge.prototype);
+  const input = { pageUrl: 'https://page.example.test/watch', controller: {} };
+  for (const [method, property] of [['runResourceDomScan', 'resourceDomScanService'], ['runVideoDomScan', 'videoDomScanService']]) {
+    for (const payload of [{ ok: false }, { ok: true, sensitiveDocument: true }, { ok: true }]) {
+      bridge[property] = { scan: async () => ({ ...payload, results: [] }) };
+      const result = await bridge[method](input);
+      assert.equal(result.ok, payload.ok && !payload.sensitiveDocument);
+      assert.equal(result.sensitiveDocument, !!payload.sensitiveDocument);
+      assert.equal(result.signals.length, 0);
+    }
+  }
+});
+
+check('profile selectors also re-check the live document before querying any media', async () => {
+  const { VideoCompatibilityProfileSelectorProbeService } = load('services/media/VideoCompatibilityProfileSelectorProbeService.ets');
+  const service = new VideoCompatibilityProfileSelectorProbeService();
+  service.resolveOrigin = value => new URL(value).origin;
+  let calls = 0, reads = 0;
+  const p = page({ select() { reads++; return [element({}, { tagName: 'VIDEO' })]; } });
+  const controller = { runJavaScript(script) { calls++; return vm.runInContext(script, p.context); } };
+  const scan = url => service.probe(controller, url, 'fixture', [
+    { selector: 'video', mediaStructure: 'video', attribute: 'presence' }
+  ]);
+  assert.equal((await scan('https://accounts.example.test/')).length, 0);
+  assert.equal(calls, 0);
+  assert.equal((await scan(p.context.location.href)).length, 1);
+  assert.equal(reads, 1);
+  p.context.document.querySelector = () => element();
+  assert.equal((await scan(p.context.location.href)).length, 0);
+  assert.equal(reads, 1);
+  assert.equal(calls, 2);
+});
+
+check('manual scans leave the page APIs, methods, listeners and globals untouched', () => {
+  let touches = 0;
+  const touch = () => { touches++; throw new Error('page API was touched'); };
+  const p = page({ media: [element({}, { tagName: 'VIDEO', currentSrc: signed })] });
+  const trap = { get: touch, set: touch };
+  for (const name of ['fetch', 'XMLHttpRequest', 'MutationObserver', 'PerformanceObserver', 'setTimeout',
+    'setInterval', 'requestAnimationFrame', 'addEventListener', 'player', 'jwplayer', 'videojs', 'Artplayer']) {
+    Object.defineProperty(p.context, name, trap);
+  }
+  Object.defineProperty(p.context.URL, 'createObjectURL', trap);
+  Object.defineProperty(p.context.document, 'addEventListener', trap);
+  p.context.playerConfig = { get src() { return touch(); }, toJSON: touch, load: touch, sources: [] };
+  Object.defineProperty(p.context, 'videoConfig', trap);
+  const keys = Reflect.ownKeys(p.context);
+  for (const script of [...scripts, scripts[2]]) {
+    const payload = JSON.parse(vm.runInContext(script, p.context));
+    assert.equal(payload.ok, true);
+    assert.ok(payload.results.some(item => item.url === signed));
+    assert.equal(payload.pendingAsyncWork, undefined);
+    assert.deepEqual(Reflect.ownKeys(p.context), keys);
+  }
+  assert.equal(touches, 0);
+});
+
+check('panel and download fallback never read script text or player configuration', () => {
+  let scriptsRead = 0;
+  const text = JSON.stringify({ file: signed });
+  const p = page({ select(selector) {
+    if (selector.includes('script') || selector.includes('data-config')) scriptsRead++;
+    return selector === 'script:not([src])' ? [{ textContent: text }] : [];
+  } });
+  const config = 'https://media.example.test/playlist.m3u8';
+  p.context.playerConfig = { sources: [{ file: config }] };
+  for (const script of scripts.slice(0, 2)) assert.deepEqual(p.run(script), []);
+  assert.equal(scriptsRead, 0);
+  const results = p.run(scripts[2]);
+  assert.ok(results.some(item => item.url === config));
+  assert.ok(results.some(item => item.url === signed));
+  assert.equal(scriptsRead, 2);
+  assert.equal(p.stats().styles, 0);
+});
+
+check('the live DOM separates visible resources, declared media and embedded configuration', () => {
+  const { JSDOM } = require('jsdom');
+  const { window } = new JSDOM(`
+    <video src="/clip.mp4" data-hls="/hls/opaque"></video>
+    <script type="application/ld+json">{"contentUrl":"${signed}"}</script>
+    <div data-config='{"url":"https://page.example.test/another.mp4"}'></div>
+    <img data-src="/lazy.png"><a href="/archive.zip"></a>
+    <div style="background-image:url(/image.png)"></div>`, {
+    url: 'https://page.example.test/watch', runScripts: 'outside-only'
+  });
+  try {
+    window.Date.now = () => 1000;
+    const urls = script => {
+      const result = JSON.parse(window.eval(script));
+      assert.equal(result.ok, true, result.error);
+      return result.results.map(item => item.url);
+    };
+    const origin = window.location.origin;
+    assert.deepEqual(urls(scripts[0]), ['/clip.mp4', '/hls/opaque', '/archive.zip', '/lazy.png', '/image.png']
+      .map(path => origin + path));
+    assert.deepEqual(urls(scripts[1]), [origin + '/clip.mp4']);
+    assert.deepEqual(urls(scripts[2]), [origin + '/clip.mp4', origin + '/hls/opaque', origin + '/another.mp4', signed]);
+    window.document.body.insertAdjacentHTML('beforeend', '<input type="password">');
+    for (const script of scripts) assert.deepEqual(urls(script), []);
+  } finally {
+    window.close();
+  }
+});
 
 check('video probes measure each candidate once, preserve ranking and refresh on the next run', () => {
   for (const script of scripts.slice(1)) {
@@ -107,38 +295,142 @@ check('video probes measure each candidate once, preserve ranking and refresh on
       const payload = JSON.parse(vm.runInContext(script, p.context));
       assert.equal(payload.ok, true, payload.error);
       assert.equal(payload.results[0].url, media[index].src);
-      if (script === scripts[2]) assert.equal(payload.diagnostics[0].mediaElements[0].url, media[index].src);
-      else assert.equal(payload.results[0].visible, true);
+      if (script === scripts[1]) assert.equal(payload.results[0].visible, true);
       assert.ok(reads <= media.length, 'read ' + reads + ' rectangles for ' + media.length + ' elements');
     }
   }
 });
 
-check('safe responsive image URLs bypass the mixed-content parser, while HTTP candidates still upgrade', () => {
+function withMixedContentPage(html, checkPage, url = 'https://gallery.example.test/') {
   const { JSDOM } = require('jsdom');
   const { WebMixedContentImageUpgradeScriptService } = load('services/web/WebMixedContentImageUpgradeScriptService.ets');
-  const { window } = new JSDOM('<picture><source><img></picture>', {
-    url: 'https://gallery.example.test', runScripts: 'outside-only'
-  });
+  // No resource loader. Simulate the browser's non-bubbling error at the capture listener.
+  const { window } = new JSDOM(html, { url, runScripts: 'outside-only' });
   try {
-    window.eval(new WebMixedContentImageUpgradeScriptService().buildDocumentStartScriptItem().script);
-    const img = window.document.querySelector('img');
-    const source = window.document.querySelector('source');
-    const safe = 'https://cdn.example.test/1.jpg 1x, /large.jpg 2x, //cdn.example.test/3.jpg 3x';
-    let charReads = 0;
-    const charAt = window.String.prototype.charAt;
-    window.String.prototype.charAt = function (...args) {
-      if (String(this) === safe) charReads++;
-      return charAt.apply(this, args);
+    const { document } = window;
+    const listeners = [];
+    const add = document.addEventListener.bind(document);
+    document.addEventListener = (name, handler, options) => {
+      if (name === 'error' && (options === true || options?.capture)) listeners.push(handler);
+      return add(name, handler, options);
     };
-    img.srcset = safe;
-    assert.equal(img.getAttribute('srcset'), safe);
-    assert.equal(charReads, 0, 'safe srcset was tokenized');
-    source.setAttribute('srcset', 'data:image/png;base64,AAAA 1x, HtTp://cdn.example.test/2.jpg 2x');
-    assert.equal(source.srcset, 'data:image/png;base64,AAAA 1x, https://cdn.example.test/2.jpg 2x');
+    const install = () => window.eval(new WebMixedContentImageUpgradeScriptService().buildDocumentStartScriptItem().script);
+    const fail = (target, currentSrc = '') => {
+      Object.defineProperty(target, 'currentSrc', { value: currentSrc, configurable: true });
+      for (const listener of listeners) listener({ target, isTrusted: true });
+    };
+    checkPage({ window, document, install, fail, listeners });
   } finally {
     window.close();
   }
+}
+
+check('mixed-content repair leaves page APIs, existing markup and successful loads alone', () => {
+  withMixedContentPage('<img src="http://cdn.example.test/1.png">', ({ window, document, install, listeners }) => {
+    const apis = () => [window.Element.prototype.setAttribute, window.CSSStyleDeclaration.prototype.setProperty,
+      ...[[window.HTMLImageElement, 'src'], [window.HTMLSourceElement, 'srcset'], [window.HTMLMediaElement, 'src'],
+        [window.HTMLVideoElement, 'poster'], [window.CSSStyleDeclaration, 'backgroundImage']]
+        .map(([type, key]) => Object.getOwnPropertyDescriptor(type.prototype, key).set)];
+    const before = apis();
+    let observations = 0, scans = 0;
+    window.MutationObserver = class { observe() { observations++; } };
+    window.Element.prototype.querySelectorAll = document.querySelectorAll = () => { scans++; return []; };
+    install();
+    document.dispatchEvent(new window.Event('DOMContentLoaded'));
+    window.dispatchEvent(new window.Event('load'));
+    assert.deepEqual(apis(), before);
+    assert.equal(observations + scans, 0);
+    assert.equal(listeners.length, 1);
+    assert.equal(document.images[0].getAttribute('src'), 'http://cdn.example.test/1.png');
+    const img = document.body.appendChild(document.createElement('img'));
+    img.src = 'http://cdn.example.test/late.png';
+    img.dispatchEvent(new window.Event('error'));
+    assert.equal(img.src, 'http://cdn.example.test/late.png');
+  });
+});
+
+check('only a failed HTTP image on HTTPS is retried once, without changing its signed suffix', () => {
+  withMixedContentPage('<img><img><script></script>', ({ document, install, fail }) => {
+    install();
+    const [failed, sibling] = document.images;
+    const script = document.scripts[0];
+    const src = 'http://cdn.example.test/a%2Fb.jpg?token=a%2Bb%3D&size=2#x';
+    failed.src = sibling.src = script.src = src;
+    fail(script, src);
+    fail(failed, src);
+    assert.equal(failed.getAttribute('src'), 'https' + src.slice(4));
+    assert.equal(script.src, src);
+    assert.equal(sibling.src, src);
+    fail(sibling, 'https://cdn.example.test/other.png');
+    assert.equal(sibling.src, src);
+    failed.src = src;
+    fail(failed, src);
+    assert.equal(failed.src, src);
+  });
+});
+
+check('responsive image errors upgrade the selected candidate only, including picture sources', () => {
+  withMixedContentPage('<picture><source><img></picture><img>', ({ document, install, fail }) => {
+    install();
+    const [picture, img] = document.images;
+    const source = document.querySelector('source');
+    const safe = 'https://cdn.example.test/1.jpg 1x, /large.jpg 2x, //cdn.example.test/3.jpg 3x';
+    const raw = 'HtTp://cdn.example.test/2.jpg?key=1,2&nested=http://keep.test/x';
+    const candidates = 'data:image/png;base64,AAAA 1x, ' + raw + ' 2x, http://cdn.example.test/other.jpg 3x';
+    source.srcset = img.srcset = candidates;
+    picture.srcset = safe;
+    assert.equal(source.srcset, candidates);
+    const selected = new URL(raw).href;
+    fail(picture, selected);
+    fail(img, selected);
+    assert.equal(source.srcset, candidates.replace('HtTp:', 'https:'));
+    assert.equal(img.srcset, source.srcset);
+    assert.equal(picture.srcset, safe);
+  });
+});
+
+check('media repair respects working fallbacks and reselects an exhausted source only once', () => {
+  withMixedContentPage('<audio></audio><video></video><video><source></video>', ({ document, install, fail }) => {
+    install();
+    const src = 'http://cdn.example.test/stream?token=%2B%3D';
+    for (const media of [document.querySelector('audio'), document.querySelector('video')]) {
+      media.src = src;
+      fail(media, src);
+      assert.equal(media.src, 'https' + src.slice(4));
+    }
+    const source = document.querySelector('source'), media = source.parentElement;
+    let loads = 0;
+    media.load = () => { loads++; };
+    source.src = src;
+    Object.defineProperty(media, 'networkState', { value: media.NETWORK_LOADING, configurable: true });
+    fail(source);
+    assert.equal(source.src, src);
+    assert.equal(loads, 0);
+    Object.defineProperty(media, 'networkState', { value: media.NETWORK_NO_SOURCE });
+    fail(source);
+    fail(source);
+    assert.equal(source.src, 'https' + src.slice(4));
+    assert.equal(loads, 1);
+  });
+});
+
+check('mixed-content repair stays off on HTTP, restricted routes and late sign-in forms', () => {
+  for (const url of ['http://gallery.example.test/', 'https://passport.weibo.com/',
+    'https://gallery.example.test/checkout']) {
+    withMixedContentPage('<img>', ({ install, listeners }) => {
+      install();
+      assert.equal(listeners.length, 0);
+    }, url);
+  }
+  withMixedContentPage('<img>', ({ document, install, fail }) => {
+    install();
+    const img = document.images[0];
+    const src = 'http://cdn.example.test/ordinary.png';
+    img.src = src;
+    document.body.appendChild(document.createElement('input')).type = 'password';
+    fail(img, src);
+    assert.equal(img.src, src);
+  });
 });
 
 check('a burst of image requests keeps the ranked limit without full sorts or validation sweeps', () => {
@@ -192,7 +484,7 @@ check('a burst of image requests keeps the ranked limit without full sorts or va
 });
 
 check('all generated scripts parse and execute, including deep probe with user intent', () => {
-  for (const script of [...scripts, new MediaVideoDeepProbeScript().build(true)]) {
+  for (const script of [...scripts, new MediaVideoDeepProbeScript().build()]) {
     new vm.Script(script);
     page().run(script);
   }
@@ -203,12 +495,9 @@ check('signed URLs survive plain, escaped, percent-wrapped, and base64 script so
     JSON.stringify({ url: encodeURIComponent(encodeURIComponent(signed)) }),
     JSON.stringify({ url: Buffer.from(signed).toString('base64') })];
   for (const text of texts) {
-    assert.ok(extractMediaUrlsFromText(text).includes(signed), text);
-    for (const script of scripts) {
-      const found = page({ scripts: [{ textContent: text }] }).run(script);
-      assert.ok(found.some(item => item.url === signed), text);
-      assert.ok(!found.some(item => item.url.includes('token=a+b&c=d')), 'signed query was decoded');
-    }
+    const found = page({ scripts: [{ textContent: text }] }).run(scripts[2]);
+    assert.ok(found.some(item => item.url === signed), text);
+    assert.ok(!found.some(item => item.url.includes('token=a+b&c=d')), 'signed query was decoded');
   }
 });
 check('native and injected locator normalization agree; raw nested URLs stay intact', () => {
@@ -226,17 +515,14 @@ check('native and injected locator normalization agree; raw nested URLs stay int
 check('embedded player query unwraps only its URL value and keeps the full signature', () => {
   const wrapper = 'https://page.example.test/player?url=' + encodeURIComponent(signed) + '&autoplay=1';
   const text = JSON.stringify({ player: wrapper });
-  assert.ok(extractMediaUrlsFromText(text).includes(signed));
-  for (const script of scripts) {
-    assert.ok(page({ scripts: [{ textContent: text }] }).run(script).some(item => item.url === signed));
-  }
+  assert.ok(page({ scripts: [{ textContent: text }] }).run(scripts[2]).some(item => item.url === signed));
   const relative = 'movie.mp4?token=' + encodeURIComponent(signed);
   assert.equal(normalizeMediaLocatorText(relative), relative);
 });
 check('configured player query fields still work and overlong values are not truncated', () => {
   const { mediaLocatorQueryValues } = load(feature + 'MediaLocatorText.ets');
   const wrapper = 'https://page.example.test/player?Asset=' + encodeURIComponent(signed);
-  const configured = new MediaVideoDeepProbeScript().build(false, {
+  const configured = new MediaVideoDeepProbeScript().build(true, {
     strategyIds: ['inline_scripts'], globalConfigNames: [], mediaFieldNames: [],
     mediaQueryParameterNames: ['Asset'], playerMethodNames: []
   });
@@ -268,7 +554,7 @@ check('bounded title reads keep distinct player titles attached to their own sou
     assert.equal(payload.pageTitle, '页面视频的标题');
     assert.equal(payload.results.find(item => item.url === signed).mediaTitle, '海边日落');
     assert.equal(payload.results.find(item => item.url === secondUrl).mediaTitle, '山间清晨');
-    assert.equal(payload.results.find(item => item.url === unrelated).mediaTitle, undefined);
+    assert.ok(!payload.results.some(item => item.url === unrelated));
     const fallback = page({ title: '文'.repeat(2000) });
     const fallbackPayload = JSON.parse(vm.runInContext(script, fallback.context));
     assert.equal(fallbackPayload.pageTitle.length, 512);
@@ -285,7 +571,8 @@ check('a 42-second player cannot lend its duration to another playlist or inacti
     const found = page({ media: [media], scripts: [{ textContent: JSON.stringify({ url: fullUrl }) }] }).run(script);
     assert.equal(found.find(item => item.url === previewUrl).durationMs, 42000);
     assert.equal(found.find(item => item.url === alternateUrl).durationMs, undefined);
-    assert.equal(found.find(item => item.url === fullUrl).durationMs, undefined);
+    assert.equal(found.find(item => item.url === fullUrl)?.durationMs, undefined);
+    if (script === scripts[2]) assert.ok(found.some(item => item.url === fullUrl));
   }
 });
 check('recent network media and inline player URLs survive image-heavy pages', () => {
@@ -299,7 +586,8 @@ check('recent network media and inline player URLs survive image-heavy pages', (
   } });
   const found = p.run();
   assert.ok(found.some(item => item.url === signed && item.totalBytes === 456));
-  assert.ok(found.some(item => item.url.endsWith('second.m3u8?key=%26')));
+  assert.ok(!found.some(item => item.url.endsWith('second.m3u8?key=%26')));
+  assert.ok(p.run(scripts[2]).some(item => item.url.endsWith('second.m3u8?key=%26')));
   assert.ok(found.length <= 160);
 });
 check('extensionless MIME observations, lazy images, and named HLS attributes are collected', () => {
@@ -311,141 +599,114 @@ check('extensionless MIME observations, lazy images, and named HLS attributes ar
   assert.ok(found.some(item => item.url.endsWith('/opaque?key=%26') && item.mimeType === 'application/vnd.apple.mpegurl'));
   assert.ok(found.some(item => item.url.endsWith('/image?id=8') && item.signal === 'image_element'));
 });
-check('scan work has a deadline, style cap, script budget, and no truncated URL output', () => {
-  const nodes = Array.from({ length: 1000 }, () => element());
-  const p = page({ select: selector => selector.startsWith('[style]') ? nodes : [] });
-  p.run(); assert.equal(p.stats().styles, 48);
-  let now = 0;
-  const expired = page({ Date: { now: () => now++ * 25 }, select: () => { throw new Error('expired scan continued'); } });
-  assert.equal(expired.run().length, 0);
-  let readScripts = 0;
-  const large = Array.from({ length: 24 }, () => ({ get textContent() {
-    readScripts++; return ' '.repeat(32760) + '"https://cdn.example.test/truncated.mp4?token=' + 'x'.repeat(10000);
-  } }));
-  const results = page({ scripts: large }).run();
-  assert.ok(!results.some(item => item.url.includes('truncated')));
-  assert.ok(readScripts <= 5, 'script character budget exceeded');
-});
 check('long malformed URL tokens cannot trap the probe in suffix-regex backtracking', () => {
   const malformed = 'https://'.repeat(16000);
   const text = `var payload = "${malformed}";`;
-  assert.ok(extractMediaUrlsFromText(text + JSON.stringify({ url: signed })).includes(signed));
-  for (const script of scripts) {
-    const p = page({ timeout: 1000, scripts: [{ textContent: text }, { textContent: JSON.stringify({ url: signed }) }] });
-    assert.ok(p.run(script).some(item => item.url === signed));
-  }
-});
-check('deep response metadata identifies opaque media without cloning binary or event streams', async () => {
-  let clones = 0;
-  let response = { url: 'https://cdn.example.test/opaque', status: 200, headers: { get: key => key === 'content-type' ? 'video/mp4' : null },
-    body: { getReader() {} }, clone() { clones++; throw new Error('must not clone'); } };
-  const p = page({ fetch: () => Promise.resolve(response) }); p.run(scripts[2]);
-  assert.equal(await p.context.fetch(response.url), response);
-  assert.equal(clones, 0);
-  assert.ok(p.run(scripts[2]).some(item => item.url === response.url && item.mimeType === 'video/mp4'));
-  for (const mime of ['text/event-stream', 'application/x-ndjson', 'application/stream+json']) {
-    response = { ...response, url: 'https://cdn.example.test/stream.m3u8', headers: { get: key => key === 'content-type' ? mime : '32' } };
-    assert.equal(await p.context.fetch(response.url), response);
-  }
-  assert.equal(clones, 0);
-});
-check('deep body reads cap concurrency, cancel stalled clones, and return the original response', async () => {
-  let clones = 0, cancellations = 0;
-  const response = { url: 'https://cdn.example.test/list.m3u8', status: 200,
-    headers: { get: key => key === 'content-type' ? 'application/vnd.apple.mpegurl' : null }, body: { getReader() {} },
-    clone() { clones++; return { body: { getReader: () => ({ read: () => new Promise(() => {}),
-      cancel() { cancellations++; return Promise.resolve(); } }) } }; } };
-  const p = page({ fetch: () => Promise.resolve(response) }); p.run(scripts[2]);
-  const results = await Promise.all(Array.from({ length: 20 }, () => p.context.fetch(response.url)));
-  assert.ok(results.every(item => item === response)); assert.equal(clones, 2);
-  for (const fn of [...p.timers.values()]) fn();
-  assert.equal(cancellations, 2);
-  await p.context.fetch(response.url); assert.equal(clones, 3);
-  for (const fn of [...p.timers.values()]) fn();
-});
-check('oversize chunks are discarded before decoding; bounded JSON still discovers a signed URL', async () => {
-  let cancelled = 0;
-  let chunk = new TextEncoder().encode('x'.repeat(100001) + signed);
-  const response = { url: 'https://page.example.test/video/config', status: 200,
-    headers: { get: key => key === 'content-type' ? 'application/json' : null }, body: { getReader() {} },
-    clone() { let read = false; return { body: { getReader: () => ({ read: () => {
-      if (read) return Promise.resolve({ done: true }); read = true;
-      return Promise.resolve({ done: false, value: chunk });
-    }, cancel() { cancelled++; return Promise.resolve(); } }) } }; } };
-  const p = page({ fetch: () => Promise.resolve(response) }); p.run(scripts[2]);
-  await p.context.fetch(response.url); await flush();
-  assert.equal(cancelled, 1); assert.ok(!p.run(scripts[2]).some(item => item.url === signed));
-  chunk = new TextEncoder().encode(JSON.stringify({ url: signed }));
-  await p.context.fetch(response.url); await flush();
+  const p = page({ timeout: 1000, scripts: [{ textContent: text }, { textContent: JSON.stringify({ url: signed }) }] });
   assert.ok(p.run(scripts[2]).some(item => item.url === signed));
 });
-check('runtime results and deduplication stay bounded and manifest metadata upgrades', async () => {
-  let response;
-  const p = page({ fetch: () => Promise.resolve(response) }); p.run(scripts[2]);
-  for (let i = 0; i < 100; i++) {
-    response = { url: `https://cdn.example.test/opaque-${i}`, status: 200,
-      headers: { get: key => key === 'content-type' ? 'video/mp4' : null } };
-    await p.context.fetch(response.url);
-  }
-  assert.equal(p.context.__airaVideoDeepProbeResults.length, 80);
-  assert.equal(Object.keys(p.context.__airaVideoDeepProbeSeen).length, 80);
-  for (let i = 0; i < 100; i++) {
-    response = { url: `https://cdn.example.test/segment-${i}.m4s`, status: 200,
-      headers: { get: key => key === 'content-type' ? 'video/mp4' : null } };
-    await p.context.fetch(response.url);
-  }
-  assert.ok(p.context.__airaVideoDeepProbeResults.every(item => item.url.includes('opaque-')),
-    'segment metadata must not evict useful media targets');
-  const manifest = '#EXTM3U\n#EXTINF:1,\npart.ts\n#EXT-X-ENDLIST';
-  response = { url: 'https://cdn.example.test/playlist', status: 200,
-    headers: { get: key => key === 'content-type' ? 'application/vnd.apple.mpegurl' : null },
-    body: { getReader() {} }, clone() { let read = false; return { body: { getReader: () => ({
-      read: () => { const result = read ? { done: true } : { done: false, value: new TextEncoder().encode(manifest) };
-        read = true; return Promise.resolve(result); }, cancel: () => Promise.resolve()
-    }) } }; } };
-  await p.context.fetch(response.url); await flush();
-  assert.ok(p.run(scripts[2]).some(item => item.url === response.url && item.manifestText === manifest));
-});
-check('Blob bursts share the response read budget and preserve small manifest evidence', async () => {
-  const p = page(); p.run(scripts[2]);
-  let slices = 0;
-  const completions = [];
-  const blob = new Blob(['#EXTM3U'], { type: 'application/vnd.apple.mpegurl' });
-  blob.slice = () => { slices++; return { text: () => new Promise(resolve => completions.push(resolve)) }; };
-  for (let i = 0; i < 20; i++) p.context.URL.createObjectURL(blob);
-  assert.equal(slices, 2);
-  completions.forEach(resolve => resolve('#EXTM3U\n#EXTINF:1,\npart.ts\n#EXT-X-ENDLIST'));
-  await flush();
-  assert.ok(p.run(scripts[2]).some(item => item.manifestText?.includes('#EXTM3U')));
-  p.context.URL.createObjectURL(blob); assert.equal(slices, 3);
-  for (const fn of [...p.timers.values()]) fn();
-});
-check('POST or failed media responses do not become GET targets; binary XHR uses only headers', async () => {
-  let response = { url: 'https://cdn.example.test/opaque-post', status: 200,
-    headers: { get: key => key === 'content-type' ? 'video/mp4' : null } };
-  const p = page({ fetch: () => Promise.resolve(response) }); p.run(scripts[2]);
-  await p.context.fetch(response.url, { method: 'POST' });
-  assert.ok(!p.run(scripts[2]).some(item => item.url === response.url));
-  response = { ...response, status: 403 };
-  await p.context.fetch(response.url);
-  assert.ok(!p.run(scripts[2]).some(item => item.url === response.url));
-  const xhr = new p.context.XMLHttpRequest();
-  xhr.open('GET', 'https://cdn.example.test/opaque-xhr');
-  xhr.readyState = 4; xhr.status = 200; xhr.responseType = 'arraybuffer';
-  xhr.responseURL = 'https://cdn.example.test/opaque-xhr'; xhr.headers = { 'content-type': 'video/mp4' };
-  Object.defineProperty(xhr, 'response', { get() { throw new Error('binary response was read'); } });
-  xhr.listener();
-  assert.ok(p.run(scripts[2]).some(item => item.url === xhr.responseURL && item.mimeType === 'video/mp4'));
-});
-check('creating a large object URL never reads the whole Blob', () => {
-  const p = page(); p.run(scripts[2]);
-  const blob = new Blob(['x'.repeat(300001)], { type: 'application/vnd.apple.mpegurl' });
-  blob.text = () => { throw new Error('unbounded Blob.text'); };
-  blob.slice = () => { throw new Error('oversize blob sampled'); };
+check('deep discovery reads inline script text once and keeps quoted, bare and assigned player fields', () => {
   let reads = 0;
-  blob.text = () => { reads++; return Promise.resolve(''); };
-  p.context.URL.createObjectURL(blob); assert.equal(reads, 0);
+  const text = 'const config = {"hls":"/stream/quoted", hls: "/stream/bare"}; player.hls = "/stream/assigned";';
+  const results = page({ scripts: [{ get textContent() { reads++; return text; } }] }).run(scripts[2]);
+  for (const suffix of ['quoted', 'bare', 'assigned']) {
+    assert.ok(results.some(item => item.url === 'https://page.example.test/stream/' + suffix));
+  }
+  assert.equal(reads, 1);
 });
+check('long inline images and escaped data do not stall signed URL discovery', () => {
+  const encoded = encodeURIComponent(signed);
+  const wrapper = 'player.html?url=' + encoded;
+  for (const data of ['A'.repeat(65536), '\\'.repeat(65536)]) {
+    const text = JSON.stringify({ image: 'data:image/webp;base64,' + data, width: '50%', wrapper, file: encoded });
+    const normalized = vm.runInNewContext(MEDIA_LOCATOR_TEXT_RUNTIME + '\nnormalizeMediaLocatorText(text)',
+      { text }, { timeout: 500 });
+    assert.equal(normalized, JSON.stringify({ image: 'data:image/webp;base64,' + data, width: '50%', wrapper, file: signed }));
+    assert.equal(normalizeMediaLocatorText(text), normalized);
+    const p = page({ timeout: 1000, scripts: [{ textContent: text }] });
+    assert.ok(p.run(scripts[2]).some(item => item.url === signed));
+  }
+});
+check('one click snapshots recent performance entries and never replays stale observations', () => {
+  const entries = Array.from({ length: 500 }, (_, i) => ({ name: 'https://assets.example.test/' + i + '.js' }));
+  entries.push({ name: signed }, { name: 'https://cdn.example.test/opaque', contentType: 'video/mp4' },
+    { name: 'https://cdn.example.test/part.m4s', contentType: 'video/mp4' },
+    { name: 'https://cdn.example.test/error.mp4', responseStatus: 404 });
+  const p = page({ entries });
+  assert.deepEqual(p.run(scripts[1]), []);
+  const results = p.run(scripts[2]);
+  assert.equal(results.length, 2);
+  assert.ok(results.some(item => item.url === signed));
+  assert.ok(results.some(item => item.url.endsWith('opaque') && item.mimeType === 'video/mp4'));
+  entries.length = 0;
+  assert.deepEqual(p.run(scripts[2]), []);
+  entries.push({ name: 'https://cdn.example.test/late.m3u8?key=%26' });
+  assert.equal(p.run(scripts[2])[0].url, entries[0].name);
+});
+
+check('a complete inline playlist uses only its declared URL or named variants', () => {
+  const url = 'https://cdn.example.test/dir/playlist?sig=%26%2B%252F';
+  const manifest = '#EXTM3U\n#EXTINF:1,\npart.ts\n#EXT-X-ENDLIST';
+  const p = page({ scripts: [{ textContent: JSON.stringify({ url, manifestText: manifest }) }] });
+  const found = p.run(scripts[2]);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].url, url);
+  assert.equal(found[0].manifestBaseUrl, url);
+  assert.equal(found[0].manifestText, manifest);
+  const master = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=200000\n../child.m3u8?sig=%26';
+  const playlist = page({ scripts: [element({ 'data-url': url }, { textContent: master })] });
+  assert.ok(playlist.run(scripts[2]).some(item => item.url === 'https://cdn.example.test/child.m3u8?sig=%26'));
+  assert.deepEqual(page({ scripts: [{ textContent: manifest }] }).run(scripts[2]), []);
+});
+
+check('all three scripts stop before a DOM query when the work budget expires', () => {
+  for (const script of scripts) {
+    let now = 0, reads = 0;
+    const p = page({ Date: { now: () => now++ * 40 }, select() { reads++; return []; } });
+    p.context.performance.getEntriesByType = () => { reads++; return []; };
+    assert.deepEqual(p.run(script), []);
+    assert.equal(reads, 0);
+  }
+});
+
+check('large scripts are sampled once, never exposing a partial signed URL or manifest', () => {
+  let reads = 0;
+  const prefix = ' '.repeat(163768);
+  const large = Array.from({ length: 100 }, () => ({ get textContent() {
+    reads++;
+    return prefix + '"https://cdn.example.test/truncated.mp4?token=' + 'x'.repeat(2000) + '"';
+  } }));
+  const p = page({ scripts: large });
+  assert.deepEqual(p.run(scripts[0]), []);
+  assert.equal(reads, 0);
+  assert.deepEqual(p.run(scripts[2]), []);
+  assert.equal(reads, 2);
+  const largeManifest = element({ 'data-url': 'https://cdn.example.test/list.m3u8' }, {
+    textContent: '#EXTM3U\n#EXTINF:1,\npart.ts\n'.repeat(10000)
+  });
+  assert.ok(!page({ scripts: [largeManifest] }).run(scripts[2]).some(item => item.manifestText));
+  const full = page({ entries: Array.from({ length: 500 }, (_, i) => ({ name: 'https://cdn.example.test/' + i + '.mp4' })) });
+  assert.equal(full.run(scripts[2]).length, 80);
+  assert.equal(full.run(scripts[0]).length, 160);
+});
+
+check('same-origin frame traversal has one budget for the entire document', () => {
+  let visited = 0;
+  const frames = Array.from({ length: 100 }, () => ({
+    get contentDocument() {
+      visited++;
+      return { location: new URL('https://site.example.test/child'), querySelector: () => null,
+        querySelectorAll: selector => selector === 'iframe,frame' ? frames : [] };
+    }
+  }));
+  for (const script of scripts.slice(1)) {
+    const p = page({ select: selector => selector === 'iframe,frame' ? frames : [] });
+    visited = 0;
+    assert.deepEqual(p.run(script), []);
+    assert.equal(visited, 12);
+  }
+});
+
 check('DOM discovery keeps page UA/referer and request observation reads native headers once', async () => {
   const { BrowserMediaProbeBridge } = load('core/browser/media/BrowserMediaProbeBridge.ets');
   const { MediaResourceTypeRules } = load(feature + 'MediaResourceTypeRules.ets');

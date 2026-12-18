@@ -351,11 +351,19 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
       settings.personalizationSyncEnabled === true,
       settings.remoteKind !== 'none'
     );
-    const state = await this.clearHistorySelectionForWebdav(settings.remoteKind, initializedState);
+    let state = await this.clearHistorySelectionForWebdav(settings.remoteKind, initializedState);
     if (!state.historySelected) {
       return state;
     }
     const accountUid = this.resolveHistoryAccountUid(settings);
+    if (state.pendingHistoryBinding) {
+      // A concurrent settings refresh must not unbind the source in the gap
+      // between selecting the provider and promoting its staged identity.
+      if (this.automaticRuntime.isRunning()) {
+        return state;
+      }
+      state = await this.experienceStateStore.finishHistoryBinding(settings.remoteKind, accountUid);
+    }
     const boundAccountUid = state.historyAccountUid.trim();
     if (shouldClearHistoryAccountBinding(boundAccountUid, accountUid)) {
       const cleared = await this.experienceStateStore.setHistorySelected(false);
@@ -1319,7 +1327,9 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
         title: isBackup ? $r('app.string.settings_sync_backup_done') : $r('app.string.settings_sync_done'),
         message: isBackup
           ? this.resolveBackupSuccessMessage(bookmarkBackedUp, personalizationBackedUp)
-          : this.resolveManualSyncSuccessMessage(bookmarkFinished, personalizationFinished, historyFinished)
+          : historyFinished && runResult.history?.deferredSnapshot
+            ? $r('app.string.settings_sync_history_huawei_deferred')
+            : this.resolveManualSyncSuccessMessage(bookmarkFinished, personalizationFinished, historyFinished)
       };
     } catch (error) {
       return this.failure(

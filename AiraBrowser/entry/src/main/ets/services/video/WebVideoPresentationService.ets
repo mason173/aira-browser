@@ -1499,26 +1499,27 @@ export class WebVideoPresentationService {
         state.playAttemptInFlight === true || Number(state.resumeAttempts || 0) >= 8) {
       return;
     }
+    function finishResume() {
+      if (!state.active || state.targetVideo !== videoElement) return;
+      state.playAttemptInFlight = false;
+      if (!videoElement.paused) {
+        state.resumeAttempts = 0;
+      } else if (state.playbackIntent === 'playing' && !videoElement.ended && state.resumeAttempts < 8) {
+        scheduleLivePresentationWatchdog(state);
+      }
+    }
     try {
       state.playAttemptInFlight = true;
       state.resumeAttempts = Number(state.resumeAttempts || 0) + 1;
       state.diagnosticPlays = Number(state.diagnosticPlays || 0) + 1;
       var pending = videoElement.play();
       if (pending && typeof pending.then === 'function') {
-        pending.then(function () {
-          state.playAttemptInFlight = false;
-          state.resumeAttempts = 0;
-        }).catch(function () {
-          state.playAttemptInFlight = false;
-        });
+        pending.then(finishResume, finishResume);
       } else {
-        state.playAttemptInFlight = false;
-        if (videoElement.paused === false) {
-          state.resumeAttempts = 0;
-        }
+        finishResume();
       }
     } catch (_playError) {
-      state.playAttemptInFlight = false;
+      finishResume();
     }
   }
   function adoptLiveReplacement(state) {
@@ -1607,22 +1608,26 @@ export class WebVideoPresentationService {
       if (state.active !== true) {
         return;
       }
+      // Ordinary progress comes from media events. Only unresolved layout
+      // or replacement recovery may re-arm this check.
+      var owner = state.boundVideoDocument;
+      if (owner && owner.hidden && !owner.pictureInPictureElement) return;
       if (ensureLivePresentationStable(state)) {
         state.watchdogRecoveryFailures = 0;
-      } else {
-        state.watchdogRecoveryFailures = Number(state.watchdogRecoveryFailures || 0) + 1;
+        return;
       }
+      state.watchdogRecoveryFailures = Number(state.watchdogRecoveryFailures || 0) + 1;
       scheduleLivePresentationWatchdog(state);
     };
     state.watchdogTimer = ownerWindow.setTimeout(tick, liveWatchdogIntervalMs);
   }
-  function addLiveViewportBinding(target, eventName, listener, bindings) {
+  function addLiveViewportBinding(target, eventName, listener, bindings, capture) {
     if (!target || typeof target.addEventListener !== 'function') {
       return;
     }
     try {
-      target.addEventListener(eventName, listener, false);
-      bindings.push({ target: target, eventName: eventName, listener: listener });
+      target.addEventListener(eventName, listener, capture === true);
+      bindings.push({ target: target, eventName: eventName, listener: listener, capture: capture === true });
     } catch (_bindingError) {
     }
   }
@@ -1648,14 +1653,17 @@ export class WebVideoPresentationService {
         return false;
       }
     }
-    return frameChain[frameChain.length - 1].frameElement.ownerDocument === document;
+    return state.boundVideoDocument === document ||
+      frameChain[frameChain.length - 1].frameElement.ownerDocument === document;
   }
   function cleanupDisconnectedLivePresentation(videoElement, state) {
     if (isLivePresentationTargetConnected(videoElement, state)) {
       return false;
     }
-    ensureLiveBackdrop(state);
-    return adoptLiveReplacement(state) ? false : true;
+    // Players often detach the old element before inserting a replacement.
+    // Batch mutation bursts rather than scanning all videos for every change.
+    if (state.active && state.targetVideo === videoElement) scheduleLivePresentationWatchdog(state);
+    return true;
   }
   function addLiveDetachObserver(ownerDocument, listener, observers) {
     if (!ownerDocument || !ownerDocument.documentElement) {
@@ -1685,11 +1693,36 @@ export class WebVideoPresentationService {
       refreshLivePresentationGeometry(videoElement, state);
     };
     var observeDetach = function () {
-      cleanupDisconnectedLivePresentation(videoElement, state);
+      if (!cleanupDisconnectedLivePresentation(videoElement, state) &&
+          state.backdrop && state.backdrop.isConnected === false) scheduleLivePresentationWatchdog(state);
     };
+    var rememberProgress = function () {
+      if (!state.active || state.targetVideo !== videoElement || videoElement.isConnected === false) return;
+      updateLiveVideoSignature(videoElement, state);
+    };
+    var verifyAfterChange = function () {
+      if (state.active && state.targetVideo === videoElement) scheduleLivePresentationWatchdog(state, true);
+    };
+    addLiveViewportBinding(videoElement, 'timeupdate', rememberProgress, bindings);
+    addLiveViewportBinding(videoElement, 'ratechange', rememberProgress, bindings);
+    // If the replacement arrives after bounded recovery has gone idle,
+    // a real media event can wake it without scanning unrelated DOM churn.
+    ['canplay', 'playing'].forEach(function (kind) {
+      addLiveViewportBinding(videoElement.ownerDocument, kind, function (event) {
+        if (event.target === videoElement ||
+            (event.target.tagName === 'VIDEO' && !isLiveVideoIdentityUsable(videoElement))) verifyAfterChange();
+      }, bindings, true);
+    });
+    ['loadedmetadata', 'emptied', 'resize', 'error'].forEach(function (kind) {
+      addLiveViewportBinding(videoElement, kind, verifyAfterChange, bindings);
+    });
+    addLiveViewportBinding(videoElement, 'pause', function () {
+      if (state.playbackIntent === 'playing' && !videoElement.ended) verifyAfterChange();
+    }, bindings);
     var currentDocument = videoElement && (videoElement.ownerDocument || document);
     while (currentDocument) {
       addLiveDetachObserver(currentDocument, observeDetach, detachObservers);
+      addLiveViewportBinding(currentDocument, 'visibilitychange', verifyAfterChange, bindings);
       var ownerWindow = currentDocument.defaultView || null;
       if (ownerWindow && registeredTargets.indexOf(ownerWindow) < 0) {
         registeredTargets.push(ownerWindow);
@@ -1740,7 +1773,7 @@ export class WebVideoPresentationService {
     for (var bindingIndex = bindings.length - 1; bindingIndex >= 0; bindingIndex -= 1) {
       var binding = bindings[bindingIndex];
       try {
-        binding.target.removeEventListener(binding.eventName, binding.listener, false);
+        binding.target.removeEventListener(binding.eventName, binding.listener, binding.capture);
       } catch (_unbindError) {
       }
     }
@@ -2050,8 +2083,11 @@ export class WebVideoPresentationService {
               registeredPresentationState.resumeAttempts = 0;
             }
           }).catch(function () {
-            if (registeredPresentationState) {
+            if (registeredPresentationState && registeredPresentationState.targetVideo === video) {
               registeredPresentationState.playAttemptInFlight = false;
+              if (registeredPresentationState.playbackIntent === 'playing') {
+                scheduleLivePresentationWatchdog(registeredPresentationState);
+              }
             }
           });
         } else {

@@ -83,6 +83,8 @@ BASELINE_REL="AiraBrowser/entry/src/main/ets/data/preferences/ArkAiraSyncConfigS
 DATABASE_REL="AiraBrowser/entry/src/main/ets/data/database/BrowserDatabase.ets"
 AIRA_STORE_REL="AiraBrowser/entry/src/main/ets/services/sync/AiraCloudBookmarkRemoteStore.ets"
 WEBDAV_STORE_REL="AiraBrowser/entry/src/main/ets/services/sync/AiraWebdavRemoteStore.ets"
+REMOTE_CODEC_REL="AiraBrowser/entry/src/main/ets/services/sync/AiraBookmarkRemoteSnapshotCodec.ets"
+REMOTE_EXECUTOR_REL="AiraBrowser/entry/src/main/ets/services/sync/AiraBookmarkRemoteSnapshotExecutor.ets"
 HUAWEI_STORE_REL="AiraBrowser/entry/src/main/ets/data/sync/AiraHuaweiSpaceRemoteStore.ets"
 HUAWEI_REPOSITORY_REL="AiraBrowser/entry/src/main/ets/data/sync/HuaweiSpaceBookmarkChunkRepository.ets"
 HUAWEI_BLOCK_CODEC_REL="AiraBrowser/entry/src/main/ets/data/sync/HuaweiSpaceBookmarkBlockCodec.ets"
@@ -98,6 +100,7 @@ for rel_path in "${MODELS_REL}" "${SNAPSHOT_REL}" "${SNAPSHOT_COMPUTE_REL}" \
   "${COMPUTE_REL}" "${TRANSFER_REL}" "${DECISION_REL}" "${VALIDATION_REL}" "${MERGE_REL}" \
   "${LIFECYCLE_REL}" "${SYNC_REL}" "${BASELINE_REL}" "${DATABASE_REL}" \
   "${AIRA_STORE_REL}" "${WEBDAV_STORE_REL}" "${HUAWEI_STORE_REL}" "${HUAWEI_REPOSITORY_REL}" \
+  "${REMOTE_CODEC_REL}" "${REMOTE_EXECUTOR_REL}" \
   "${HUAWEI_BLOCK_CODEC_REL}" "${HUAWEI_BLOCK_COMPUTE_REL}" "${HUAWEI_BLOCK_TRANSFER_REL}" \
   "${HUAWEI_RDB_OWNER_REL}" "${ADR_REL}" "${RETENTION_ADR_REL}"; do
   if [ ! -f "${REPO_ROOT}/${rel_path}" ]; then
@@ -177,14 +180,26 @@ if [ "${failures}" -eq 0 ]; then
     'sameMaterializedBookmarkOrders[\s\S]*order\.ids\.length > 0[\s\S]*sameBookmarkOrders\(leftNonEmpty, rightNonEmpty, false\)' \
     "local materialization must treat only explicit and implicit empty orders as equivalent"
   require_pattern "${AIRA_STORE_REL}" \
-    'writeState[\s\S]*snapshotValidationService\.validate\(params\.snapshot, '\''Aira 云'\''\)' \
+    'writeState[\s\S]*snapshots\.prepareWrite\(params, '\''Aira 云'\''\)[\s\S]*withSnapshot\(body, prepared\)' \
     "Aira Cloud writes must validate the outgoing canonical snapshot"
   require_pattern "${WEBDAV_STORE_REL}" \
-    'writeState[\s\S]*snapshotValidationService\.validate\(params\.snapshot, '\''WebDAV '\''\)' \
+    'writeState[\s\S]*snapshots\.prepareWrite\(params, '\''WebDAV '\''\)[\s\S]*ensureRemoteLayout\(\)[\s\S]*withSnapshot\(nextFile, prepared\)' \
     "WebDAV writes must validate the outgoing canonical snapshot"
+  require_pattern "${REMOTE_CODEC_REL}" \
+    'validation\.validate\(snapshot, source\)[\s\S]*validateHistory\(history,[\s\S]*assertSnapshotWithinHistory\(snapshot, normalized, source\)[\s\S]*prepareWrite[\s\S]*this\.validate\(snapshot, history, source\)[\s\S]*JSON\.stringify\(snapshot\)' \
+    "remote snapshot encoding must fully validate the tree and history before serialization"
+  require_pattern "${REMOTE_EXECUTOR_REL}" \
+    '@Concurrent[\s\S]*function prepareBookmarkFile[\s\S]*AiraBookmarkRemoteSnapshotCodec\(\)\.prepareWrite[\s\S]*validateStructure\(params\.snapshot, source\)[\s\S]*this\.codec\.prepareWrite\(params\.snapshot, params\.history, source\)' \
+    "the worker and fallback must share canonical remote snapshot validation"
   require_pattern "${HUAWEI_STORE_REL}" \
-    'writeState[\s\S]*snapshotValidationService\.validate\(params\.snapshot, '\''华为云空间'\''\)' \
-    "Huawei Space writes must validate the outgoing canonical snapshot"
+    'writeState[\s\S]*snapshotValidationService\.validateStructure\(params\.snapshot, '\''华为云空间'\''\)[\s\S]*assertSnapshotWithinHistory[\s\S]*writeSnapshotBlocks' \
+    "Huawei Space must check the envelope and history before projecting a write"
+  require_pattern "${HUAWEI_BLOCK_COMPUTE_REL}" \
+    'function buildHuaweiBookmarkProjectionPacked[\s\S]*decodeProjectionRequest[\s\S]*\.validate\(request\.snapshot, '\''华为云空间'\''\)[\s\S]*\.buildWriteProjection\(request\)' \
+    "Huawei Space must validate the whole outgoing tree in the worker before projection"
+  require_pattern "${HUAWEI_REPOSITORY_REL}" \
+    'if \(this\.projectionOffload === undefined\)[\s\S]*\.validate\(request\.snapshot,[\s\S]*this\.blockCodec\.buildWriteProjection\(request\)[\s\S]*catch \(error\)[\s\S]*\.validate\(request\.snapshot,[\s\S]*this\.blockCodec\.buildWriteProjection\(request\)' \
+    "Huawei Space inline and fallback paths must both validate the entire outgoing tree"
   if [ -n "${PRIVATE_BACKEND_ROOT}" ]; then
     server_route_path="${PRIVATE_BACKEND_ROOT%/}/src/routes/bookmark-sync-routes.js"
     server_app_path="${PRIVATE_BACKEND_ROOT%/}/src/app.js"
@@ -373,11 +388,14 @@ if [ "${failures}" -eq 0 ]; then
     'history: manifest\.history[\s\S]*manifest\.history\.version !== AIRA_BOOKMARK_HISTORY_VERSION' \
     "provider baselines must persist and validate the history descriptor"
   require_pattern "${AIRA_STORE_REL}" \
-    'sync/v4/bookmarks[\s\S]*AIRA_CLOUD_BOOKMARK_SYNC_PROTOCOL_ID[\s\S]*assertSnapshotWithinHistory' \
+    'sync/v4/bookmarks[\s\S]*AIRA_CLOUD_BOOKMARK_SYNC_PROTOCOL_ID[\s\S]*snapshots\.readCloud\(value\)' \
     "Aira Cloud must use the isolated v4 path and validate the history boundary"
   require_pattern "${WEBDAV_STORE_REL}" \
-    'BOOKMARK_WEBDAV_FILE_VERSION: number = 2[\s\S]*history: history[\s\S]*assertSnapshotWithinHistory' \
+    'version: BOOKMARK_WEBDAV_FILE_VERSION[\s\S]*history: history[\s\S]*snapshots\.readWebdav\(response\.body\)' \
     "WebDAV must commit history in its isolated file-v2 envelope"
+  require_pattern "${REMOTE_CODEC_REL}" \
+    'BOOKMARK_WEBDAV_FILE_VERSION: number = 2[\s\S]*file\.version !== BOOKMARK_WEBDAV_FILE_VERSION[\s\S]*this\.validate\(file\.snapshot, file\.history, '\''WebDAV '\''\)[\s\S]*this\.validate\(snapshot, history, '\''Aira 云'\''\)' \
+    "WebDAV v2 and Cloud v4 reads must validate the canonical tree and tombstone boundary"
   require_pattern "${RETENTION_ADR_REL}" \
     'single[[:space:]]+`AiraBookmarkTombstoneLifecycleService` owner[\s\S]*seven-day candidate cutoff[\s\S]*G8' \
     "ADR-0010 must record the bounded cross-Provider lifecycle"

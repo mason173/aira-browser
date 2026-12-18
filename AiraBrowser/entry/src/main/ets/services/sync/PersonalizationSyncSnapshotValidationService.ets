@@ -1,5 +1,6 @@
 import {
   PERSONALIZATION_SYNC_ITEM_IDS,
+  PERSONALIZATION_FOLDER_SCHEMA_VERSION,
   PERSONALIZATION_SYNC_SCHEMA_VERSION,
   PersonalizationActivityHeatmapPayload,
   PersonalizationCorePreferencesPayload,
@@ -13,10 +14,21 @@ import {
 const MAX_ACTIVITY_DAYS_PER_SOURCE: number = 420;
 
 export class PersonalizationSyncSnapshotValidationService {
+  parseAndValidate(text: string, sourceLabel: string): PersonalizationSyncSnapshot {
+    let snapshot: PersonalizationSyncSnapshot;
+    try {
+      snapshot = JSON.parse(text) as PersonalizationSyncSnapshot;
+    } catch (_error) {
+      throw new Error(`${sourceLabel}个性化同步快照无法解析。`);
+    }
+    return this.validate(snapshot, sourceLabel);
+  }
+
   validate(snapshot: PersonalizationSyncSnapshot, sourceLabel: string): PersonalizationSyncSnapshot {
     if (snapshot === undefined || snapshot === null || typeof snapshot !== 'object' ||
       snapshot.meta === undefined || snapshot.meta === null ||
-      snapshot.meta.version !== PERSONALIZATION_SYNC_SCHEMA_VERSION ||
+      (snapshot.meta.version !== PERSONALIZATION_SYNC_SCHEMA_VERSION &&
+        snapshot.meta.version !== PERSONALIZATION_FOLDER_SCHEMA_VERSION) ||
       !this.isNonEmptyString(snapshot.meta.deviceId) ||
       !this.isNonEmptyString(snapshot.meta.generatedAt) ||
       snapshot.sections === undefined || snapshot.sections === null ||
@@ -102,7 +114,10 @@ export class PersonalizationSyncSnapshotValidationService {
     return this.isNonEmptyString(record.id as string) && typeof record.title === 'string' &&
       typeof record.url === 'string' && typeof record.folderName === 'string' &&
       this.isNonNegativeInteger(record.position as number) && this.isValidSyncMetadata(record.sync) &&
-      this.isOptionalNonEmptyString(record.scenarioId) && this.isOptionalAllowedString(record.kind, ['web', 'system']) &&
+      this.isOptionalNonEmptyString(record.scenarioId) &&
+      this.isOptionalAllowedString(record.kind, ['web', 'system', 'folder']) &&
+      this.isOptionalNonEmptyString(record.parentId) &&
+      this.isOptionalAllowedString(record.folderDisplayMode, ['small', 'large']) &&
       this.isOptionalString(record.icon) && this.isOptionalString(record.description) &&
       this.isOptionalBoolean(record.useOfficialIcon) && this.isOptionalBoolean(record.autoUseOfficialIcon) &&
       this.isOptionalBoolean(record.officialIconAvailableAtSave) &&

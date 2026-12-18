@@ -91,36 +91,172 @@ test('toolbar background samples shared ancestors once and follows page changes'
   }
 });
 
-test('document-start signals and native probes agree after the site changes theme', async () => {
-  const { PAGE_CHROME_THEME_SIGNAL_SCRIPT } = load(path.join(root, 'services/web/WebPageChromeThemeScript.ets'));
+test('the first quiet sample installs one observer and changes request one new quiet sample', async t => {
   const { BrowserPageChromeThemeProbe } = load(path.join(root, 'core/browser/BrowserPageChromeThemeProbe.ets'));
-  const probeScript = new BrowserPageChromeThemeProbe().buildProbeScript();
-  const { window } = new JSDOM('<body style="background:#304050"><article></article></body>', { runScripts: 'outside-only' });
+  const script = new BrowserPageChromeThemeProbe().buildProbeScript();
+  const { window } = new JSDOM('<body style="background:#304050"><article></article></body>', {
+    url: 'https://feed.example.test/', runScripts: 'outside-only', pretendToBeVisual: true
+  });
+  t.after(() => window.close());
   const { document } = window;
-  try {
-    const timers = new Map();
-    const signals = [];
-    let nextId = 0;
-    window.setTimeout = callback => { timers.set(++nextId, callback); return nextId; };
-    window.clearTimeout = id => timers.delete(id);
-    window.requestAnimationFrame = callback => callback();
-    window.__airaPageChromeThemeNativeBridge = { onSignal: payload => signals.push(JSON.parse(payload)) };
-    document.elementFromPoint = () => document.querySelector('article');
-    window.eval(PAGE_CHROME_THEME_SIGNAL_SCRIPT);
-    async function flushSignals() {
-      await Promise.resolve();
-      for (const [id, callback] of timers) { timers.delete(id); callback(); }
-    }
-    await flushSignals();
-    assert.equal(signals.length, 1);
-    assert.equal(signals[0].pageBackgroundColor, '#304050');
-    document.body.style.backgroundColor = 'rgb(80, 96, 112)';
-    await flushSignals();
-    assert.equal(signals.length, 2);
-    const { reason, timestamp, ...colors } = signals[1];
-    assert.deepEqual(colors, JSON.parse(window.eval(probeScript)));
-    assert.equal(colors.pageBackgroundColor, '#506070');
-  } finally {
-    window.close();
+  let observers = 0, samples = 0, timers = 0;
+  const signals = [];
+  const scheme = new window.EventTarget();
+  scheme.matches = false;
+  window.matchMedia = () => scheme;
+  window.MutationObserver = class extends window.MutationObserver {
+    constructor(callback) { super(callback); observers++; }
+  };
+  window.setTimeout = window.setInterval = window.requestAnimationFrame = () => ++timers;
+  window.__airaUserScriptNativeBridge = { pageChromeThemeSignal: payload => signals.push(JSON.parse(payload)) };
+  document.elementFromPoint = () => { samples++; return document.querySelector('article'); };
+  const probe = () => JSON.parse(window.eval(script));
+  assert.equal(probe().pageBackgroundColor, '#304050');
+  assert.equal(probe().pageBackgroundColor, '#304050');
+  assert.equal(observers, 1);
+  assert.equal(signals.length, 0);
+  const article = document.querySelector('article');
+  article.innerHTML = '<div></div>'.repeat(600);
+  article.className = 'feed';
+  document.head.appendChild(document.createElement('script'));
+  await Promise.resolve();
+  assert.equal(signals.length, 0);
+  document.body.style.backgroundColor = 'rgb(80, 96, 112)';
+  for (let i = 0; i < 40; i++) {
+    document.documentElement.dataset.theme = String(i);
+    await Promise.resolve();
   }
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0].themeColor, undefined, 'colorless invalidations take the native quiet path');
+  assert.equal(samples, 18, 'no geometry queries from mutation callbacks');
+  assert.equal(probe().pageBackgroundColor, '#506070');
+  const meta = document.head.appendChild(document.createElement('meta'));
+  meta.name = 'theme-color';
+  meta.content = '#13579b';
+  await Promise.resolve();
+  assert.equal(signals.length, 2);
+  assert.equal(probe().themeColor, '#13579b');
+  meta.content = '#372f21';
+  await Promise.resolve();
+  assert.equal(signals.length, 3);
+  assert.equal(probe().themeColor, '#372f21');
+  scheme.matches = true;
+  scheme.dispatchEvent(new window.Event('change'));
+  assert.equal(signals.length, 4);
+  assert.equal(probe().prefersDarkScheme, true);
+  assert.equal(observers, 1);
+  assert.equal(timers, 0);
+});
+
+test('theme observation stays off in restricted documents and rechecks a late form or route', async t => {
+  const { BrowserPageChromeThemeProbe } = load(path.join(root, 'core/browser/BrowserPageChromeThemeProbe.ets'));
+  const script = new BrowserPageChromeThemeProbe().buildProbeScript();
+  const { window } = new JSDOM('<input type="password">', {
+    url: 'https://feed.example.test/', runScripts: 'outside-only', pretendToBeVisual: true
+  });
+  t.after(() => window.close());
+  const { document } = window;
+  let samples = 0, calls = 0;
+  window.__airaUserScriptNativeBridge = { pageChromeThemeSignal() { calls++; } };
+  document.elementFromPoint = () => { samples++; return document.body; };
+  assert.equal(window.eval(script), '');
+  assert.equal(samples, 0);
+  document.querySelector('input').remove();
+  window.eval(script);
+  document.body.innerHTML = '<input autocomplete="one-time-code">';
+  document.body.className = 'dark';
+  await Promise.resolve();
+  document.body.innerHTML = '';
+  window.history.replaceState({}, '', '/checkout');
+  document.body.className = 'light';
+  await Promise.resolve();
+  assert.equal(calls, 0);
+  window.history.replaceState({}, '', '/news');
+  document.body.className = 'blue';
+  await Promise.resolve();
+  assert.equal(calls, 1);
+});
+
+test('a native theme response cannot overwrite a different navigation or apply a skipped sample', async () => {
+  const { BrowserPageChromeThemeProbe } = load(path.join(root, 'core/browser/BrowserPageChromeThemeProbe.ets'));
+  const probe = new BrowserPageChromeThemeProbe();
+  const tab = { url: 'https://feed.example.test/', pendingUrl: '' };
+  let applied = 0, calls = 0, resolve;
+  const controller = { runJavaScript() { calls++; return new Promise(done => { resolve = done; }); } };
+  const host = { resolveTab: () => tab, resolveController: () => controller, applyPageChromeTheme() { applied++; } };
+  probe.runPageChromeThemeProbe('tab', host);
+  tab.pendingUrl = 'https://pay.example.test/';
+  resolve('{"themeColor":"#123456"}');
+  await Promise.resolve();
+  probe.runPageChromeThemeProbe('tab', host);
+  assert.equal(calls, 1);
+  tab.pendingUrl = '';
+  probe.runPageChromeThemeProbe('tab', host);
+  resolve('""');
+  await Promise.resolve();
+  assert.equal(applied, 0);
+  probe.runPageChromeThemeProbe('tab', host);
+  resolve('{"themeColor":"#123456"}');
+  await Promise.resolve();
+  assert.equal(applied, 1);
+});
+
+test('dynamic theme changes wait for the native sampling coordinator to finish deferring scroll work', async t => {
+  const timers = new Map();
+  let id = 0;
+  const { BrowserPageChromeThemeSamplingCoordinator } = load(
+    path.join(root, 'core/browser/BrowserPageChromeThemeSamplingCoordinator.ets'), {
+      '../../services/web/BrowserTabPreviewCaptureService': {},
+      '../../common/debug/AiraLoadScrollJankProbe': { AiraLoadScrollJankProbe: {
+        beginUiTask() {}, endUiTask() {}
+      } },
+      '../../common/config/AiraScrollDiagnostics': { AIRA_ENABLE_SCROLL_DIAGNOSTICS: false }
+    }, {
+      setTimeout(callback) { timers.set(++id, callback); return id; },
+      clearTimeout(key) { timers.delete(key); }
+    });
+  const { window } = new JSDOM('<body style="background:#123abc">', {
+    url: 'https://feed.example.test/', runScripts: 'outside-only', pretendToBeVisual: true
+  });
+  t.after(() => window.close());
+  const tab = { url: window.location.href, pendingUrl: '' };
+  const facts = { activeTabId: 'tab', webPageVisible: true, tabs: [tab], chromeRuntimeState: {} };
+  const colors = [];
+  let defer = false;
+  let samples = 0;
+  window.document.elementFromPoint = () => { samples++; return window.document.body; };
+  const web = { async runJavaScript(body) { return window.eval(body); } };
+  const coordinator = new BrowserPageChromeThemeSamplingCoordinator({
+    runtimeLifecyclePort: { resolveController: () => web },
+    tabManager: { getTab: () => tab },
+    resolveWebScrollInteractionCoordinator: () => ({
+      getQuietDelayMs: value => value, shouldDeferTask: () => defer
+    }),
+    chromeRuntimeCoordinator: { applyPageChromeTheme(state, tabId, snapshot) {
+      colors.push(snapshot.pageBackgroundColor);
+      return state;
+    } }
+  }, { readFacts: () => facts });
+  window.__airaUserScriptNativeBridge = { pageChromeThemeSignal: data => coordinator.handleThemeSignal('tab', data) };
+  async function tick() {
+    assert.equal(timers.size, 1);
+    const [key, task] = timers.entries().next().value;
+    timers.delete(key);
+    task();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  coordinator.scheduleScriptProbe('tab');
+  coordinator.scheduleScriptProbe('tab');
+  assert.equal(samples, 0);
+  await tick();
+  assert.deepEqual(colors, ['#123ABC']);
+  defer = true;
+  window.document.body.style.backgroundColor = '#456def';
+  await Promise.resolve();
+  await tick();
+  assert.equal(samples, 9);
+  defer = false;
+  await tick();
+  assert.deepEqual(colors, ['#123ABC', '#456DEF']);
+  assert.equal(timers.size, 0);
 });

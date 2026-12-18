@@ -18,7 +18,7 @@ const modulesUnderTest = new Set([
   'AiraSyncModels', 'AiraSyncConfigStore', 'AiraHuaweiSpaceRemoteStore', 'HuaweiSpaceCloudSyncCoordinator',
   'HuaweiSpaceHistoryRemoteStore', 'HuaweiSpaceConditionalSnapshotStore', 'HuaweiCloudSyncErrorMessageService',
   'HuaweiAccountOperationError', 'SyncService', 'SyncExperienceAutomaticRuntime', 'SyncFailurePresentationService',
-  'SyncBookmarkDomain', 'SyncExperienceCoordinator', 'SyncExperienceViewModel'
+  'SyncBookmarkDomain', 'SyncExperienceCoordinator', 'SyncExperienceViewModel', 'AiraBookmarkSnapshotValidationService'
 ]);
 const catalog = new Map();
 function render(resource, locale = 'base') {
@@ -47,6 +47,10 @@ function load(relative) {
       SyncMode: { SYNC_MODE_TIME_FIRST: 4, SYNC_MODE_CLOUD_FIRST: 6 } } };
     if (id === '@kit.PerformanceAnalysisKit') return { hilog: { info() {}, warn() {}, error() {} } };
     if (id.endsWith('/AppResourceText')) return { resolveAppResourceText: render };
+    if (id.endsWith('/SyncRecoveryJournal')) return { sharedSyncRecoveryJournal: {
+      isSameScope: () => true,
+      async open() { return { async mark() {}, async complete() {} }; }
+    } };
     if (id.endsWith('/AiraSyncJankProbe')) return { AiraSyncJankProbe: {
       mark() {}, markExtra() {}, endExtra() {}, beginStage() {}, endStage() {}
     } };
@@ -62,6 +66,8 @@ function load(relative) {
 
 const { AiraSyncConfigStore, createDefaultAiraSyncSettings } = load('services/sync/AiraSyncConfigStore');
 const { SyncService } = load('services/sync/SyncService');
+const { AiraBookmarkSnapshotValidationService } = load('services/sync/AiraBookmarkSnapshotValidationService');
+const { AIRA_SYNC_SCHEMA_VERSION } = load('common/models/AiraSyncModels');
 const { SyncBookmarkDomain } = load('core/sync/SyncBookmarkDomain');
 const { SyncExperienceCoordinator } = load('core/sync/SyncExperienceCoordinator');
 const { SyncExperienceViewModel } = load('core/sync/SyncExperienceViewModel');
@@ -113,10 +119,15 @@ function publication({ blocks = 0, heads = 0, empty = false, failedCheck = '', l
   const calls = [];
   const provider = remote(AiraHuaweiSpaceRemoteStore, 0);
   const parent = empty ? null : 'parent';
-  const params = { parentCommitId: parent, snapshot: { meta: { deviceId: 'phone', generatedAt: '2026-12-01' },
-    bookmarkItems: empty ? [] : [{ id: 'item' }], bookmarkFolders: [], tombstones: [],
-    bookmarkOrders: empty ? [] : [{ parentId: null, ids: ['item'] }] }, history: {}, deviceId: 'phone' };
-  provider.snapshotValidationService = { validate: value => value };
+  const version = { updatedBy: 'phone', updatedAt: '2026-12-01', revision: 1 };
+  const params = { parentCommitId: parent, snapshot: {
+    meta: { version: AIRA_SYNC_SCHEMA_VERSION, deviceId: 'phone', generatedAt: version.updatedAt },
+    bookmarkItems: empty ? [] : [{ ...version, id: 'item', type: 'bookmark-item', parentId: null,
+      createdAt: version.updatedAt, title: 'fixture', url: 'https://example.invalid/' }],
+    bookmarkFolders: [], tombstones: [],
+    bookmarkOrders: empty ? [] : [{ ...version, type: 'bookmark-order', parentId: null, ids: ['item'] }]
+  }, history: {}, deviceId: 'phone' };
+  provider.snapshotValidationService = new AiraBookmarkSnapshotValidationService();
   provider.historyService = { validateHistory: value => value, assertSnapshotWithinHistory() {} };
   provider.runPhysicalGcSafely = () => calls.push('gc');
   provider.store.cloudSync = (mode, [table], progress, done) => {
@@ -130,6 +141,7 @@ function publication({ blocks = 0, heads = 0, empty = false, failedCheck = '', l
     getBlockCloudTableNames: () => ['blocks'],
     readHeadSummaries: async () => ({ heads: parent ? [{ commitId: parent }] : [], hasAnyRows: !!parent }),
     writeSnapshotBlocks: async () => {
+      provider.snapshotValidationService.validate(params.snapshot, 'fixture');
       calls.push('prepare');
       if (localError) throw localError;
       return { publication: {} };
@@ -375,10 +387,38 @@ test('an unchanged bookmark probe calls readHead on the provider instance', asyn
   });
   service.bookmarkIdentityNoOpService = { matchesConfirmedHead: (_, head) => head.commitId === 'parent' };
   service.recordSuccessfulSync = async () => calls.push('confirmed');
+  const run = await service.openBookmarkRecovery(service.getAiraSyncSettings(), 'huawei_space', 'bookmark');
   const result = await service.tryBookmarkIdentityNoOp(provider, 'huawei_space',
-    { baselineCommitId: 'parent', baselineFolderCount: 0, baselineItemCount: 1 }, baseline, 0);
+    { baselineCommitId: 'parent', baselineFolderCount: 0, baselineItemCount: 1 }, baseline, 0, run);
   assert.equal(result?.commitId, 'parent');
   assert.deepEqual(calls, ['read', 'confirmed']);
+});
+
+test('a changed or unavailable Huawei Head goes straight to full validation after a single probe', async () => {
+  for (const failed of [false, true]) {
+    const { service, config } = await scenario();
+    const calls = [];
+    const provider = {
+      async readHead() {
+        calls.push('summary');
+        if (failed) throw new Error('summary unavailable');
+        return { commitId: 'changed' };
+      },
+      async readState() { calls.push('full'); throw new Error('end of read fixture'); }
+    };
+    config.readBaseline = async () => ({ commitId: 'parent', snapshot: {}, history: {} });
+    Object.assign(service, {
+      resolveProviderId: () => 'huawei_space',
+      confirmPendingRemoteWrites: async () => {},
+      runBookmarkStage: (_stage, read) => read(),
+      buildBookmarkIdentityNoOpProbe: () => ({ baselineCommitId: 'parent' }),
+      bookmarkIdentityNoOpService: { isEligible: () => true, matchesConfirmedHead: () => false }
+    });
+    await assert.rejects(service.mergeAiraRemoteBookmarksWithResolution(
+      { ...service.getAiraSyncSettings(), bookmarkGenerationInitializedAt: 1 }, provider, 'huawei_space'),
+    /end of read fixture/);
+    assert.deepEqual(calls, ['summary', 'full']);
+  }
 });
 
 test('a cloud-unavailable bookmark read retains pending work and permits a later automatic run', async () => {

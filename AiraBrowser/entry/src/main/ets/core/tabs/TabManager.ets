@@ -830,8 +830,16 @@ export class TabManager implements BrowserTabManagerPort {
     return this.getTab(tabs, activeTabId);
   }
 
+  // Keep only an index. Reorders and replacement arrays must always return the live tab.
+  private lastTabIndex: number = -1;
+
   getTab(tabs: BrowserTabState[], tabId: string): BrowserTabState | undefined {
-    return tabs.find((tab: BrowserTabState) => tab.id === tabId);
+    const previous = this.lastTabIndex >= 0 ? tabs[this.lastTabIndex] : undefined;
+    if (previous !== undefined && previous.id === tabId) {
+      return previous;
+    }
+    this.lastTabIndex = tabs.findIndex((tab: BrowserTabState) => tab.id === tabId);
+    return this.lastTabIndex < 0 ? undefined : tabs[this.lastTabIndex];
   }
 
   applyRuntimeStates(tabs: BrowserTabState[], states: Record<string, TabRuntimeState>): BrowserTabState[] {

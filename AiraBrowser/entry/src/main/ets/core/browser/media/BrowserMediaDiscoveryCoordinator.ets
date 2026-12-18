@@ -1,22 +1,20 @@
 import { webview } from '@kit.ArkWeb';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { AIRA_MEDIA_DISCOVERY_ENABLED } from '../../../common/config/BuildVariantFlags';
 import {
   BrowserMediaProbeBridge
 } from './BrowserMediaProbeBridge';
 import {
-  MediaProbePolicyContext,
   MediaProbePolicyService,
   MediaProbeUserIntent
 } from '../../../services/media/MediaProbePolicyService';
-import { MediaEvidenceGraph } from '../../../services/media/MediaEvidenceGraph';
 import {
-  MediaEvidenceGenerationCloseReason,
-  MediaEvidenceGenerationIngress,
-  MediaEvidenceProducerKind,
-  MediaPlaybackObservationEvent,
-  MediaPlaybackTargetObservation,
-  MediaEvidenceSemanticObservation,
-  MediaWebLiveReachabilityObservation,
+  BrowserActivePlaybackCastMediaReason,
+  BrowserActivePlaybackCastMediaResolution,
+  BrowserMediaEvidenceCapture,
+  BrowserMediaEvidenceCoordinator
+} from './BrowserMediaEvidenceCoordinator';
+import {
   MediaEvidenceScope,
   MediaCompatibilitySelectorEvidenceObservation,
   MediaSessionPlaybackTargetEvidence,
@@ -24,18 +22,10 @@ import {
 } from '../../../features/mediaDiscovery/MediaEvidenceGraphModels';
 import { MediaDiscoveryTabSnapshot } from '../../../services/media/MediaDiscoveryStore';
 import {
-  BrowserMediaInteractionQuietTaskHost,
-  BrowserMediaProbeScheduler,
-  BrowserMediaProbeSchedulerHost
-} from './BrowserMediaProbeScheduler';
-import {
   BrowserMediaDiscoveryHost,
   BrowserMediaDiscoveryInterceptInput,
-  BrowserMediaDiscoveryLaunchProbeInput,
   BrowserMediaDiscoveryPageInput,
-  BrowserMediaDiscoveryRuntimeContext,
-  BrowserMediaDiscoverySurfaceInput,
-  BrowserMediaDiscoveryUserScriptScanInput
+  BrowserMediaDiscoverySurfaceInput
 } from './BrowserMediaDiscoveryModels';
 import {
   BrowserMediaDiscoveryDownloadActionCandidateResolution,
@@ -55,13 +45,7 @@ import {
 import { ManualDownloadRequestInput } from '../../../services/download/DownloadRuntimeService';
 import { AiraHttpRequestCancelledError, sharedAiraHttpRequestGate } from '../../../services/network/AiraHttpRequestGate';
 import { MediaCandidateValidationService } from '../../../services/media/MediaCandidateValidationService';
-import { MediaArkWebMediaInfoEvidenceAdapter } from '../../../services/media/MediaArkWebMediaInfoEvidenceAdapter';
-import {
-  MediaPageBehaviorEvidenceAdaptResult,
-  MediaPageBehaviorEvidenceAdapter
-} from '../../../services/media/MediaPageBehaviorEvidenceAdapter';
 import { MediaEvidenceLocatorIdentityService } from '../../../services/media/MediaEvidenceLocatorIdentityService';
-import { ArkWebMediaAssistantSignalSource } from './sources/ArkWebMediaAssistantSignalSource';
 import { BrowserRuntimeLifecyclePort } from '../../../services/web/BrowserRuntimeLifecyclePort';
 import {
   MediaCastRequestContextPolicy
@@ -74,19 +58,13 @@ import {
 import {
   VideoCompatibilityProfileAcquisitionLease,
   VideoCompatibilityAcquisitionReport,
-  VideoCompatibilityProfileAcquisitionInterceptInput,
-  VideoCompatibilityProfileAcquisitionProbeHost,
-  VideoCompatibilityProfileAcquisitionProbeInput,
-  VideoCompatibilityProfileAcquisitionScheduler,
   VideoCompatibilityReplacedGenericDeepProbeStrategyId
 } from '../../../services/media/VideoCompatibilityProfileAcquisitionRecipeService';
 import { resolveAppResourceText } from '../../resources/AppResourceText';
 
 const MEDIA_DISCOVERY_LOG_DOMAIN: number = 0xA1A0;
 const MEDIA_DISCOVERY_LOG_TAG: string = 'MediaDiscovery';
-const RESOURCE_DOM_SCAN_MIN_INTERVAL_MS: number = 8000;
 const MEDIA_DISCOVERY_SURFACE_REFRESH_COALESCE_MS: number = 48;
-const MEDIA_DEEP_PROBE_ASYNC_FOLLOWUP_DELAY_MS: number = 900;
 
 interface BrowserMediaDiscoveryProjectionSummary {
   mediaCandidateCount: number;
@@ -94,31 +72,12 @@ interface BrowserMediaDiscoveryProjectionSummary {
   projectedResourceCount: number;
 }
 
-interface BrowserMediaDiscoveryVideoMediaCounts {
-  visibleVideoMediaCount: number;
-  videoMediaCount: number;
-}
-
 interface BrowserMediaResourceDomScanState {
   inProgress: boolean;
   tabId: string;
   pageUrl: string;
-  startedAt: number;
-}
-
-export interface BrowserMediaEvidenceCapture {
-  readonly tabId: string;
-  readonly ingress: MediaEvidenceGenerationIngress;
-  readonly scope: MediaEvidenceScope;
-  readonly capturedAt: number;
-}
-
-export interface BrowserMediaSemanticRouteAdvanceInput {
-  capture: BrowserMediaEvidenceCapture;
-  pageUrl: string;
-  pageTitle: string;
-  transitionKey: string;
-  observedAt: number;
+  documentAllowed: boolean;
+  deep: boolean;
 }
 
 export interface BrowserMediaDiscoveryHlsManifestTargetResolveResult {
@@ -163,339 +122,64 @@ export interface BrowserActivePlaybackDownloadResolution {
   message: string;
 }
 
-export type BrowserActivePlaybackCastMediaReason =
-  'ready' |
-  'missing_target' |
-  'missing_locator' |
-  'missing_resource' |
-  'ambiguous_resource' |
-  'web_context_required' |
-  'unsupported_resource';
-
-export interface BrowserActivePlaybackCastMediaResolution {
-  reason: BrowserActivePlaybackCastMediaReason;
-  mediaUri?: string;
-  mediaFormat: string;
-  requestHeaderCount: number;
-}
-
 export class BrowserMediaDiscoveryCoordinator {
+  private readonly evidence: BrowserMediaEvidenceCoordinator;
   private mediaProbeBridge: BrowserMediaProbeBridge;
   private probePolicy: MediaProbePolicyService = new MediaProbePolicyService();
-  private probeScheduler: BrowserMediaProbeScheduler = new BrowserMediaProbeScheduler();
   private surfaceCoordinator: BrowserMediaDiscoverySurfaceCoordinator = new BrowserMediaDiscoverySurfaceCoordinator();
-  private mediaEvidenceGraph: MediaEvidenceGraph = new MediaEvidenceGraph();
-  private mediaEvidenceIngressByTab: Map<string, MediaEvidenceGenerationIngress> = new Map();
   private validationService: MediaCandidateValidationService = new MediaCandidateValidationService();
   private validationJobsByTab: Map<string, Set<string>> = new Map();
   private visibleValidationTabId?: string;
   private surfaceRefreshTimerByTab: Map<string, number> = new Map();
   private publishedSurfaceTabId: string = '';
   private publishedSurfaceSignature: string = '';
-  private arkWebMediaAssistantSignalSource: ArkWebMediaAssistantSignalSource = new ArkWebMediaAssistantSignalSource();
-  private arkWebMediaInfoEvidenceAdapter: MediaArkWebMediaInfoEvidenceAdapter =
-    new MediaArkWebMediaInfoEvidenceAdapter();
-  private pageBehaviorEvidenceAdapter: MediaPageBehaviorEvidenceAdapter = new MediaPageBehaviorEvidenceAdapter();
   private locatorIdentityService: MediaEvidenceLocatorIdentityService = new MediaEvidenceLocatorIdentityService();
   private castRequestContextPolicy: MediaCastRequestContextPolicy = new MediaCastRequestContextPolicy();
   private readonly videoCompatibilityProfileCatalog: VideoCompatibilityProfileCatalog;
   private runtimeLifecyclePort: BrowserRuntimeLifecyclePort;
-  private resourceDomScanState: BrowserMediaResourceDomScanState = {
-    inProgress: false,
-    tabId: '',
-    pageUrl: '',
-    startedAt: 0
-  };
+  private resourceDomScanState?: BrowserMediaResourceDomScanState;
 
   constructor(
     mediaProbeBridge: BrowserMediaProbeBridge,
     runtimeLifecyclePort: BrowserRuntimeLifecyclePort,
+    evidence: BrowserMediaEvidenceCoordinator,
     videoCompatibilityProfileCatalog: VideoCompatibilityProfileCatalog = sharedVideoCompatibilityProfileCatalog
   ) {
+    this.evidence = evidence;
+    this.evidence.bindRouteInvalidation((tabId: string): void => this.clearResourceWork(tabId));
     this.mediaProbeBridge = mediaProbeBridge;
     this.runtimeLifecyclePort = runtimeLifecyclePort;
     this.videoCompatibilityProfileCatalog = videoCompatibilityProfileCatalog;
   }
 
   clearTabForNavigation(tabId: string): void {
-    this.discardQueuedValidations(tabId);
-    this.probeScheduler.cancelTab(tabId);
-    this.clearSurfacePublicationForTab(tabId);
-    this.closeMediaEvidenceGeneration(tabId, 'superseded_navigation');
-    this.clearSignalSourcesForTab(tabId);
-    this.clearResourceDomScanStateForTab(tabId);
-    this.clearProfileAcquisitionScheduler(tabId);
+    this.clearResourceWork(tabId);
+    this.evidence.clearTabForNavigation(tabId);
   }
 
   clearTab(tabId: string): void {
+    this.clearResourceWork(tabId);
+    this.evidence.clearTab(tabId);
+  }
+
+  private clearResourceWork(tabId: string): void {
     this.discardQueuedValidations(tabId);
-    this.probeScheduler.clearTab(tabId);
     this.clearSurfacePublicationForTab(tabId);
-    this.closeMediaEvidenceGeneration(tabId, 'tab_closed');
-    this.mediaEvidenceGraph.closeTab(tabId);
-    this.clearSignalSourcesForTab(tabId);
     this.clearResourceDomScanStateForTab(tabId);
-    this.clearProfileAcquisitionScheduler(tabId);
   }
 
   handleInterceptRequest(input: BrowserMediaDiscoveryInterceptInput, host: BrowserMediaDiscoveryHost): void {
-    const signals: MediaSignal[] = [];
-    if (this.probePolicy.shouldObserveVideoRequest(input.runtime)) {
-      const videoSignal = this.mediaProbeBridge.observeVideoIntercept({
-        tabId: input.tabId,
-        pageUrl: input.pageUrl,
-        pageTitle: input.pageTitle,
-        privacyMode: input.privacyMode,
-        request: input.request
-      });
-      if (videoSignal !== undefined) {
-        signals.push(videoSignal);
-      }
-      this.observeProfileAcquisitionIntercept(input, host);
-    }
-    if (this.probePolicy.shouldObserveGenericResourceRequest(input.runtime)) {
-      const resourceSignal = this.mediaProbeBridge.observeResourceIntercept({
-        tabId: input.tabId,
-        pageUrl: input.pageUrl,
-        pageTitle: input.pageTitle,
-        privacyMode: input.privacyMode,
-        request: input.request
-      });
-      if (resourceSignal !== undefined) {
-        signals.push(resourceSignal);
-      }
-    }
-    this.ingestSignals(input.tabId, signals, host);
-  }
-
-  captureSemanticEvidence(tabId: string): BrowserMediaEvidenceCapture | undefined {
-    const normalizedTabId = tabId.trim();
-    if (normalizedTabId.length <= 0) {
-      return undefined;
-    }
-    return this.captureMediaEvidence(normalizedTabId);
-  }
-
-  advanceSemanticEvidenceRoute(
-    input: BrowserMediaSemanticRouteAdvanceInput
-  ): BrowserMediaEvidenceCapture | undefined {
-    if (this.mediaEvidenceIngressByTab.get(input.capture.tabId) !== input.capture.ingress) {
-      return undefined;
-    }
-    const nextScope = input.capture.ingress.advanceRouteEpoch({
-      currentScope: input.capture.scope,
-      routeTransitionKey: input.transitionKey,
-      pageUrl: input.pageUrl,
-      pageTitle: input.pageTitle,
-      observedAt: input.observedAt
-    });
-    if (nextScope.routeEpochId === input.capture.scope.routeEpochId) {
-      return undefined;
-    }
-    this.discardQueuedValidations(input.capture.tabId);
-    this.clearSurfacePublicationForTab(input.capture.tabId);
-    this.clearResourceDomScanStateForTab(input.capture.tabId);
-    this.clearProfileAcquisitionScheduler(input.capture.tabId);
-    const capture: BrowserMediaEvidenceCapture = {
-      tabId: input.capture.tabId,
-      ingress: input.capture.ingress,
-      scope: nextScope,
-      capturedAt: input.observedAt > 0 ? input.observedAt : Date.now()
-    };
-    return capture;
-  }
-
-  observePageBehaviorEvidence(capture: BrowserMediaEvidenceCapture, payloadJson: string): boolean {
-    const result: MediaPageBehaviorEvidenceAdaptResult = this.pageBehaviorEvidenceAdapter.adapt(
-      payloadJson,
-      Date.now()
-    );
-    if (result.observedAt < capture.capturedAt) {
-      return false;
-    }
-    return this.ingestSemanticEvidence(capture, 'playback_event', result.observedAt, result.observations);
-  }
-
-  observeArkWebMediaInfoEvidence(capture: BrowserMediaEvidenceCapture, mediaInfo: webview.MediaInfo): boolean {
-    return this.ingestSemanticEvidence(
-      capture,
-      'arkweb_media_info',
-      Date.now(),
-      this.arkWebMediaInfoEvidenceAdapter.adapt(mediaInfo)
-    );
-  }
-
-  observeFrameRuntimeEvidence(
-    capture: BrowserMediaEvidenceCapture,
-    observedAt: number,
-    observations: MediaEvidenceSemanticObservation[]
-  ): boolean {
-    if (observedAt < capture.capturedAt) {
-      return false;
-    }
-    return this.ingestSemanticEvidence(capture, 'dom_runtime', observedAt, observations);
-  }
-
-  observeWebLiveReachabilityEvidence(
-    capture: BrowserMediaEvidenceCapture,
-    targetKey: string,
-    state: 'reachable' | 'unreachable',
-    observedAt: number,
-    expiresAt: number
-  ): boolean {
-    if (observedAt < capture.capturedAt) {
-      return false;
-    }
-    const observation: MediaWebLiveReachabilityObservation = {
-      kind: 'web_live_reachability',
-      targetKey: targetKey,
-      state: state,
-      expiresAt: expiresAt,
-      commandProtocolVersion: 1,
-      restoreProtocolVersion: 1,
-      quality: 'direct'
-    };
-    return this.ingestSemanticEvidence(
-      capture,
-      'web_live_reachability',
-      observedAt,
-      [observation]
-    );
-  }
-
-  observeWebLivePlaybackEvidence(
-    capture: BrowserMediaEvidenceCapture,
-    targetKey: string,
-    event: MediaPlaybackObservationEvent,
-    observedAt: number,
-    currentTimeSeconds: number,
-    durationSeconds: number
-  ): boolean {
-    if (observedAt < capture.capturedAt) {
-      return false;
-    }
-    const observation: MediaPlaybackTargetObservation = {
-      kind: 'playback_target',
-      targetKey: targetKey,
-      targetIdentityQuality: 'stable',
-      event: event,
-      sourceLocators: [],
-      currentTimeSeconds: this.nonNegativeFinite(currentTimeSeconds),
-      durationSeconds: this.nonNegativeFinite(durationSeconds),
-      quality: 'direct'
-    };
-    return this.ingestSemanticEvidence(
-      capture,
-      'playback_event',
-      observedAt,
-      [observation]
-    );
-  }
-
-  projectSessionEvidence(tabId: string, now: number): MediaSessionEvidenceProjection | undefined {
-    if (tabId.trim().length <= 0) {
-      return undefined;
-    }
-    const ingress = this.mediaEvidenceIngressByTab.get(tabId);
-    if (ingress === undefined) {
-      return undefined;
-    }
-    return ingress.compatibilityReader().projectSessionEvidence(now);
-  }
-
-  runPageEndProbes(
-    input: BrowserMediaDiscoveryPageInput,
-    host: BrowserMediaDiscoveryHost,
-    profileAcquisitionReason: string = 'page_end'
-  ): void {
-    const policyContext = this.buildProbePolicyContext(input, 'page_end');
-    const decision = this.probePolicy.decideVideoPageEndProbes(policyContext);
-    const hasController = input.controller !== undefined;
-    if (!decision.enabled) {
-      this.requestMediaDiscoverySurfaceRefresh(input.tabId, host);
+    const scan = this.resourceDomScanState;
+    if (!AIRA_MEDIA_DISCOVERY_ENABLED || !scan?.documentAllowed ||
+      scan.tabId !== input.tabId || scan.pageUrl !== input.pageUrl ||
+      !this.probePolicy.allows(input.runtime, input.pageUrl, host.isActiveTab(input.tabId), 'resource_panel')) {
       return;
     }
-    if (!hasController) {
-      return;
+    const signal = this.mediaProbeBridge.observeVideoIntercept(input) ??
+      this.mediaProbeBridge.observeResourceIntercept(input);
+    if (signal !== undefined) {
+      this.ingestSignals(input.tabId, [signal], host);
     }
-    const profileEvidenceCapture = this.captureMediaEvidence(input.tabId);
-    this.videoCompatibilityProfileCatalog.resolve({
-      scope: profileEvidenceCapture.scope,
-      pageUrl: input.pageUrl
-    });
-    void this.requestArkWebMediaAssistantSnapshot(input, host, 'page_end');
-    this.scheduleDeepProbes(input, host);
-    this.schedulePageEndDomProbe(input, host);
-    this.runProfileSelectorProbe(input, host);
-    this.scheduleProfileAcquisition(input, host, profileAcquisitionReason);
-  }
-
-  scheduleSpaRouteProbeIfNeeded(
-    tabId: string,
-    pageUrl: string,
-    pageTitle: string,
-    host: BrowserMediaDiscoveryHost
-  ): void {
-    this.requestMediaDiscoverySurfaceRefresh(tabId, host);
-    // A SPA route may replace a player without a new onPageEnd. Re-run the complete observation set whether
-    // or not a Profile Recipe is scheduled; Recipe success, failure, absence, or disablement never blocks it.
-    if (this.probePolicy.shouldRunSpaRouteReprobe(this.buildRuntimePolicyContext(
-      host.buildRuntimeContext(),
-      'scheduled_page_end'
-    ))) {
-      this.runPageEndProbesForTab(tabId, pageUrl, pageTitle, host, 'history_api_url_change');
-    }
-  }
-
-  runPageEndProbesForTab(
-    tabId: string,
-    pageUrl: string,
-    pageTitle: string,
-    host: BrowserMediaDiscoveryHost,
-    profileAcquisitionReason: string = 'page_end'
-  ): void {
-    this.runPageEndProbes({
-      tabId: tabId,
-      pageUrl: pageUrl,
-      pageTitle: pageTitle,
-      privacyMode: host.resolvePrivacyModeForTab(tabId),
-      controller: this.resolveControllerForTab(tabId),
-      runtime: host.buildRuntimeContext()
-    }, host, profileAcquisitionReason);
-  }
-
-  runUserScriptMediaScan(input: BrowserMediaDiscoveryUserScriptScanInput, host: BrowserMediaDiscoveryHost): void {
-    if (input.controller === undefined) {
-      return;
-    }
-    const evidenceCapture = this.captureMediaEvidence(input.tabId);
-    const policyContext = this.buildProbePolicyContext(input, 'userscript', input.isPrivateTab);
-    if (this.probePolicy.shouldRunManualMediaVideoProbe(policyContext)) {
-      void this.mediaProbeBridge.runVideoDomScan({
-        tabId: input.tabId,
-        pageUrl: input.pageUrl,
-        pageTitle: input.pageTitle,
-        privacyMode: input.privacyMode,
-        controller: input.controller,
-        signalKind: 'userscript_request'
-      }).then((report) => {
-        this.ingestSignals(input.tabId, report.signals, host, evidenceCapture);
-      }).catch((_error: Error) => {});
-    }
-    if (!this.probePolicy.shouldRunManualMediaResourceProbe(policyContext)) {
-      return;
-    }
-    void this.mediaProbeBridge.runResourceDomScan({
-      tabId: input.tabId,
-      pageUrl: input.pageUrl,
-      pageTitle: input.pageTitle,
-      privacyMode: input.privacyMode,
-      controller: input.controller,
-      signalKind: 'userscript_request'
-    }).then((report) => {
-      this.ingestSignals(input.tabId, report.signals, host, evidenceCapture);
-      host.showToast(resolveAppResourceText($r('app.string.media_resource_toast_scan_done')));
-    }).catch((_error: Error) => {});
   }
 
   runUserScriptMediaScanForTab(
@@ -503,152 +187,162 @@ export class BrowserMediaDiscoveryCoordinator {
     sourcePageUrl: string,
     host: BrowserMediaDiscoveryHost
   ): void {
-    const normalizedTabId = tabId.trim();
-    if (normalizedTabId.length === 0) {
+    // A script cannot open the panel, change the document being scanned or request a deep scan.
+    if (!host.isActiveTab(tabId) || (sourcePageUrl.length > 0 && sourcePageUrl !== host.resolvePageUrlForTab(tabId))) {
       return;
     }
-    const normalizedSourcePageUrl = sourcePageUrl.trim();
-    const pageUrl = normalizedSourcePageUrl.length > 0
-      ? normalizedSourcePageUrl
-      : host.resolvePageUrlForTab(normalizedTabId);
-    const privacyMode = host.resolvePrivacyModeForTab(normalizedTabId);
-    this.runUserScriptMediaScan({
-      tabId: normalizedTabId,
-      pageUrl: pageUrl,
-      pageTitle: host.resolvePageTitleForTab(normalizedTabId),
-      privacyMode: privacyMode,
-      controller: this.resolveControllerForTab(normalizedTabId),
-      runtime: host.buildRuntimeContext(),
-      isPrivateTab: privacyMode === 'private'
-    }, host);
+    void this.runResourceScan(tabId, host, 'userscript');
   }
 
-  async runManualResourceScan(
-    input: BrowserMediaDiscoveryPageInput,
-    host: BrowserMediaDiscoveryHost
-  ): Promise<void> {
-    if (!this.probePolicy.shouldRunExplicitResourceScan(this.buildProbePolicyContext(input, 'resource_panel'))) {
-      this.refreshMediaDiscoverySurface({
-        tabId: input.tabId,
-        runtime: input.runtime,
-        resourcePanelOpen: input.runtime.mediaResourcesPanelOpen
-      }, host);
-      return;
-    }
-    if (input.tabId.length <= 0 || input.controller === undefined) {
-      return;
-    }
-    const evidenceCapture = this.captureMediaEvidence(input.tabId);
-    const now = Date.now();
-    if (this.shouldSkipResourceDomScan(input.tabId, input.pageUrl, now)) {
-      this.refreshMediaDiscoverySurface({
-        tabId: input.tabId,
-        runtime: input.runtime,
-        resourcePanelOpen: input.runtime.mediaResourcesPanelOpen
-      }, host);
-      return;
-    }
-    this.beginResourceDomScan(input.tabId, input.pageUrl, now);
-    this.requestMediaDiscoverySurfaceRefresh(input.tabId, host);
-    try {
-      const report = await this.mediaProbeBridge.runResourceDomScan({
-        tabId: input.tabId,
-        pageUrl: input.pageUrl,
-        pageTitle: input.pageTitle,
-        privacyMode: input.privacyMode,
-        controller: input.controller
-      });
-      this.ingestSignals(input.tabId, report.signals, host, evidenceCapture);
-      this.finishResourceDomScanIfCurrent(input.tabId, input.pageUrl);
-      this.requestMediaDiscoverySurfaceRefresh(input.tabId, host);
-    } catch (_error) {
-      this.finishResourceDomScanIfCurrent(input.tabId, input.pageUrl);
-      this.requestMediaDiscoverySurfaceRefresh(input.tabId, host);
+  async runManualResourceScanForActiveTab(host: BrowserMediaDiscoveryHost, deep: boolean = false): Promise<void> {
+    await this.runResourceScan(host.resolveActiveTabId(), host, deep ? 'deep_scan' : 'resource_panel');
+  }
+
+  cancelResourceScan(host?: BrowserMediaDiscoveryHost): void {
+    const previous = this.resourceDomScanState;
+    this.resourceDomScanState = undefined;
+    if (previous !== undefined) {
+      this.discardQueuedValidations(previous.tabId);
+      this.cancelSurfaceRefresh(previous.tabId);
+      if (previous.inProgress && host !== undefined && host.isActiveTab(previous.tabId)) {
+        this.refreshActiveMediaDiscoverySurface(host);
+      }
     }
   }
 
-  async runTakeoverLaunchProbeForTab(tabId: string, host: BrowserMediaDiscoveryHost): Promise<void> {
-    await this.runTakeoverLaunchProbe({
-      tabId: tabId,
-      pageUrl: host.resolvePageUrlForTab(tabId),
-      pageTitle: host.resolvePageTitleForTab(tabId),
-      privacyMode: host.resolvePrivacyModeForTab(tabId),
-      controller: this.resolveControllerForTab(tabId),
-      runtime: host.buildRuntimeContext()
-    }, host);
+  private canScan(tabId: string, pageUrl: string, host: BrowserMediaDiscoveryHost, intent: MediaProbeUserIntent): boolean {
+    return AIRA_MEDIA_DISCOVERY_ENABLED && tabId.length > 0 && !this.evidence.isDocumentBlocked(tabId) &&
+      host.isActiveTab(tabId) &&
+      host.resolvePageUrlForTab(tabId) === pageUrl &&
+      this.probePolicy.allows(host.buildRuntimeContext(), pageUrl, true, intent,
+        host.resolvePrivacyModeForTab(tabId) === 'private');
   }
 
-  async runManualResourceScanForActiveTab(host: BrowserMediaDiscoveryHost): Promise<void> {
-    const tabId = host.resolveActiveTabId();
-    await this.runManualResourceScan({
-      tabId: tabId,
-      pageUrl: host.resolvePageUrlForTab(tabId),
-      pageTitle: host.resolvePageTitleForTab(tabId),
-      privacyMode: host.resolvePrivacyModeForTab(tabId),
-      controller: this.resolveControllerForTab(tabId),
-      runtime: host.buildRuntimeContext()
-    }, host);
-  }
-
-  async runTakeoverLaunchProbe(
-    input: BrowserMediaDiscoveryLaunchProbeInput,
-    host: BrowserMediaDiscoveryHost
-  ): Promise<void> {
-    if (!this.probePolicy.shouldRunManualMediaVideoProbe(
-      this.buildProbePolicyContext(input, 'takeover_launch')
-    ) || input.controller === undefined) {
-      return;
-    }
-    const evidenceCapture = this.captureMediaEvidence(input.tabId);
-    try {
-      await this.requestArkWebMediaAssistantSnapshot(input, host, 'takeover_launch', evidenceCapture);
-      const report = await this.mediaProbeBridge.runDeepProbe({
-        tabId: input.tabId,
-        pageUrl: input.pageUrl,
-        pageTitle: input.pageTitle,
-        privacyMode: input.privacyMode,
-        controller: input.controller,
-        intent: 'user_intent',
-        replacedGenericDeepProbeStrategyIds: this.resolveReplacedGenericDeepProbeStrategyIds(
-          evidenceCapture,
-          input.pageUrl
-        )
-      });
-      this.ingestSignals(input.tabId, report.signals, host, evidenceCapture);
-      this.runProfileAcquisition(
-        input.tabId,
-        input.pageUrl,
-        input.controller,
-        evidenceCapture,
-        host,
-        (): boolean => host.resolvePageUrlForTab(input.tabId) === input.pageUrl
-      );
-      await this.runTakeoverLaunchProfileAcquisition(
-        input,
-        host
-      );
-    } catch (_error) {
-    }
-  }
-
-  private shouldRunScheduledProfileAcquisition(
+  private async runResourceScan(
     tabId: string,
-    pageUrl: string,
-    host: BrowserMediaDiscoveryHost
-  ): boolean {
-    if (!this.probePolicy.shouldRunVideoPageEndProbes(this.buildRuntimePolicyContext(
-      host.buildRuntimeContext(),
-      'scheduled_page_end'
-    ))) {
-      return false;
+    host: BrowserMediaDiscoveryHost,
+    intent: MediaProbeUserIntent
+  ): Promise<void> {
+    const pageUrl = host.resolvePageUrlForTab(tabId);
+    const deep = intent === 'deep_scan';
+    if (!this.canScan(tabId, pageUrl, host, intent)) {
+      if (deep && host.buildRuntimeContext().mediaResourcesPanelOpen && host.isActiveTab(tabId)) {
+        host.showToast(resolveAppResourceText($r('app.string.media_deep_scan_unavailable')));
+      }
+      return;
     }
-    if (host.resolvePageUrlForTab(tabId) !== pageUrl) {
-      return false;
+    const previous = this.resourceDomScanState;
+    if (previous !== undefined && (previous.tabId !== tabId || previous.pageUrl !== pageUrl)) {
+      this.cancelResourceScan();
+    } else if (previous?.inProgress) {
+      return;
+    } else if (previous?.deep) {
+      this.discardQueuedValidations(tabId);
     }
-    const resolution = this.videoCompatibilityProfileCatalog.getCurrentResolution(tabId);
-    return resolution !== undefined && resolution.isProfileApplied() &&
-      resolution.getAcquisitionCapability()?.getScheduler() !== undefined &&
-      this.sameMediaEvidenceScope(resolution.getScope(), this.captureMediaEvidence(tabId).scope);
+    const controller = this.resolveControllerForTab(tabId);
+    if (controller === undefined) {
+      if (deep) {
+        host.showToast(resolveAppResourceText($r('app.string.media_deep_scan_unavailable')));
+      }
+      return;
+    }
+    const input: BrowserMediaDiscoveryPageInput = {
+      tabId: tabId,
+      pageUrl: pageUrl,
+      pageTitle: host.resolvePageTitleForTab(tabId),
+      privacyMode: host.resolvePrivacyModeForTab(tabId),
+      controller: controller
+    };
+    const capture = this.evidence.captureMediaEvidence(tabId);
+    const scan: BrowserMediaResourceDomScanState = {
+      tabId: tabId, pageUrl: pageUrl, inProgress: true, documentAllowed: false, deep: deep
+    };
+    this.resourceDomScanState = scan;
+    const isCurrent = (): boolean => this.resourceDomScanState === scan &&
+      this.canScan(tabId, pageUrl, host, intent) && this.evidence.isCurrent(capture);
+    try {
+      this.refreshActiveMediaDiscoverySurface(host);
+      if (deep) {
+        const report = await this.mediaProbeBridge.runDeepProbe({
+          tabId: tabId,
+          pageUrl: pageUrl,
+          pageTitle: input.pageTitle,
+          privacyMode: input.privacyMode,
+          controller: controller,
+          intent: 'user_intent',
+          replacedGenericDeepProbeStrategyIds: this.resolveReplacedGenericDeepProbeStrategyIds(capture, pageUrl)
+        });
+        if (!isCurrent()) {
+          return;
+        }
+        if (!report.ok || report.sensitiveDocument) {
+          host.showToast(resolveAppResourceText($r('app.string.media_deep_scan_unavailable')));
+          return;
+        }
+        scan.documentAllowed = true;
+        this.ingestSignals(tabId, report.signals, host, capture);
+        await this.runProfileSelectorProbe(input, host, isCurrent);
+        if (isCurrent()) {
+          await this.runProfileAcquisition(tabId, pageUrl, controller, capture, host, isCurrent);
+        }
+      } else {
+        const report = await this.mediaProbeBridge.runResourceDomScan({
+          tabId: tabId, pageUrl: pageUrl, pageTitle: input.pageTitle, privacyMode: input.privacyMode,
+          controller: controller, signalKind: intent === 'userscript' ? 'userscript_request' : 'dom_probe'
+        });
+        if (!isCurrent() || !report.ok || report.sensitiveDocument) {
+          return;
+        }
+        scan.documentAllowed = true;
+        this.ingestSignals(tabId, report.signals, host, capture);
+        if (intent === 'userscript') {
+          host.showToast(resolveAppResourceText($r('app.string.media_resource_toast_scan_done')));
+        }
+      }
+    } catch (_error) {
+      if (deep && isCurrent()) {
+        host.showToast(resolveAppResourceText($r('app.string.media_deep_scan_unavailable')));
+      }
+    } finally {
+      if (this.resourceDomScanState === scan) {
+        scan.inProgress = false;
+        if (isCurrent()) {
+          this.refreshActiveMediaDiscoverySurface(host);
+          // Validate one batch of known candidates, never an open-ended stream of future requests.
+          if (deep && scan.documentAllowed) {
+            this.scheduleValidationForTab(tabId, host);
+          }
+        } else {
+          this.cancelResourceScan();
+        }
+      }
+    }
+  }
+
+  // A download explicitly requested from the player may read its current source once.
+  // This never opens a resource session and never starts a site or deep scan.
+  async runPlaybackDownloadScanForTab(tabId: string, host: BrowserMediaDiscoveryHost): Promise<void> {
+    const pageUrl = host.resolvePageUrlForTab(tabId);
+    if (!this.canScan(tabId, pageUrl, host, 'playback_download')) {
+      return;
+    }
+    const controller = this.resolveControllerForTab(tabId);
+    if (controller === undefined) {
+      return;
+    }
+    const capture = this.evidence.captureMediaEvidence(tabId);
+    try {
+      const report = await this.mediaProbeBridge.runVideoDomScan({
+        tabId: tabId, pageUrl: pageUrl, pageTitle: host.resolvePageTitleForTab(tabId),
+        privacyMode: host.resolvePrivacyModeForTab(tabId), controller: controller
+      });
+      if (report.ok && !report.sensitiveDocument && this.canScan(tabId, pageUrl, host, 'playback_download') &&
+        this.evidence.isCurrent(capture)) {
+        this.ingestSignals(tabId, report.signals, host, capture);
+      }
+    } catch (_error) {
+      // The download resolver presents its normal missing-resource explanation.
+    }
   }
 
   refreshMediaDiscoverySurface(input: BrowserMediaDiscoverySurfaceInput, host: BrowserMediaDiscoveryHost): void {
@@ -659,7 +353,7 @@ export class BrowserMediaDiscoveryCoordinator {
     const signature = JSON.stringify(resolution.state) ?? '';
     if (this.publishedSurfaceTabId === surfaceInput.tabId && this.publishedSurfaceSignature === signature) {
       if (resolution.clearDomScanState) {
-        this.clearResourceDomScanState();
+        this.cancelResourceScan();
       }
       return;
     }
@@ -671,7 +365,7 @@ export class BrowserMediaDiscoveryCoordinator {
         resolution.state.resourceTabCounts.all, this.buildProjectionSummary(snapshot));
     }
     if (resolution.clearDomScanState) {
-      this.clearResourceDomScanState();
+      this.cancelResourceScan();
     }
   }
 
@@ -685,10 +379,8 @@ export class BrowserMediaDiscoveryCoordinator {
         this.discardQueuedValidations(ownerTab);
       }
     });
-    const runtime = host.buildRuntimeContext();
-    if (this.mediaEvidenceIngressByTab.has(tabId) && runtime.fullAppServiceMode &&
-      (runtime.webVideoTakeoverEnabled || runtime.mediaResourcesPanelOpen)) {
-      this.scheduleValidationForTab(tabId, host);
+    if (this.resourceDomScanState !== undefined && this.resourceDomScanState.tabId !== tabId) {
+      this.cancelResourceScan(host);
     }
   }
 
@@ -793,7 +485,7 @@ export class BrowserMediaDiscoveryCoordinator {
     playbackTargetId: string
   ): BrowserActivePlaybackDownloadResolution {
     const normalizedTargetId = playbackTargetId.trim();
-    const sessionEvidence = this.projectSessionEvidence(input.tabId, Date.now());
+    const sessionEvidence = this.evidence.projectSessionEvidence(input.tabId, Date.now());
     const target = this.findPlaybackTarget(sessionEvidence, normalizedTargetId);
     if (target === undefined || !target.currentRoute) {
       return this.rejectActivePlaybackDownload(
@@ -833,18 +525,20 @@ export class BrowserMediaDiscoveryCoordinator {
         resolveAppResourceText($r('app.string.media_resource_download_ambiguous'))
       );
     }
-    const resolution = this.resolveMediaResourceAction(input, supportedCandidates[0].id, 'download');
-    if (resolution.downloadRequest === undefined) {
-      return {
-        reason: 'unsupported_resource',
-        state: resolution.state,
-        message: resolveAppResourceText($r('app.string.media_resource_download_cannot_create_task'))
-      };
+    // The playback action resolves exactly one candidate. It neither builds the panel nor grants observation.
+    const candidate = input.runtime.fullAppServiceMode && input.runtime.webPageVisible ?
+      this.surfaceCoordinator.projectPlaybackDownload(this.projectLegacyMediaSnapshot(input.tabId), supportedCandidates[0].id) :
+      undefined;
+    const downloadRequest = this.buildResourceDownloadPromptRequest(candidate);
+    if (downloadRequest === undefined) {
+      return this.rejectActivePlaybackDownload(
+        'unsupported_resource',
+        resolveAppResourceText($r('app.string.media_resource_download_cannot_create_task'))
+      );
     }
     return {
       reason: 'ready',
-      state: resolution.state,
-      downloadRequest: resolution.downloadRequest,
+      downloadRequest: downloadRequest,
       message: ''
     };
   }
@@ -855,7 +549,7 @@ export class BrowserMediaDiscoveryCoordinator {
   ): BrowserActivePlaybackCastMediaResolution {
     const normalizedTabId = tabId.trim();
     const normalizedTargetId = playbackTargetId.trim();
-    const sessionEvidence = this.projectSessionEvidence(normalizedTabId, Date.now());
+    const sessionEvidence = this.evidence.projectSessionEvidence(normalizedTabId, Date.now());
     const target = this.findPlaybackTarget(sessionEvidence, normalizedTargetId);
     if (target === undefined || !target.currentRoute) {
       return this.rejectActivePlaybackCastMedia('missing_target');
@@ -920,7 +614,7 @@ export class BrowserMediaDiscoveryCoordinator {
         candidateId
       );
     if (targetResolution.clearDomScanState) {
-      this.clearResourceDomScanState();
+      this.cancelResourceScan();
     }
     return {
       state: targetResolution.state,
@@ -941,7 +635,7 @@ export class BrowserMediaDiscoveryCoordinator {
         candidateId
       );
     if (candidateResolution.clearDomScanState) {
-      this.clearResourceDomScanState();
+      this.cancelResourceScan();
     }
     return {
       state: candidateResolution.state,
@@ -1090,7 +784,7 @@ export class BrowserMediaDiscoveryCoordinator {
       this.projectLegacyMediaSnapshot(surfaceInput.tabId)
     );
     if (resolution.clearDomScanState) {
-      this.clearResourceDomScanState();
+      this.cancelResourceScan();
     }
     const items = resolution.state.resourceListItems;
     for (let index = 0; index < items.length; index += 1) {
@@ -1169,35 +863,12 @@ export class BrowserMediaDiscoveryCoordinator {
 
   private buildSurfaceInput(input: BrowserMediaDiscoverySurfaceInput): BrowserMediaDiscoverySurfaceBuildInput {
     const tabId = input.tabId;
-    const videoTakeoverEnabled = input.runtime.webVideoTakeoverEnabled;
     return {
       fullAppServiceMode: input.runtime.fullAppServiceMode,
       tabId: tabId,
-      videoTakeoverEnabled: videoTakeoverEnabled,
       resourcePanelOpen: input.resourcePanelOpen ?? (input.runtime.mediaResourcesPanelOpen === true),
-      resourceScanInProgress: this.resourceDomScanState.inProgress && this.resourceDomScanState.tabId === tabId
+      resourceScanInProgress: this.resourceDomScanState?.inProgress === true && this.resourceDomScanState.tabId === tabId
     };
-  }
-
-  private readRequestHeader(request: WebResourceRequest, name: string): string | undefined {
-    try {
-      const headers = request.getRequestHeader();
-      if (headers === undefined || headers === null) {
-        return undefined;
-      }
-      const lowerName = name.toLowerCase();
-      for (let i = 0; i < headers.length; i++) {
-        const headerName = headers[i].headerKey ?? '';
-        if (headerName.toLowerCase() !== lowerName) {
-          continue;
-        }
-        const value = headers[i].headerValue;
-        return value !== undefined && value.length > 0 ? value : undefined;
-      }
-      return undefined;
-    } catch (_error) {
-      return undefined;
-    }
   }
 
   private logMediaSurface(
@@ -1218,7 +889,7 @@ export class BrowserMediaDiscoveryCoordinator {
       MEDIA_DISCOVERY_LOG_TAG,
       'media surface tab=%{public}s enabled=%{public}s panel=%{public}s video=%{public}d resource=%{public}d mediaCandidates=%{public}d mediaVideo=%{public}d mediaResource=%{public}d',
       input.tabId,
-      input.runtime.webVideoTakeoverEnabled ? 'true' : 'false',
+      input.runtime.fullAppServiceMode ? 'true' : 'false',
       resourcePanelOpen ? 'true' : 'false',
       videoCount,
       resourceCount,
@@ -1254,34 +925,6 @@ export class BrowserMediaDiscoveryCoordinator {
     return candidate.family !== 'unknown' || candidate.kind !== 'unknown' || candidate.actionHints.length > 0;
   }
 
-  private async requestArkWebMediaAssistantSnapshot(
-    input: BrowserMediaDiscoveryPageInput,
-    host: BrowserMediaDiscoveryHost,
-    reason: string,
-    capturedEvidence?: BrowserMediaEvidenceCapture
-  ): Promise<void> {
-    if (input.controller === undefined || !this.arkWebMediaAssistantSignalSource.isSupported()) {
-      return;
-    }
-    const evidenceCapture = capturedEvidence ?? this.captureMediaEvidence(input.tabId);
-    try {
-      this.arkWebMediaAssistantSignalSource.attach({
-        tabId: input.tabId,
-        pageUrl: input.pageUrl,
-        pageTitle: input.pageTitle,
-        controller: input.controller
-      });
-      const signals = await this.arkWebMediaAssistantSignalSource.requestSnapshot({
-        tabId: input.tabId,
-        pageUrl: input.pageUrl,
-        pageTitle: input.pageTitle,
-        reason: reason
-      });
-      this.ingestSignals(input.tabId, signals, host, evidenceCapture);
-    } catch (_error) {
-    }
-  }
-
   private ingestSignals(
     tabId: string,
     signals: MediaSignal[],
@@ -1294,7 +937,7 @@ export class BrowserMediaDiscoveryCoordinator {
     if (signals.length <= 0) {
       return;
     }
-    const evidenceCapture = capturedEvidence ?? this.captureMediaEvidence(tabId);
+    const evidenceCapture = capturedEvidence ?? this.evidence.captureMediaEvidence(tabId);
     const effectiveSignals = this.filterSuppressedHeuristicSignals(signals, evidenceCapture);
     if (effectiveSignals.length <= 0) {
       return;
@@ -1306,25 +949,23 @@ export class BrowserMediaDiscoveryCoordinator {
       signals: effectiveSignals
     });
     if (receipt.disposition !== 'committed' ||
-      this.mediaEvidenceIngressByTab.get(tabId) !== evidenceCapture.ingress) {
+      !this.evidence.isCurrent(evidenceCapture)) {
       return;
     }
-    if (receipt.changes.validationWork) {
-      this.scheduleValidationForTab(tabId, host);
-    }
-    if (host !== undefined && receipt.changes.resourceSurface) {
+    if (host !== undefined && receipt.changes.resourceSurface && !this.resourceDomScanState?.inProgress) {
       this.requestMediaDiscoverySurfaceRefresh(tabId, host);
     }
   }
 
-  private runProfileSelectorProbe(
+  private async runProfileSelectorProbe(
     input: BrowserMediaDiscoveryPageInput,
-    host: BrowserMediaDiscoveryHost
-  ): void {
+    host: BrowserMediaDiscoveryHost,
+    isCurrent: () => boolean
+  ): Promise<void> {
     if (input.controller === undefined) {
       return;
     }
-    const evidenceCapture = this.captureMediaEvidence(input.tabId);
+    const evidenceCapture = this.evidence.captureMediaEvidence(input.tabId);
     const resolution = this.videoCompatibilityProfileCatalog.getCurrentResolution(input.tabId);
     if (resolution === undefined || !resolution.isProfileApplied() ||
       !this.sameMediaEvidenceScope(resolution.getScope(), evidenceCapture.scope) ||
@@ -1336,15 +977,14 @@ export class BrowserMediaDiscoveryCoordinator {
     if (profileAttribution.length <= 0 || plans.length <= 0) {
       return;
     }
-    void this.mediaProbeBridge.runVideoCompatibilitySelectorProbe(
+    await this.mediaProbeBridge.runVideoCompatibilitySelectorProbe(
       input.controller,
       input.pageUrl,
       profileAttribution,
       plans
     ).then((observations: MediaCompatibilitySelectorEvidenceObservation[]): void => {
-      if (host.resolvePageUrlForTab(input.tabId) !== input.pageUrl ||
-        this.mediaEvidenceIngressByTab.get(input.tabId) !== evidenceCapture.ingress ||
-        !this.sameMediaEvidenceScope(this.captureMediaEvidence(input.tabId).scope, evidenceCapture.scope)) {
+      if (!isCurrent() || host.resolvePageUrlForTab(input.tabId) !== input.pageUrl ||
+        !this.evidence.isCurrent(evidenceCapture)) {
         return;
       }
       this.ingestProfileSelectorEvidence(evidenceCapture, observations);
@@ -1355,7 +995,7 @@ export class BrowserMediaDiscoveryCoordinator {
     evidenceCapture: BrowserMediaEvidenceCapture,
     observations: MediaCompatibilitySelectorEvidenceObservation[]
   ): void {
-    if (observations.length <= 0 || this.mediaEvidenceIngressByTab.get(evidenceCapture.tabId) !== evidenceCapture.ingress) {
+    if (observations.length <= 0 || !this.evidence.isCurrent(evidenceCapture)) {
       return;
     }
     evidenceCapture.ingress.observe({
@@ -1371,19 +1011,18 @@ export class BrowserMediaDiscoveryCoordinator {
    * A Profile-selected Acquisition Recipe adds only attributed resource observations. The generic engine still
    * owns the fallback path and all Session, Route, Reachability, and Entry Eligibility authority.
    */
-  private runProfileAcquisition(
+  private async runProfileAcquisition(
     tabId: string,
     pageUrl: string,
     controller: webview.WebviewController,
     evidenceCapture: BrowserMediaEvidenceCapture,
     host: BrowserMediaDiscoveryHost,
-    isScheduledProbeCurrent: () => boolean
-  ): void {
+    isScanCurrent: () => boolean
+  ): Promise<void> {
     const resolution = this.videoCompatibilityProfileCatalog.getCurrentResolution(tabId);
     const capability = resolution?.getAcquisitionCapability();
     if (resolution === undefined || !resolution.isProfileApplied() ||
       capability === undefined ||
-      capability.getScheduler() !== undefined ||
       !this.sameMediaEvidenceScope(resolution.getScope(), evidenceCapture.scope) ||
       host.resolvePageUrlForTab(tabId) !== pageUrl) {
       return;
@@ -1397,7 +1036,7 @@ export class BrowserMediaDiscoveryCoordinator {
       pageUrl,
       profileAttribution
     );
-    void capability.acquire(
+    await capability.acquire(
       controller,
       pageUrl,
       Date.now(),
@@ -1408,7 +1047,7 @@ export class BrowserMediaDiscoveryCoordinator {
         evidenceCapture,
         lease,
         host,
-        isScheduledProbeCurrent
+        isScanCurrent
       )) {
         return;
       }
@@ -1425,195 +1064,15 @@ export class BrowserMediaDiscoveryCoordinator {
     }).catch((_error: Error): void => {});
   }
 
-  private async runTakeoverLaunchProfileAcquisition(
-    input: BrowserMediaDiscoveryLaunchProbeInput,
-    host: BrowserMediaDiscoveryHost
-  ): Promise<void> {
-    if (!this.shouldRunScheduledProfileAcquisition(input.tabId, input.pageUrl, host)) {
-      return;
-    }
-    const resolution = this.videoCompatibilityProfileCatalog.getCurrentResolution(input.tabId);
-    const scheduler = resolution?.getAcquisitionCapability()?.getScheduler();
-    if (resolution === undefined || !resolution.isProfileApplied() || scheduler === undefined) {
-      return;
-    }
-    await scheduler.runTakeoverProbe({
-      tabId: input.tabId,
-      pageUrl: input.pageUrl,
-      privacyMode: input.privacyMode,
-      controller: input.controller
-    }, this.buildProfileAcquisitionSchedulerHost(host));
-  }
-
-  private scheduleProfileAcquisition(
-    input: BrowserMediaDiscoveryPageInput,
-    host: BrowserMediaDiscoveryHost,
-    reason: string
-  ): void {
-    this.scheduleProfileAcquisitionForTab(
-      input.tabId,
-      input.pageUrl,
-      host,
-      reason,
-      input.controller
-    );
-  }
-
-  private scheduleProfileAcquisitionForTab(
-    tabId: string,
-    pageUrl: string,
-    host: BrowserMediaDiscoveryHost,
-    reason: string,
-    controllerOverride?: webview.WebviewController
-  ): void {
-    if (!this.shouldRunScheduledProfileAcquisition(tabId, pageUrl, host)) {
-      return;
-    }
-    const controller = controllerOverride ?? this.resolveControllerForTab(tabId);
-    if (controller === undefined) {
-      return;
-    }
-    const resolution = this.videoCompatibilityProfileCatalog.getCurrentResolution(tabId);
-    const scheduler: VideoCompatibilityProfileAcquisitionScheduler | undefined =
-      resolution?.getAcquisitionCapability()?.getScheduler();
-    if (resolution === undefined || !resolution.isProfileApplied() || scheduler === undefined) {
-      return;
-    }
-    const input: VideoCompatibilityProfileAcquisitionProbeInput = {
-      tabId: tabId,
-      pageUrl: pageUrl,
-      privacyMode: host.resolvePrivacyModeForTab(tabId),
-      controller: controller
-    };
-    const schedulerHost = this.buildProfileAcquisitionSchedulerHost(host);
-    if (reason === 'history_api_url_change') {
-      scheduler.scheduleSpaRouteProbe(input, schedulerHost);
-      return;
-    }
-    scheduler.schedulePageProbe(input, schedulerHost);
-  }
-
-  private observeProfileAcquisitionIntercept(
-    input: BrowserMediaDiscoveryInterceptInput,
-    host: BrowserMediaDiscoveryHost
-  ): void {
-    const controller = input.controller ?? this.resolveControllerForTab(input.tabId);
-    if (controller === undefined) {
-      return;
-    }
-    if (!this.shouldRunScheduledProfileAcquisition(input.tabId, input.pageUrl, host)) {
-      return;
-    }
-    const resolution = this.videoCompatibilityProfileCatalog.getCurrentResolution(input.tabId);
-    const scheduler: VideoCompatibilityProfileAcquisitionScheduler | undefined =
-      resolution?.getAcquisitionCapability()?.getScheduler();
-    if (resolution === undefined || !resolution.isProfileApplied() || scheduler === undefined) {
-      return;
-    }
-    let requestUrl = '';
-    try {
-      requestUrl = input.request.getRequestUrl();
-    } catch (_error) {
-      return;
-    }
-    const schedulerInput: VideoCompatibilityProfileAcquisitionInterceptInput = {
-      tabId: input.tabId,
-      pageUrl: input.pageUrl,
-      requestUrl: requestUrl,
-      referer: this.readRequestHeader(input.request, 'Referer'),
-      userAgent: this.readRequestHeader(input.request, 'User-Agent'),
-      originUrl: this.readRequestHeader(input.request, 'Origin')
-    };
-    const trigger = scheduler.observeIntercept(schedulerInput);
-    if (trigger === undefined) {
-      return;
-    }
-    if (!this.shouldRunScheduledProfileAcquisition(input.tabId, trigger.pageUrl, host)) {
-      return;
-    }
-    scheduler.schedulePageProbe({
-      tabId: input.tabId,
-      pageUrl: trigger.pageUrl,
-      privacyMode: input.privacyMode,
-      controller: controller,
-      delayedProbeDelayMs: trigger.delayedProbeDelayMs
-    }, this.buildProfileAcquisitionSchedulerHost(host));
-  }
-
-  private buildProfileAcquisitionSchedulerHost(
-    host: BrowserMediaDiscoveryHost
-  ): VideoCompatibilityProfileAcquisitionProbeHost {
-    return {
-      shouldRunDelayedProbe: (tabId: string, pageUrl: string, _expectedMediaId: string): boolean =>
-        this.shouldRunScheduledProfileAcquisition(tabId, pageUrl, host),
-      onReport: (input: VideoCompatibilityProfileAcquisitionProbeInput,
-        report: VideoCompatibilityAcquisitionReport): void => {
-        this.acceptScheduledProfileAcquisitionReport(input, report, host);
-      },
-      onProbeSettled: (tabId: string): void => {
-        this.requestMediaDiscoverySurfaceRefresh(tabId, host);
-      }
-    };
-  }
-
-  private acceptScheduledProfileAcquisitionReport(
-    input: VideoCompatibilityProfileAcquisitionProbeInput,
-    report: VideoCompatibilityAcquisitionReport,
-    host: BrowserMediaDiscoveryHost
-  ): void {
-    if (input.controller === undefined ||
-      !this.shouldRunScheduledProfileAcquisition(input.tabId, input.pageUrl, host)) {
-      return;
-    }
-    const evidenceCapture = this.captureMediaEvidence(input.tabId);
-    const resolution = this.videoCompatibilityProfileCatalog.getCurrentResolution(input.tabId);
-    const profileAttribution = resolution?.getDiagnosticAttribution()?.profileKey ?? '';
-    if (resolution === undefined || !resolution.isProfileApplied() || profileAttribution.length <= 0 ||
-      resolution.getAcquisitionCapability()?.getScheduler() === undefined ||
-      !this.sameMediaEvidenceScope(resolution.getScope(), evidenceCapture.scope) ||
-      host.resolvePageUrlForTab(input.tabId) !== input.pageUrl) {
-      return;
-    }
-    const lease = new VideoCompatibilityProfileAcquisitionLease(
-      evidenceCapture.scope,
-      input.pageUrl,
-      profileAttribution
-    );
-    if (!this.isCurrentProfileAcquisition(
-      input.tabId,
-      evidenceCapture,
-      lease,
-      host,
-      (): boolean => this.shouldRunScheduledProfileAcquisition(input.tabId, input.pageUrl, host)
-    )) {
-      return;
-    }
-    const projected = this.mediaProbeBridge.projectProfileAcquisitionReport({
-      tabId: input.tabId,
-      pageUrl: input.pageUrl,
-      pageTitle: host.resolvePageTitleForTab(input.tabId),
-      privacyMode: input.privacyMode,
-      controller: input.controller,
-      report: report,
-      profileAttribution: profileAttribution
-    });
-    this.ingestSignals(input.tabId, projected.signals, host, evidenceCapture);
-  }
-
-  private clearProfileAcquisitionScheduler(tabId: string): void {
-    this.videoCompatibilityProfileCatalog.getCurrentResolution(tabId)?.getAcquisitionCapability()?.getScheduler()?.clearTab(tabId);
-  }
-
   private isCurrentProfileAcquisition(
     tabId: string,
     evidenceCapture: BrowserMediaEvidenceCapture,
     lease: VideoCompatibilityProfileAcquisitionLease,
     host: BrowserMediaDiscoveryHost,
-    isScheduledProbeCurrent: () => boolean
+    isScanCurrent: () => boolean
   ): boolean {
-    if (!isScheduledProbeCurrent() ||
-      this.mediaEvidenceIngressByTab.get(tabId) !== evidenceCapture.ingress ||
-      !this.sameMediaEvidenceScope(this.captureMediaEvidence(tabId).scope, evidenceCapture.scope)) {
+    if (!isScanCurrent() ||
+      !this.evidence.isCurrent(evidenceCapture)) {
       return false;
     }
     const resolution = this.videoCompatibilityProfileCatalog.getCurrentResolution(tabId);
@@ -1698,38 +1157,19 @@ export class BrowserMediaDiscoveryCoordinator {
       left.routeEpochId === right.routeEpochId;
   }
 
-  private ingestSemanticEvidence(
-    evidenceCapture: BrowserMediaEvidenceCapture,
-    producer: MediaEvidenceProducerKind,
-    observedAt: number,
-    observations: MediaEvidenceSemanticObservation[]
-  ): boolean {
-    if (evidenceCapture.tabId.length <= 0 || observations.length <= 0 ||
-      this.mediaEvidenceIngressByTab.get(evidenceCapture.tabId) !== evidenceCapture.ingress) {
-      return false;
-    }
-    const receipt = evidenceCapture.ingress.observe({
-      scope: evidenceCapture.scope,
-      producer: producer,
-      observedAt: observedAt,
-      signals: [],
-      observations: observations
-    });
-    return receipt.disposition === 'committed' && receipt.changes.sessionEvidence &&
-      this.mediaEvidenceIngressByTab.get(evidenceCapture.tabId) === evidenceCapture.ingress;
-  }
-
-  private nonNegativeFinite(value: number): number {
-    return Number.isFinite(value) ? Math.max(0, value) : 0;
+  private canValidate(tabId: string, host?: BrowserMediaDiscoveryHost): boolean {
+    const scan = this.resourceDomScanState;
+    return host !== undefined && scan?.documentAllowed === true && scan.deep && !scan.inProgress &&
+      scan.tabId === tabId && this.canScan(tabId, scan.pageUrl, host, 'deep_scan');
   }
 
   private scheduleValidationForTab(tabId: string, host?: BrowserMediaDiscoveryHost): void {
     if ((this.visibleValidationTabId !== undefined && this.visibleValidationTabId !== tabId) ||
-      (host !== undefined && !host.isActiveTab(tabId)) || !sharedAiraHttpRequestGate.isBackgroundWorkAllowed()) {
+      !this.canValidate(tabId, host) || !sharedAiraHttpRequestGate.isBackgroundWorkAllowed()) {
       return;
     }
     const now = Date.now();
-    const capture = this.captureMediaEvidence(tabId);
+    const capture = this.evidence.captureMediaEvidence(tabId);
     const targets = capture.ingress.compatibilityReader().listValidationTargets(now);
     for (const candidate of targets) {
       if (!this.validationService.shouldValidate(candidate, now)) {
@@ -1761,7 +1201,7 @@ export class BrowserMediaDiscoveryCoordinator {
     try {
       await sharedAiraHttpRequestGate.run<void>('media_validation', 'background', async (): Promise<void> => {
         // Recheck at grant time: navigation or a tab switch may race the queued promise.
-        if (this.validationJobsByTab.get(tabId) !== jobs || (host !== undefined && !host.isActiveTab(tabId)) ||
+        if (this.validationJobsByTab.get(tabId) !== jobs || !this.canValidate(tabId, host) ||
           !capture.ingress.markValidationInProgress(capture.scope, candidate.id, fingerprint, Date.now())) {
           return;
         }
@@ -1796,58 +1236,15 @@ export class BrowserMediaDiscoveryCoordinator {
     }
   }
 
-  private ensureMediaEvidenceIngress(tabId: string): MediaEvidenceGenerationIngress {
-    const existing = this.mediaEvidenceIngressByTab.get(tabId);
-    if (existing !== undefined) {
-      return existing;
-    }
-    const now = Date.now();
-    const ingress = this.mediaEvidenceGraph.beginGeneration({
-      tabId: tabId,
-      navigationKey: 'lazy:' + tabId + ':' + now.toString(),
-      pageUrl: '',
-      pageTitle: '',
-      privacyMode: 'regular',
-      startedAt: now
-    });
-    this.mediaEvidenceIngressByTab.set(tabId, ingress);
-    return ingress;
-  }
-
-  private captureMediaEvidence(tabId: string): BrowserMediaEvidenceCapture {
-    const ingress = this.ensureMediaEvidenceIngress(tabId);
-    const capture: BrowserMediaEvidenceCapture = {
-      tabId: tabId,
-      ingress: ingress,
-      scope: ingress.currentScope(),
-      capturedAt: Date.now()
-    };
-    return capture;
-  }
-
   private projectLegacyMediaSnapshot(tabId: string): MediaDiscoveryTabSnapshot {
-    if (tabId.trim().length <= 0) {
+    if (!AIRA_MEDIA_DISCOVERY_ENABLED || tabId.trim().length <= 0 || this.evidence.isDocumentBlocked(tabId)) {
       const emptySnapshot: MediaDiscoveryTabSnapshot = {
         tabId: tabId,
         records: []
       };
       return emptySnapshot;
     }
-    return this.ensureMediaEvidenceIngress(tabId).compatibilityReader().projectResourceSnapshot();
-  }
-
-  private closeMediaEvidenceGeneration(
-    tabId: string,
-    reason: MediaEvidenceGenerationCloseReason
-  ): void {
-    const ingress = this.mediaEvidenceIngressByTab.get(tabId);
-    if (ingress !== undefined) {
-      ingress.close({
-        reason: reason,
-        closedAt: Date.now()
-      });
-      this.mediaEvidenceIngressByTab.delete(tabId);
-    }
+    return this.evidence.captureMediaEvidence(tabId).ingress.compatibilityReader().projectResourceSnapshot();
   }
 
   private stringifyValidationError(error: Error): string {
@@ -1864,233 +1261,9 @@ export class BrowserMediaDiscoveryCoordinator {
     }
   }
 
-  private clearSignalSourcesForTab(tabId: string): void {
-    this.arkWebMediaAssistantSignalSource.clearTab(tabId);
-  }
-
-  private shouldSkipResourceDomScan(tabId: string, pageUrl: string, now: number): boolean {
-    if (this.resourceDomScanState.inProgress &&
-      this.resourceDomScanState.tabId === tabId &&
-      this.resourceDomScanState.pageUrl === pageUrl) {
-      return true;
-    }
-    return this.resourceDomScanState.tabId === tabId &&
-      this.resourceDomScanState.pageUrl === pageUrl &&
-      now - this.resourceDomScanState.startedAt < RESOURCE_DOM_SCAN_MIN_INTERVAL_MS;
-  }
-
-  private beginResourceDomScan(tabId: string, pageUrl: string, now: number): void {
-    this.resourceDomScanState = {
-      inProgress: true,
-      tabId: tabId,
-      pageUrl: pageUrl,
-      startedAt: now
-    };
-  }
-
-  private finishResourceDomScanIfCurrent(tabId: string, pageUrl: string): void {
-    if (this.resourceDomScanState.tabId !== tabId || this.resourceDomScanState.pageUrl !== pageUrl) {
-      return;
-    }
-    this.resourceDomScanState = {
-      inProgress: false,
-      tabId: this.resourceDomScanState.tabId,
-      pageUrl: this.resourceDomScanState.pageUrl,
-      startedAt: this.resourceDomScanState.startedAt
-    };
-  }
-
-  private clearResourceDomScanState(): void {
-    this.resourceDomScanState = {
-      inProgress: false,
-      tabId: '',
-      pageUrl: '',
-      startedAt: 0
-    };
-  }
-
   private clearResourceDomScanStateForTab(tabId: string): void {
-    if (this.resourceDomScanState.tabId === tabId) {
-      this.clearResourceDomScanState();
-    }
-  }
-
-  private scheduleDeepProbes(input: BrowserMediaDiscoveryPageInput, host: BrowserMediaDiscoveryHost): void {
-    const plan = this.probePolicy.buildVideoPageEndDeepProbePlan(
-      this.buildProbePolicyContext(input, 'page_end')
-    );
-    if (!plan.enabled) {
-      return;
-    }
-    const schedulerHost: BrowserMediaProbeSchedulerHost = {
-      isActiveTab: (tabId: string): boolean => host.isActiveTab(tabId),
-      shouldRun: (tabId: string, url: string): boolean => this.shouldRunScheduledDeepProbe(tabId, url, host),
-      resolveInteractionQuietDelayMs: (_tabId: string): number => host.resolveInteractionQuietDelayMs(0),
-      runDeepProbe: (
-        tabId: string,
-        url: string,
-        pageTitle: string,
-        isCurrent: () => boolean
-      ): Promise<void> => {
-        return this.runScheduledDeepProbe(tabId, url, pageTitle, host, isCurrent);
-      }
-    };
-    this.probeScheduler.scheduleDeepProbes({
-      tabId: input.tabId,
-      url: input.pageUrl,
-      pageTitle: input.pageTitle,
-      plan: plan
-    }, schedulerHost);
-  }
-
-  private schedulePageEndDomProbe(input: BrowserMediaDiscoveryPageInput, host: BrowserMediaDiscoveryHost): void {
-    const schedulerHost: BrowserMediaInteractionQuietTaskHost = {
-      isActiveTab: (tabId: string): boolean => host.isActiveTab(tabId),
-      shouldRun: (tabId: string, url: string): boolean => this.shouldRunPageEndDomProbe(tabId, url, host),
-      resolveInteractionQuietDelayMs: (_tabId: string): number => host.resolveInteractionQuietDelayMs(0),
-      runTask: (tabId: string, url: string, isCurrent: () => boolean): Promise<void> =>
-        this.runPageEndDomProbe(tabId, url, host, isCurrent)
-    };
-    this.probeScheduler.scheduleInteractionQuietTask({
-      tabId: input.tabId,
-      url: input.pageUrl,
-      taskKey: 'page_end_dom_probe'
-    }, schedulerHost);
-  }
-
-  private scheduleAsyncDeepProbeFollowup(
-    tabId: string,
-    url: string,
-    pageTitle: string,
-    host: BrowserMediaDiscoveryHost
-  ): void {
-    const schedulerHost: BrowserMediaInteractionQuietTaskHost = {
-      isActiveTab: (candidateTabId: string): boolean => host.isActiveTab(candidateTabId),
-      shouldRun: (candidateTabId: string, candidateUrl: string): boolean =>
-        this.shouldRunScheduledDeepProbe(candidateTabId, candidateUrl, host),
-      resolveInteractionQuietDelayMs: (_candidateTabId: string): number => host.resolveInteractionQuietDelayMs(0),
-      runTask: (
-        candidateTabId: string,
-        candidateUrl: string,
-        isCurrent: () => boolean
-      ): Promise<void> => this.runScheduledDeepProbe(
-        candidateTabId,
-        candidateUrl,
-        pageTitle,
-        host,
-        isCurrent
-      )
-    };
-    this.probeScheduler.scheduleInteractionQuietTask({
-      tabId: tabId,
-      url: url,
-      taskKey: 'deep_probe_async_followup',
-      delayMs: MEDIA_DEEP_PROBE_ASYNC_FOLLOWUP_DELAY_MS
-    }, schedulerHost);
-  }
-
-  private shouldRunPageEndDomProbe(tabId: string, url: string, host: BrowserMediaDiscoveryHost): boolean {
-    if (host.resolvePageUrlForTab(tabId) !== url) {
-      return false;
-    }
-    return this.probePolicy.shouldRunVideoPageEndProbes(this.buildRuntimePolicyContext(
-      host.buildRuntimeContext(),
-      'scheduled_page_end'
-    ));
-  }
-
-  private runPageEndDomProbe(
-    tabId: string,
-    url: string,
-    host: BrowserMediaDiscoveryHost,
-    isCurrent: () => boolean
-  ): Promise<void> {
-    const controller = this.resolveControllerForTab(tabId);
-    if (controller === undefined) {
-      return Promise.resolve();
-    }
-    const evidenceCapture = this.captureMediaEvidence(tabId);
-    const pageUrl = host.resolvePageUrlForTab(tabId) || url;
-    return this.mediaProbeBridge.runVideoDomScan({
-      tabId: tabId,
-      pageUrl: pageUrl,
-      pageTitle: host.resolvePageTitleForTab(tabId),
-      privacyMode: host.resolvePrivacyModeForTab(tabId),
-      controller: controller
-    }).then((report) => {
-      if (!isCurrent() || !this.shouldRunPageEndDomProbe(tabId, pageUrl, host)) {
-        return;
-      }
-      this.ingestSignals(tabId, report.signals, host, evidenceCapture);
-    }).catch((_error: Error) => {
-      if (!isCurrent()) {
-        return;
-      }
-    });
-  }
-
-  private shouldRunScheduledDeepProbe(tabId: string, url: string, host: BrowserMediaDiscoveryHost): boolean {
-    const pageUrl = host.resolvePageUrlForTab(tabId) || url;
-    const runtime = host.buildRuntimeContext();
-    const counts = this.buildVideoMediaCounts(tabId);
-    return this.probePolicy.buildVideoPageEndDeepProbePlan({
-      fullAppServiceMode: runtime.fullAppServiceMode,
-      webVideoTakeoverEnabled: runtime.webVideoTakeoverEnabled,
-      mediaResourcesPanelOpen: runtime.mediaResourcesPanelOpen,
-      pageUrl: pageUrl,
-      tabActive: host.isActiveTab(tabId),
-      userIntent: 'scheduled_page_end',
-      visibleVideoMediaCount: counts.visibleVideoMediaCount,
-      videoMediaCount: counts.videoMediaCount
-    }).enabled;
-  }
-
-  private async runScheduledDeepProbe(
-    tabId: string,
-    url: string,
-    pageTitle: string,
-    host: BrowserMediaDiscoveryHost,
-    isCurrent: () => boolean
-  ): Promise<void> {
-    const deepController = this.resolveControllerForTab(tabId);
-    if (deepController === undefined) {
-      return;
-    }
-    const evidenceCapture = this.captureMediaEvidence(tabId);
-    const pageUrl = host.resolvePageUrlForTab(tabId) || url;
-    const resolvedTitle = host.resolvePageTitleForTab(tabId);
-    try {
-      const report = await this.mediaProbeBridge.runDeepProbe({
-        tabId: tabId,
-        pageUrl: pageUrl,
-        pageTitle: resolvedTitle.length > 0 ? resolvedTitle : pageTitle,
-        privacyMode: host.resolvePrivacyModeForTab(tabId),
-        controller: deepController,
-        intent: 'scheduled',
-        replacedGenericDeepProbeStrategyIds: this.resolveReplacedGenericDeepProbeStrategyIds(
-          evidenceCapture,
-          pageUrl
-        )
-      });
-      if (!isCurrent() || !this.shouldRunScheduledDeepProbe(tabId, pageUrl, host)) {
-        return;
-      }
-      if (report.pendingAsyncWork) {
-        this.scheduleAsyncDeepProbeFollowup(tabId, pageUrl, resolvedTitle, host);
-      }
-      this.ingestSignals(tabId, report.signals, host, evidenceCapture);
-      this.runProfileAcquisition(
-        tabId,
-        pageUrl,
-        deepController,
-        evidenceCapture,
-        host,
-        isCurrent
-      );
-    } catch (_error) {
-      if (!isCurrent()) {
-        return;
-      }
+    if (this.resourceDomScanState?.tabId === tabId) {
+      this.cancelResourceScan();
     }
   }
 
@@ -2098,62 +1271,10 @@ export class BrowserMediaDiscoveryCoordinator {
     return this.runtimeLifecyclePort.resolveController(tabId);
   }
 
-  private buildProbePolicyContext(
-    input: BrowserMediaDiscoveryPageInput,
-    userIntent: MediaProbeUserIntent,
-    privateModeOverride?: boolean
-  ): MediaProbePolicyContext {
-    const counts = this.buildVideoMediaCounts(input.tabId);
-    return {
-      fullAppServiceMode: input.runtime.fullAppServiceMode,
-      webVideoTakeoverEnabled: input.runtime.webVideoTakeoverEnabled,
-      mediaResourcesPanelOpen: input.runtime.mediaResourcesPanelOpen,
-      pageUrl: input.pageUrl,
-      pageTitle: input.pageTitle,
-      privateMode: privateModeOverride ?? (input.privacyMode === 'private'),
-      webPageVisible: input.runtime.webPageVisible,
-      userIntent: userIntent,
-      visibleVideoMediaCount: counts.visibleVideoMediaCount,
-      videoMediaCount: counts.videoMediaCount
-    };
-  }
-
-  private buildVideoMediaCounts(tabId: string): BrowserMediaDiscoveryVideoMediaCounts {
-    const snapshot = this.projectLegacyMediaSnapshot(tabId);
-    let videoMediaCount = 0;
-    let visibleVideoMediaCount = 0;
-    for (let i = 0; i < snapshot.records.length; i++) {
-      const candidate = snapshot.records[i].candidate;
-      if (!this.isVideoMediaForPolicy(candidate)) {
-        continue;
-      }
-      videoMediaCount += 1;
-      if (this.isVisibleVideoMediaForPolicy(candidate)) {
-        visibleVideoMediaCount += 1;
-      }
-    }
-    return {
-      visibleVideoMediaCount: visibleVideoMediaCount,
-      videoMediaCount: videoMediaCount
-    };
-  }
-
   private isVideoMediaForPolicy(candidate: MediaCandidate): boolean {
     return candidate.family === 'video' ||
       candidate.family === 'manifest' ||
       candidate.kind === 'hls' ||
-      candidate.kind === 'dash' ||
-      candidate.kind === 'mp4' ||
-      candidate.kind === 'webm' ||
-      this.hasVideoAcquisition(candidate);
-  }
-
-  private isVisibleVideoMediaForPolicy(candidate: MediaCandidate): boolean {
-    return candidate.confidence >= 70 && this.isPresentableVideoCandidate(candidate);
-  }
-
-  private isPresentableVideoCandidate(candidate: MediaCandidate): boolean {
-    return candidate.kind === 'hls' ||
       candidate.kind === 'dash' ||
       candidate.kind === 'mp4' ||
       candidate.kind === 'webm' ||
@@ -2169,18 +1290,4 @@ export class BrowserMediaDiscoveryCoordinator {
     return acquisition !== undefined &&
       (acquisition.primaryTrack.role === 'combined' || acquisition.primaryTrack.role === 'video');
   }
-
-  private buildRuntimePolicyContext(
-    runtime: BrowserMediaDiscoveryRuntimeContext,
-    userIntent: MediaProbeUserIntent
-  ): MediaProbePolicyContext {
-    return {
-      fullAppServiceMode: runtime.fullAppServiceMode,
-      webVideoTakeoverEnabled: runtime.webVideoTakeoverEnabled,
-      mediaResourcesPanelOpen: runtime.mediaResourcesPanelOpen,
-      webPageVisible: runtime.webPageVisible,
-      userIntent: userIntent
-    };
-  }
-
 }

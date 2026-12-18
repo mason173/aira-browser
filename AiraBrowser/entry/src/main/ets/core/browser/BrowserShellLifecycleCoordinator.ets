@@ -66,7 +66,6 @@ import { BrowserWebScrollInteractionCoordinator } from './BrowserWebScrollIntera
 import { BrowserWebTopImmersionSessionCoordinator } from './BrowserWebTopImmersionSessionCoordinator';
 import { BrowserWindowAvoidAreaCoordinator } from './BrowserWindowAvoidAreaCoordinator';
 import { BrowserWindowContextPort } from './BrowserWindowContextCoordinator';
-import { BrowserMediaDiscoveryRuntimeContextFactory } from './media/BrowserMediaDiscoveryRuntimeContextFactory';
 import { ManualElementHideRuntimeCoordinator } from '../adblock/ManualElementHideRuntimeCoordinator';
 import { BrowserGestureOnboardingTopPromptState } from './BrowserGestureOnboardingPromptCoordinator';
 import { ElementInspectionSessionCoordinator } from './ElementInspectionSessionCoordinator';
@@ -174,7 +173,6 @@ export interface BrowserShellLifecycleDependencies {
   proxyAuthRefreshCoordinator: BrowserProxyAuthRefreshCoordinator;
   proxyRuntimeRefreshHost: BrowserProxyRuntimeRefreshHost;
   runtimeRefreshStateSink: BrowserRuntimeRefreshStateSink;
-  mediaDiscoveryRuntimeContextFactory: BrowserMediaDiscoveryRuntimeContextFactory;
   smartGripCoordinator: BrowserSmartGripCoordinator;
   webLayerGeometryStore: BrowserWebLayerGeometryStore;
   runtimeCoolingTickMs: number;
@@ -597,7 +595,6 @@ export class BrowserShellLifecycleCoordinator {
   private refreshExperimentState(): void {
     const settings = sharedPreferencesRepository.getPreferences().experiments;
     this.shell.applyExperimentSettings(settings);
-    this.dependencies.mediaDiscoveryRuntimeContextFactory.invalidate();
     this.dependencies.smartGripCoordinator.applyExperimentSettings(settings);
     this.dependencies.pullRefreshCoordinator.syncEnabled();
     this.dependencies.hostedRuntimeSurfacePort.updateCurrentActiveConfigFromHost();

@@ -49,6 +49,8 @@ export const DEFAULT_SEARCH_SUGGESTION_PREFERENCES: SearchSuggestionPreferences 
 export class SearchEngineRepository {
   private store?: preferences.Preferences;
   private storePromise?: Promise<preferences.Preferences>;
+  private initialized: boolean = false;
+  private initializationPromise?: Promise<SearchEngineSettings>;
   private templateService: SearchEngineTemplateService = new SearchEngineTemplateService();
   private settings: SearchEngineSettings = this.buildDefaultSettings();
   private deletionRecorder?: PersonalizationSyncItemDeletionRecorder;
@@ -68,8 +70,33 @@ export class SearchEngineRepository {
     this.defaultSearchEngineChangeHandler = handler;
   }
 
+  // A sync snapshot can reuse the current instance without publishing a settings revision.
+  async ensureInitialized(legacyDefaultSearchEngineId: SearchEngineId = DEFAULT_SEARCH_ENGINE_ID): Promise<void> {
+    if (!this.initialized || this.initializationPromise !== undefined) {
+      await this.initialize(legacyDefaultSearchEngineId);
+    }
+  }
+
   async initialize(legacyDefaultSearchEngineId: SearchEngineId = DEFAULT_SEARCH_ENGINE_ID): Promise<SearchEngineSettings> {
+    if (this.initializationPromise !== undefined) {
+      return this.initializationPromise;
+    }
+    this.initializationPromise = this.readSettings(legacyDefaultSearchEngineId);
+    try {
+      await this.initializationPromise;
+      this.initialized = true;
+      return this.settings;
+    } finally {
+      this.initializationPromise = undefined;
+    }
+  }
+
+  private async readSettings(legacyDefaultSearchEngineId: SearchEngineId): Promise<SearchEngineSettings> {
+    const previous = this.settings;
     const store = await this.getStore();
+    if (previous !== this.settings) {
+      return this.settings;
+    }
     const rawSettings = String(store.getSync(SEARCH_ENGINE_SETTINGS_KEY, ''));
     const parsedSettings = this.parseSettings(rawSettings);
     this.settings = this.normalizeSettings(parsedSettings, legacyDefaultSearchEngineId);
@@ -813,6 +840,10 @@ export class SearchEngineRepository {
         .then((store: preferences.Preferences) => {
           this.store = store;
           return store;
+        })
+        .catch((error: Error) => {
+          this.storePromise = undefined;
+          throw error;
         });
     }
     return this.storePromise;

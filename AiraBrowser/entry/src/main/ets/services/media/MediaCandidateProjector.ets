@@ -36,8 +36,7 @@ interface MediaProjectedMetrics {
 
 export class MediaCandidateProjector {
   projectResourceList(
-    snapshot: MediaDiscoveryTabSnapshot,
-    _webVideoTakeoverEnabled: boolean
+    snapshot: MediaDiscoveryTabSnapshot
   ): MediaResourceListProjection {
     const graphCandidates = this.collectSurfaceCandidates(snapshot.records, snapshot.tabId);
     const candidates = this.sortedSurfaceCandidates(snapshot.records, snapshot.tabId);

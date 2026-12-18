@@ -1,6 +1,7 @@
 import { AdBlockRepository } from '../../data/adblock/AdBlockRepository';
 import urlUtils from '@ohos.url';
 import { AdBlockPingRuntimeScriptService } from '../../services/adblock/AdBlockPingRuntimeScriptService';
+import { AdBlockCosmeticInjectionService } from '../../services/adblock/AdBlockCosmeticInjectionService';
 import { AdBlockCosmeticRuntimeScriptService } from '../../services/adblock/AdBlockCosmeticRuntimeScriptService';
 import { AdBlockCosmeticDiscoveryRuntimeScriptService } from '../../services/adblock/AdBlockCosmeticDiscoveryRuntimeScriptService';
 import { AdBlockRustCosmeticResourceAdapterService } from '../../services/adblock/AdBlockRustCosmeticResourceAdapterService';
@@ -37,6 +38,7 @@ export class AdBlockDocumentStartCoordinator implements AdBlockDocumentStartScri
     if (!settings.preferences.enabled) {
       return [];
     }
+    AdBlockCosmeticInjectionService.noteDocumentStartScriptsPrepared();
     const targetUrl = tab.pendingUrl.trim().length > 0 ? tab.pendingUrl : tab.url;
     const host = this.resolveHost(targetUrl);
     const allowlisted = this.policyService.isHostAllowlisted(settings, host, tab.profileId);

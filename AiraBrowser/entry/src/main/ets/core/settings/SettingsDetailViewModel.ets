@@ -40,6 +40,7 @@ import {
   resolveDesktopBookmarkBarVisibility
 } from '../browser/DesktopBookmarkBarVisibility';
 import { AIRA_DISTRIBUTION_CAPABILITY_OWNER } from '../../common/config/AiraDistributionCapabilityOwner';
+import { AIRA_VIDEO_TAKEOVER_ENABLED } from '../../common/config/BuildVariantFlags';
 
 export type SettingsDetailRowKind = 'static' | 'navigation' | 'option' | 'switch' | 'dropdown';
 export type SettingsDetailRowAction =
@@ -1403,7 +1404,7 @@ export class SettingsDetailViewModel {
     experiments: BrowserExperimentSettings,
     canEditDevicePreferences: boolean
   ): SettingsDetailState {
-    return {
+    const state: SettingsDetailState = {
       id: 'experiments',
       title: $r('app.string.settings_experiments_title'),
       actionButtons: [],
@@ -1533,6 +1534,10 @@ export class SettingsDetailViewModel {
         }
       ]
     };
+    if (!AIRA_VIDEO_TAKEOVER_ENABLED) {
+      state.groups = state.groups.filter((group: SettingsDetailGroupState) => group.id !== 'video_takeover');
+    }
+    return state;
   }
 
   private isDevicePreferenceEffectAllowed(

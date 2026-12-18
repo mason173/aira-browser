@@ -20,6 +20,9 @@ export class YoutubePageProbeService {
       return { ok: false, pageUrl: pageUrl, error: 'empty_result' };
     }
     let text = String(raw);
+    if (text.length > 262144) {
+      return { ok: false, pageUrl: pageUrl, error: 'oversized_result' };
+    }
     if (text.length === 0) {
       return { ok: false, pageUrl: pageUrl, error: 'empty_result' };
     }
@@ -35,21 +38,14 @@ export class YoutubePageProbeService {
       if (typeof parsed.ok !== 'boolean') {
         return { ok: false, pageUrl: pageUrl, error: 'bad_shape' };
       }
-      if (parsed.pageUrl === undefined || parsed.pageUrl === null) {
-        parsed.pageUrl = pageUrl;
+      if (parsed.pageUrl !== pageUrl) {
+        return { ok: false, pageUrl: pageUrl, error: 'stale_probe_page' };
       }
       if (this.hasVideoIdMismatch(parsed.videoId, expectedVideoId)) {
         return {
           ok: false,
           pageUrl: parsed.pageUrl,
           videoId: expectedVideoId.trim(),
-          title: parsed.title,
-          innertubeApiKey: parsed.innertubeApiKey,
-          innertubeClientName: parsed.innertubeClientName,
-          innertubeClientVersion: parsed.innertubeClientVersion,
-          playerJsUrl: parsed.playerJsUrl,
-          visitorData: parsed.visitorData,
-          userAgent: parsed.userAgent,
           error: 'stale_probe_video_id_mismatch'
         };
       }

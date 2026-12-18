@@ -10,6 +10,8 @@ const sharedComponentGuard: HvigorPlugin = {
       resolve(node.getNodePath(), 'build-profile.json5')], { stdio: 'inherit' });
     execFileSync(process.execPath, [resolve(node.getNodePath(), '../scripts/check-aira-shared-components.cjs')],
       { stdio: 'inherit' });
+    execFileSync(process.execPath, [resolve(node.getNodePath(), '../scripts/generate-aira-media-video-frame-probe.cjs')],
+      { stdio: 'inherit' });
   }
 };
 

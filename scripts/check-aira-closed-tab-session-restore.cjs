@@ -70,6 +70,7 @@ function harness() {
     replaceTabRecords: async (windowId, records, profileId) => {
       disk = disk.filter(tab => tab.windowId !== windowId || (profileId && tab.profileId !== profileId))
         .concat(structuredClone(records));
+      return database.listTabRecords(windowId, profileId);
     }
   };
   const repository = new Repository(database);
@@ -110,7 +111,7 @@ function harness() {
   });
 
   return {
-    general, persistence, runtime,
+    general, persistence, runtime, database, manager,
     addTab(options = {}) {
       state = manager.createTab(state.tabs, state.tabSequence, 'https://example.test', 'Example', options);
     },
@@ -181,6 +182,58 @@ function harness() {
     }
   };
 }
+
+test('same-turn saves coalesce, in-flight changes keep a distinct awaited trailing write', async () => {
+  const h = harness();
+  for (let i = 0; i < 100; i++) h.addTab();
+  const replace = h.database.replaceTabRecords;
+  const counts = [];
+  let resume;
+  const started = new Promise(resolve => {
+    h.database.replaceTabRecords = async (...args) => {
+      counts.push(args[1].length);
+      if (counts.length === 1) {
+        resolve();
+        await new Promise(done => { resume = done; });
+      }
+      return replace(...args);
+    };
+  });
+  const initial = Array.from({length: 10}, () => h.persistence.persistAndWait());
+  await started;
+  h.closeOne();
+  const followup = h.persistence.persistAndWait();
+  h.closeOne();
+  const final = h.persistence.persistAndWait();
+  assert.deepEqual(counts, [100]);
+  resume();
+  await Promise.all([...initial, followup, final]);
+  assert.deepEqual(counts, [100, 98]);
+  assert.equal((await h.restart()).length, 98);
+});
+
+test('a failed session write cannot poison the next flush', async () => {
+  const h = harness();
+  h.addTab();
+  const replace = h.database.replaceTabRecords;
+  h.database.replaceTabRecords = async () => { throw Error('test write failure'); };
+  await assert.rejects(h.persistence.persistAndWait());
+  h.database.replaceTabRecords = replace;
+  await h.persistence.persistAndWait();
+  assert.equal((await h.restart()).length, 1);
+});
+
+test('cached tab index follows replacement, movement and closure without retaining tab objects', () => {
+  const {manager} = harness();
+  const tabs = [{id: 'a'}, {id: 'b'}];
+  assert.equal(manager.getTab(tabs, 'b'), tabs[1]);
+  tabs[1] = {id: 'b', title: 'new'};
+  assert.equal(manager.getTab(tabs, 'b'), tabs[1]);
+  tabs.reverse();
+  assert.equal(manager.getTab(tabs, 'b'), tabs[0]);
+  tabs.shift();
+  assert.equal(manager.getTab(tabs, 'b'), undefined);
+});
 
 for (const mode of ['close all', 'close individually']) {
   test(`${mode}: restarting after closure must not resurrect tabs`, async () => {

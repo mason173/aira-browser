@@ -18,7 +18,7 @@ import {
 } from '../../common/models/BrowserModels';
 import {
   PERSONALIZATION_SYNC_ITEM_IDS,
-  PERSONALIZATION_SYNC_SCHEMA_VERSION,
+  resolvePersonalizationSchemaVersion,
   PersonalizationActivityContribution,
   PersonalizationActivityHeatmapPayload,
   PersonalizationHomeShortcutOrder,
@@ -547,7 +547,7 @@ export class LocalBackupService {
     });
     return {
       meta: {
-        version: PERSONALIZATION_SYNC_SCHEMA_VERSION,
+        version: resolvePersonalizationSchemaVersion(sections),
         deviceId: 'local-backup-import',
         generatedAt: new Date().toISOString()
       },
@@ -608,6 +608,8 @@ export class LocalBackupService {
           id: shortcut.id,
           scenarioId: shortcut.scenarioId,
           kind: shortcut.kind,
+          parentId: shortcut.parentId,
+          folderDisplayMode: shortcut.folderDisplayMode,
           title: shortcut.title,
           url: shortcut.url,
           folderName: shortcut.folderName,
@@ -701,6 +703,8 @@ export class LocalBackupService {
           id: shortcut.id,
           scenarioId: shortcut.scenarioId,
           kind: shortcut.kind,
+          parentId: shortcut.parentId,
+          folderDisplayMode: shortcut.folderDisplayMode,
           title: shortcut.title,
           url: shortcut.url,
           folderName: shortcut.folderName,

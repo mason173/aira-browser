@@ -1,5 +1,6 @@
 import { resolveWebToolbarClearanceVp } from './BrowserWebToolbarClearancePolicy';
 import { WebToolbarClearanceScriptService } from '../../services/web/WebToolbarClearanceScriptService';
+import { isRestrictedWebDocument } from '../../services/web/WebDocumentInjectionPolicy';
 
 export interface BrowserWebToolbarClearanceFacts {
   tabId: string;
@@ -10,6 +11,7 @@ export interface BrowserWebToolbarClearanceFacts {
 
 export interface BrowserWebToolbarClearancePort {
   readFacts: () => BrowserWebToolbarClearanceFacts;
+  resolvePageUrl: (tabId: string) => string;
   runScript: (tabId: string, script: string) => void;
 }
 
@@ -57,6 +59,7 @@ export class BrowserWebToolbarClearanceCoordinator {
       this.applied.set(targetId, { clearanceVp: 0, generation: generation });
       return;
     }
+    if (isRestrictedWebDocument(this.port.resolvePageUrl(targetId))) return;
     this.port.runScript(targetId, WebToolbarClearanceScriptService.buildApplyScript(clearanceVp));
     this.applied.set(targetId, { clearanceVp: clearanceVp, generation: generation });
   }

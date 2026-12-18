@@ -2878,14 +2878,20 @@ check_file_not_contains_rule "${MEDIA_DISCOVERY_COORDINATOR}" "${MEDIA_DISCOVERY
   'BrowserYoutubeTakeoverCoordinator|youtube(Profile)?Shadow|scheduleYoutube|observeYoutube|youtube_progressive|youtube_adaptive' \
   "Media Discovery must not restore the legacy YouTube authority or its shadow migration path."
 check_file_contains_rule "${MEDIA_DISCOVERY_COORDINATOR}" "${MEDIA_DISCOVERY_COORDINATOR_REL}" \
-  'acceptScheduledProfileAcquisitionReport' \
-  "Media Discovery must accept current scheduled Profile reports through its production acquisition path."
+  'await this\.runProfileAcquisition\(' \
+  "Manual deep scans must await site Profile reports before the scan ends."
 check_file_contains_rule "${MEDIA_DISCOVERY_COORDINATOR}" "${MEDIA_DISCOVERY_COORDINATOR_REL}" \
   'projectProfileAcquisitionReport' \
   "Media Discovery must project Profile reports through the shared site-neutral Media Signal seam."
 check_file_contains_rule "${MEDIA_DISCOVERY_COORDINATOR}" "${MEDIA_DISCOVERY_COORDINATOR_REL}" \
-  'discardQueuedValidations\(input\.capture\.tabId\)' \
-  "Media Discovery must invalidate prior-route candidate validation when a semantic route advances."
+  'this\.evidence\.bindRouteInvalidation.*this\.clearResourceWork\(tabId\)' \
+  "A route advance must invalidate the old scan and validation queue."
+check_file_contains_rule "${MEDIA_DISCOVERY_COORDINATOR}" "${MEDIA_DISCOVERY_COORDINATOR_REL}" \
+  'this\.discardQueuedValidations\(tabId\)' \
+  "Discovery must drop queued candidate validation after resource work is cancelled."
+check_file_not_contains_rule "${MEDIA_RUNTIME_OBSERVATION_COORDINATOR}" "${MEDIA_RUNTIME_OBSERVATION_COORDINATOR_REL}" \
+  'BrowserMediaDiscoveryCoordinator|BrowserMediaProbeBridge|runDeepProbe|runResourceDomScan' \
+  "Player observation only accesses playback evidence. It cannot invoke discovery."
 check_file_contains_rule "${MEDIA_EVIDENCE_GRAPH}" "${MEDIA_EVIDENCE_GRAPH_REL}" \
   'state\.store\.clearTab\(state\.scope\.tabId\)' \
   "Media Evidence route epochs must clear route-scoped Resource candidates without site identity."
@@ -2898,29 +2904,15 @@ check_file_not_contains_rule "${MEDIA_CANDIDATE_MODELS}" "${MEDIA_CANDIDATE_MODE
 check_file_not_contains_rule "${PROFILE_ACQUISITION_RECIPE_SERVICE}" "${PROFILE_ACQUISITION_RECIPE_SERVICE_REL}" \
   'VideoCompatibilityAcquisitionShadowComparator|legacy_shadow' \
   "The YouTube Recipe must not restore its removed legacy shadow comparator."
-check_file_contains_rule "${YOUTUBE_EXTRACTOR_SERVICE}" "${YOUTUBE_EXTRACTOR_SERVICE_REL}" \
-  'suppressDiagnostics: boolean' \
-  "YouTube Extractor must require the caller's diagnostic-suppression fact without disabling extraction."
-check_file_contains_rule "${YOUTUBE_EXTRACTOR_SERVICE}" "${YOUTUBE_EXTRACTOR_SERVICE_REL}" \
-  'fetchPlan\(probe, pageUrl, videoId, suppressDiagnostics\)' \
-  "YouTube Extractor must propagate diagnostic suppression into Innertube fallback."
-youtube_extractor_hilog_count="$(grep -Ec 'hilog\.(debug|info|warn|error|fatal)' \
-  "${YOUTUBE_EXTRACTOR_SERVICE}" || true)"
-youtube_extractor_diagnostic_guard_count="$(grep -Ec 'this\.runDiagnostics\(suppressDiagnostics' \
-  "${YOUTUBE_EXTRACTOR_SERVICE}" || true)"
-if [ "${youtube_extractor_hilog_count}" -ne "${youtube_extractor_diagnostic_guard_count}" ]; then
-  report_failure "${YOUTUBE_EXTRACTOR_SERVICE_REL} must route every diagnostic write through private-session suppression."
+if [ -e "${YOUTUBE_INNERTUBE_PLAYER_SERVICE}" ]; then
+  report_failure "${YOUTUBE_INNERTUBE_PLAYER_SERVICE_REL} must stay deleted. Resource scans read existing page data only."
 fi
-check_file_contains_rule "${YOUTUBE_INNERTUBE_PLAYER_SERVICE}" "${YOUTUBE_INNERTUBE_PLAYER_SERVICE_REL}" \
-  'suppressDiagnostics: boolean' \
-  "YouTube Innertube must require diagnostic suppression through its request/proxy chain."
-youtube_innertube_hilog_count="$(grep -Ec 'hilog\.(debug|info|warn|error|fatal)' \
-  "${YOUTUBE_INNERTUBE_PLAYER_SERVICE}" || true)"
-youtube_innertube_diagnostic_guard_count="$(grep -Ec 'this\.runDiagnostics\(suppressDiagnostics' \
-  "${YOUTUBE_INNERTUBE_PLAYER_SERVICE}" || true)"
-if [ "${youtube_innertube_hilog_count}" -ne "${youtube_innertube_diagnostic_guard_count}" ]; then
-  report_failure "${YOUTUBE_INNERTUBE_PLAYER_SERVICE_REL} must route every player/proxy diagnostic through private-session suppression."
-fi
+check_file_not_contains_rule "${YOUTUBE_EXTRACTOR_SERVICE}" "${YOUTUBE_EXTRACTOR_SERVICE_REL}" \
+  'hilog|console\.|fetchPlan\(|@kit.NetworkKit|YoutubeInnertube|AiraSystemHttpRequest' \
+  "YouTube extraction must not log private page data or initiate network requests."
+check_file_not_contains_rule "${PROFILE_ACQUISITION_RECIPE_SERVICE}" "${PROFILE_ACQUISITION_RECIPE_SERVICE_REL}" \
+  'XMLHttpRequest|fetch\(|setInterval\(|setTimeout\(|schedulePageProbe|observeIntercept\(|hilog\.' \
+  "Site recipes must be one-shot document reads without private diagnostics, network hooks or timers."
 check_file_contains_rule "${ARK_WEB_MEDIA_TAKEOVER_COORDINATOR}" "${ARK_WEB_MEDIA_TAKEOVER_COORDINATOR_REL}" \
   'if \(!input\.suppressDiagnostics\)' \
   "ArkWeb media observation must suppress diagnostics without disabling private-session takeover."
@@ -2957,12 +2949,15 @@ check_file_contains_rule "${MEDIA_DISCOVERY_COORDINATOR}" "${MEDIA_DISCOVERY_COO
 check_file_not_contains_rule "${MEDIA_DISCOVERY_COORDINATOR}" "${MEDIA_DISCOVERY_COORDINATOR_REL}" \
   'if \(!input\.runtime\.privateMode\)' \
   "Media Discovery must not turn the private diagnostic fact into a capability gate."
-check_file_not_contains_rule "${MEDIA_PROBE_SCHEDULER}" "${MEDIA_PROBE_SCHEDULER_REL}" \
-  'plan\.reason|reason: string,' \
-  "Media probe scheduling must not carry diagnostics-only plan reasons."
+if [ -e "${MEDIA_PROBE_SCHEDULER}" ]; then
+  report_failure "${MEDIA_PROBE_SCHEDULER_REL} must stay deleted. Deep scans require an explicit resource panel action."
+fi
+check_file_not_contains_rule "${MEDIA_DISCOVERY_COORDINATOR}" "${MEDIA_DISCOVERY_COORDINATOR_REL}" \
+  'scheduleDeepProbes|runPageEndProbes|runTakeoverLaunchProbe|scheduleSpaRouteProbe|scheduleProfileAcquisition|webVideoTakeoverEnabled' \
+  "Discovery must be independent of takeover, page lifecycle and timers."
 check_file_not_contains_rule "${MEDIA_PROBE_POLICY_SERVICE}" "${MEDIA_PROBE_POLICY_SERVICE_REL}" \
-  'interface MediaDeepProbePlan extends MediaProbeDecision|enabledDeepProbePlan\([^)]*reason|disabledDeepProbePlan\(reason' \
-  "Media deep-probe plans must contain only execution policy, not removed diagnostic metadata."
+  'webVideoTakeoverEnabled|automaticDiscoveryEnabled|MediaDeepProbePlan|takeover_launch' \
+  "The player preference must never authorize resource discovery."
 check_file_not_contains_rule "${SHELL_PAGE}" "${SHELL_PAGE_REL}" \
   'browserPageChromeThemeProbeHost|applyTabPageChromeThemeSnapshot|applyTabPageChromeVisualTopColor|sampleTabPageChromeVisualTopColor' \
   "BrowserShellPage must not regain Page Chrome Theme application policy or async sample-result choreography."

@@ -5,6 +5,7 @@ import {
   AiraBookmarkHistoryDescriptor,
   AiraSyncSnapshot
 } from '../../common/models/AiraSyncModels';
+import { AiraSyncWorkThrottleService } from '../../services/sync/AiraSyncWorkThrottleService';
 import { AiraBookmarkSnapshotValidationService } from '../../services/sync/AiraBookmarkSnapshotValidationService';
 import { AiraBookmarkTombstoneLifecycleService } from '../../services/sync/AiraBookmarkTombstoneLifecycleService';
 import {
@@ -131,6 +132,7 @@ export class HuaweiSpaceBookmarkChunkRepository {
   private snapshotValidationService: AiraBookmarkSnapshotValidationService;
   private historyService: AiraBookmarkTombstoneLifecycleService =
     new AiraBookmarkTombstoneLifecycleService();
+  private readonly readThrottle: AiraSyncWorkThrottleService = new AiraSyncWorkThrottleService();
   private blockCodec: HuaweiSpaceBookmarkBlockCodec = new HuaweiSpaceBookmarkBlockCodec();
   // Set when a TaskPool executor is available. Left undefined otherwise, in which case every
   // projection is built on the calling thread exactly as before.
@@ -206,7 +208,7 @@ export class HuaweiSpaceBookmarkChunkRepository {
   async readMaterializedHeads(store: relationalStore.RdbStore): Promise<HuaweiSpaceBookmarkChunkHeadReadResult> {
     const catalog = await this.readCatalog(store);
     const viableIds = new Set<string>(catalog.physicallyCompleteManifestIds);
-    const heads = this.materializeViableHeads(catalog, viableIds);
+    const heads = await this.materializeViableHeads(catalog, viableIds);
     return {
       heads,
       hasAnyRows: catalog.hasAnyRows,
@@ -238,13 +240,12 @@ export class HuaweiSpaceBookmarkChunkRepository {
     store: relationalStore.RdbStore,
     params: HuaweiSpaceBookmarkChunkWriteParams
   ): Promise<HuaweiSpaceBookmarkChunkWriteResult> {
-    const snapshot = this.snapshotValidationService.validate(params.snapshot, '华为云空间');
     const storageEpoch = await this.resolveWriteStorageEpoch(store);
     const projection = await this.buildWriteProjection({
       storageEpoch,
       commitId: params.commitId,
       parentCommitIds: params.parentCommitIds,
-      snapshot,
+      snapshot: params.snapshot,
       history: params.history,
       deviceId: params.deviceId,
       generatedAt: params.generatedAt,
@@ -361,17 +362,7 @@ export class HuaweiSpaceBookmarkChunkRepository {
         manifest.storageEpoch !== publication.storageEpoch) {
         return false;
       }
-      const indexIds = manifest.indexes.map((value: HuaweiSpaceBookmarkIndexReferenceData): string => value.h);
-      const indexes = await this.readIndexes(store, publication.storageEpoch, indexIds);
-      const chunkIds = new Set<string>();
-      indexes.forEach((index: HuaweiSpaceBookmarkIndex): void => {
-        index.chunks.forEach((value: HuaweiSpaceBookmarkChunkReferenceData): void => {
-          chunkIds.add(value.h);
-        });
-      });
-      const chunks = await this.readChunks(store, publication.storageEpoch, Array.from(chunkIds));
-      return this.blockCodec.isManifestPhysicallyComplete(manifest, indexes, chunks) &&
-        this.materializeManifest(manifest, indexes, chunks).commitId === publication.commitId;
+      return await this.verifyManifestBlocks(store, manifest);
     } catch (_error) {
       return false;
     }
@@ -436,14 +427,37 @@ export class HuaweiSpaceBookmarkChunkRepository {
     if (normalizedCommitId.length <= 0) {
       return false;
     }
-    const catalog = await this.readCatalog(store);
-    if (!catalog.physicallyCompleteManifestIds.has(normalizedCommitId)) {
+    // Keep the full Head read: another device may have advanced the retention
+    // frontier. Only the referenced blocks of this commit need re-verifying.
+    const heads = await this.readManifests(store);
+    const manifest = this.selectCurrentHistoryManifests(heads.manifestsById).get(normalizedCommitId);
+    if (manifest === undefined) {
+      return false;
+    }
+    return this.verifyManifestBlocks(store, manifest);
+  }
+
+  // Both sides of publication need a fresh read. Never reuse the pre-publish
+  // rows or trust the projection sent to the cloud as proof of persistence.
+  private async verifyManifestBlocks(
+    store: relationalStore.RdbStore,
+    manifest: HuaweiSpaceBookmarkManifest
+  ): Promise<boolean> {
+    const indexIds = manifest.indexes.map((value: HuaweiSpaceBookmarkIndexReferenceData): string => value.h);
+    const indexes = await this.readIndexes(store, manifest.storageEpoch, indexIds);
+    const chunkIds = new Set<string>();
+    indexes.forEach((index: HuaweiSpaceBookmarkIndex): void => {
+      index.chunks.forEach((value: HuaweiSpaceBookmarkChunkReferenceData): void => {
+        chunkIds.add(value.h);
+      });
+    });
+    const chunks = await this.readChunks(store, manifest.storageEpoch, Array.from(chunkIds));
+    if (!this.blockCodec.isManifestPhysicallyComplete(manifest, indexes, chunks)) {
       return false;
     }
     try {
-      const manifest = catalog.manifestsById.get(normalizedCommitId);
-      return manifest !== undefined &&
-        this.materializeManifest(manifest, catalog.indexesById, catalog.chunksById).commitId === normalizedCommitId;
+      const generation = await this.materializeManifest(manifest, indexes, chunks);
+      return generation.commitId === manifest.commitId;
     } catch (_error) {
       return false;
     }
@@ -551,6 +565,7 @@ export class HuaweiSpaceBookmarkChunkRepository {
   ): Promise<HuaweiBookmarkProjectionWire> {
     if (this.projectionOffload === undefined) {
       const startedAt = Date.now();
+      this.snapshotValidationService.validate(request.snapshot, '华为云空间');
       const projection = this.blockCodec.buildWriteProjection(request);
       hilog.info(
         HUAWEI_SPACE_G8_LOG_DOMAIN,
@@ -570,6 +585,7 @@ export class HuaweiSpaceBookmarkChunkRepository {
       // Log it so a log read can tell an offloaded pass from a degraded one instead of assuming the
       // TaskPool path always ran.
       const startedAt = Date.now();
+      this.snapshotValidationService.validate(request.snapshot, '华为云空间');
       const projection = this.blockCodec.buildWriteProjection(request);
       hilog.warn(
         HUAWEI_SPACE_G8_LOG_DOMAIN,
@@ -590,13 +606,16 @@ export class HuaweiSpaceBookmarkChunkRepository {
     const manifestsById = this.selectCurrentHistoryManifests(manifestRead.manifestsById);
     const hasAnyRows = manifestRead.hasAnyRows;
     const referencedIndexIdsByEpoch = new Map<number, Set<string>>();
-    manifestsById.forEach((manifest: HuaweiSpaceBookmarkManifest): void => {
+    const manifests = Array.from(manifestsById.values());
+    for (let i = 0; i < manifests.length; i += 1) {
+      const manifest = manifests[i];
       const referencedIndexIds = referencedIndexIdsByEpoch.get(manifest.storageEpoch) ?? new Set<string>();
       manifest.indexes.forEach((reference: HuaweiSpaceBookmarkIndexReferenceData): void => {
         referencedIndexIds.add(reference.h);
       });
       referencedIndexIdsByEpoch.set(manifest.storageEpoch, referencedIndexIds);
-    });
+      await this.readThrottle.afterBatchItem(i + 1);
+    }
     const indexesById = new Map<string, HuaweiSpaceBookmarkIndex>();
     const indexEpochs = Array.from(referencedIndexIdsByEpoch.keys()).sort((left: number, right: number): number => {
       return left - right;
@@ -613,13 +632,18 @@ export class HuaweiSpaceBookmarkChunkRepository {
       });
     }
     const referencedChunkIdsByEpoch = new Map<number, Set<string>>();
-    indexesById.forEach((index: HuaweiSpaceBookmarkIndex): void => {
+    const indexes = Array.from(indexesById.values());
+    for (let i = 0; i < indexes.length; i += 1) {
+      const index = indexes[i];
       const referencedChunkIds = referencedChunkIdsByEpoch.get(index.storageEpoch) ?? new Set<string>();
       index.chunks.forEach((reference: HuaweiSpaceBookmarkChunkReferenceData): void => {
         referencedChunkIds.add(reference.h);
       });
       referencedChunkIdsByEpoch.set(index.storageEpoch, referencedChunkIds);
-    });
+      if ((i + 1) % 16 === 0) {
+        await this.readThrottle.afterBatchItem(i + 1);
+      }
+    }
     const chunksById = new Map<string, HuaweiSpaceBookmarkChunk>();
     const chunkEpochs = Array.from(referencedChunkIdsByEpoch.keys()).sort((left: number, right: number): number => {
       return left - right;
@@ -636,11 +660,13 @@ export class HuaweiSpaceBookmarkChunkRepository {
       });
     }
     const physicallyCompleteManifestIds = new Set<string>();
-    manifestsById.forEach((manifest: HuaweiSpaceBookmarkManifest, commitId: string): void => {
+    for (let i = 0; i < manifests.length; i += 1) {
+      const manifest = manifests[i];
       if (this.blockCodec.isManifestPhysicallyComplete(manifest, indexesById, chunksById)) {
-        physicallyCompleteManifestIds.add(commitId);
+        physicallyCompleteManifestIds.add(manifest.commitId);
       }
-    });
+      await this.readThrottle.afterBatchItem(i + 1);
+    }
     return {
       manifestsById,
       indexesById,
@@ -687,7 +713,10 @@ export class HuaweiSpaceBookmarkChunkRepository {
       try {
         const logicalIdIndex = resultSet.getColumnIndex('logicalId');
         const dataIndex = resultSet.getColumnIndex('data');
+        let rowCount = 0;
         while (resultSet.goToNextRow()) {
+          rowCount += 1;
+          await this.readThrottle.afterBatchItem(rowCount);
           const indexId = resultSet.getString(logicalIdIndex).trim();
           const blockKey = this.blockCodec.buildBlockMapKey(storageEpoch, indexId);
           if (indexId.length <= 0 || indexes.has(blockKey)) {
@@ -727,7 +756,10 @@ export class HuaweiSpaceBookmarkChunkRepository {
       const storageEpochIndex = resultSet.getColumnIndex('storageEpoch');
       const dataIndex = resultSet.getColumnIndex('data');
       const updatedAtIndex = resultSet.getColumnIndex('updatedAt');
+      let rowCount = 0;
       while (resultSet.goToNextRow()) {
+        rowCount += 1;
+        await this.readThrottle.afterBatchItem(rowCount);
         hasAnyRows = true;
         const commitId = resultSet.getString(logicalIdIndex).trim();
         if (commitId.length <= 0 || manifests.has(commitId)) {
@@ -798,7 +830,10 @@ export class HuaweiSpaceBookmarkChunkRepository {
       try {
         const logicalIdIndex = resultSet.getColumnIndex('logicalId');
         const dataIndex = resultSet.getColumnIndex('data');
+        let rowCount = 0;
         while (resultSet.goToNextRow()) {
+          rowCount += 1;
+          await this.readThrottle.afterBatchItem(rowCount);
           const chunkId = resultSet.getString(logicalIdIndex).trim();
           const blockKey = this.blockCodec.buildBlockMapKey(storageEpoch, chunkId);
           if (chunkId.length <= 0 || chunks.has(blockKey)) {
@@ -809,7 +844,10 @@ export class HuaweiSpaceBookmarkChunkRepository {
             if (this.blockCodec.sha256Hex(encoded) !== chunkId) {
               continue;
             }
-            chunks.set(blockKey, this.blockCodec.parseChunk(storageEpoch, chunkId, encoded));
+            const chunk = await this.blockCodec.parseChunkCooperatively(
+              storageEpoch, chunkId, encoded, this.readThrottle
+            );
+            chunks.set(blockKey, chunk);
           } catch (_error) {
           }
         }
@@ -820,26 +858,26 @@ export class HuaweiSpaceBookmarkChunkRepository {
     return chunks;
   }
 
-  private materializeViableHeads(
+  private async materializeViableHeads(
     catalog: HuaweiSpaceBookmarkCatalog,
     viableIds: Set<string>
-  ): HuaweiSpaceBookmarkChunkGeneration[] {
+  ): Promise<HuaweiSpaceBookmarkChunkGeneration[]> {
     while (viableIds.size > 0) {
       const headIds = this.blockCodec.findHeadManifestIds(catalog.manifestsById, viableIds);
       const heads: HuaweiSpaceBookmarkChunkGeneration[] = [];
       const invalidHeadIds: string[] = [];
-      headIds.forEach((commitId: string): void => {
+      for (const commitId of headIds) {
         const manifest = catalog.manifestsById.get(commitId);
         if (manifest === undefined) {
           invalidHeadIds.push(commitId);
-          return;
+          continue;
         }
         try {
-          heads.push(this.materializeManifest(manifest, catalog.indexesById, catalog.chunksById));
+          heads.push(await this.materializeManifest(manifest, catalog.indexesById, catalog.chunksById));
         } catch (_error) {
           invalidHeadIds.push(commitId);
         }
-      });
+      }
       if (invalidHeadIds.length <= 0) {
         return heads;
       }
@@ -850,37 +888,38 @@ export class HuaweiSpaceBookmarkChunkRepository {
     return [];
   }
 
-  private materializeManifest(
+  private async materializeManifest(
     manifest: HuaweiSpaceBookmarkManifest,
     indexesById: Map<string, HuaweiSpaceBookmarkIndex>,
     chunksById: Map<string, HuaweiSpaceBookmarkChunk>
-  ): HuaweiSpaceBookmarkChunkGeneration {
+  ): Promise<HuaweiSpaceBookmarkChunkGeneration> {
     const records: HuaweiSpaceBookmarkChunkRecordData[] = [];
     const recordKeys = new Set<string>();
-    manifest.indexes.forEach((indexReference: HuaweiSpaceBookmarkIndexReferenceData): void => {
+    for (const indexReference of manifest.indexes) {
       const index = indexesById.get(this.blockCodec.buildBlockMapKey(manifest.storageEpoch, indexReference.h));
       if (index === undefined || index.shardIndex !== indexReference.s ||
         index.chunks.length !== indexReference.n) {
         throw new Error('华为云空间书签 manifest 引用的 index 尚未完整到达。');
       }
-      index.chunks.forEach((reference: HuaweiSpaceBookmarkChunkReferenceData): void => {
+      for (const reference of index.chunks) {
         const chunk = chunksById.get(this.blockCodec.buildBlockMapKey(manifest.storageEpoch, reference.h));
         if (chunk === undefined || chunk.bucketIndex !== reference.b || chunk.lane !== reference.l ||
           chunk.segmentIndex !== reference.s || chunk.records.length !== reference.n) {
           throw new Error('华为云空间书签 index 引用的 chunk 尚未完整到达。');
         }
-        chunk.records.forEach((record: HuaweiSpaceBookmarkChunkRecordData): void => {
+        for (const record of chunk.records) {
           const recordKey = this.blockCodec.buildStableRecordKey(record);
           if (recordKeys.has(recordKey)) {
             throw new Error('华为云空间书签完整快照含重复记录。');
           }
           recordKeys.add(recordKey);
           records.push(record);
-        });
-      });
-    });
-    const orderedRecords = this.blockCodec.sortChunkRecordsByStableKey(records);
-    const shared = this.blockCodec.buildDataSet(orderedRecords, 'shared');
+        }
+        await this.readThrottle.afterBatchItem(records.length);
+      }
+    }
+    const orderedRecords = await this.blockCodec.sortRecordsCooperatively(records, this.readThrottle);
+    const shared = await this.blockCodec.buildDataSetCooperatively(orderedRecords, 'shared', this.readThrottle);
     const snapshot: AiraSyncSnapshot = {
       meta: {
         version: AIRA_SYNC_SCHEMA_VERSION,
@@ -893,9 +932,11 @@ export class HuaweiSpaceBookmarkChunkRepository {
       tombstones: shared.tombstones
     };
     if (manifest.hasPrivateData) {
-      snapshot.appPrivateBookmarks = this.blockCodec.buildDataSet(orderedRecords, 'appPrivate');
+      snapshot.appPrivateBookmarks = await this.blockCodec.buildDataSetCooperatively(
+        orderedRecords, 'appPrivate', this.readThrottle
+      );
     }
-    const validated = this.snapshotValidationService.validate(snapshot, '华为云空间');
+    const validated = await this.validateMaterializedTree(snapshot);
     this.historyService.assertSnapshotWithinHistory(validated, manifest.history, '华为云空间');
     if (!this.blockCodec.sameCounts(this.blockCodec.countSnapshotRecords(validated), manifest.counts)) {
       throw new Error('华为云空间书签 manifest 记录数量不匹配。');
@@ -906,6 +947,25 @@ export class HuaweiSpaceBookmarkChunkRepository {
       history: manifest.history,
       updatedAt: manifest.updatedAt
     };
+  }
+
+  private async validateMaterializedTree(snapshot: AiraSyncSnapshot): Promise<AiraSyncSnapshot> {
+    // Read-back must validate the actual stored rows, even for our own publication.
+    // Small trees cost less than encoding them for another worker transfer.
+    const extra = snapshot.appPrivateBookmarks;
+    const count = snapshot.bookmarkFolders.length + snapshot.bookmarkItems.length +
+      snapshot.bookmarkOrders.length + snapshot.tombstones.length +
+      (extra === undefined ? 0 : extra.bookmarkFolders.length + extra.bookmarkItems.length +
+        extra.bookmarkOrders.length + extra.tombstones.length);
+    if (count >= 512 && this.projectionOffload !== undefined) {
+      try {
+        await this.projectionOffload.validateMaterializedSnapshot(snapshot);
+        return snapshot;
+      } catch (_error) {
+        // An unavailable worker or oversized transfer cannot bypass validation.
+      }
+    }
+    return this.snapshotValidationService.validate(snapshot, '华为云空间');
   }
 
   private async readStoredDataByLogicalIds(

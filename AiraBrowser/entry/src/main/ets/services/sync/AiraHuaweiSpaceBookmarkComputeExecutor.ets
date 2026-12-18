@@ -1,3 +1,7 @@
+import { AiraSyncWorkThrottleService } from './AiraSyncWorkThrottleService';
+import { AiraSyncSnapshot } from '../../common/models/AiraSyncModels';
+import { AiraBookmarkSnapshotValidationService } from './AiraBookmarkSnapshotValidationService';
+import { AiraBookmarkTaskpoolTransferCodec, estimateBookmarkSnapshotTransferBytes } from './AiraBookmarkTaskpoolTransferCodec';
 import { taskpool } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AiraSyncJankProbe } from '../../common/debug/AiraSyncJankProbe';
@@ -31,9 +35,8 @@ interface HuaweiBookmarkProjectionPackedOutcome {
  * Builds the G8 bookmark write projection (canonical records, lane/segment chunking, per-chunk
  * SHA-256, index shards and the manifest) off the ArkTS main thread.
  *
- * This is pure computation. It loads only `HuaweiSpaceBookmarkBlockCodec`, which holds no store
- * handle, so nothing RDB-bound enters the worker's load graph; the caller keeps the dependent RDB
- * work on the main thread (storage epoch resolution, existence probe, batch insert).
+ * The worker validates and projects the transferred tree without a store handle.
+ * Storage epoch resolution, existence checks and insertion stay with the caller.
  *
  * Errors are returned rather than thrown so the caller can fall back to the on-thread builder.
  */
@@ -44,6 +47,7 @@ function buildHuaweiBookmarkProjectionPacked(
   try {
     const request = AiraHuaweiSpaceBookmarkTaskpoolTransferCodec.decodeProjectionRequest(requestBuffer);
     const computeStartedAt = Date.now();
+    new AiraBookmarkSnapshotValidationService().validate(request.snapshot, '华为云空间');
     const projection = new HuaweiSpaceBookmarkBlockCodec().buildWriteProjection(request);
     const computeMs = Date.now() - computeStartedAt;
     return {
@@ -61,11 +65,36 @@ function buildHuaweiBookmarkProjectionPacked(
   }
 }
 
+@Concurrent
+function validateHuaweiBookmarkTree(buffer: ArrayBuffer): boolean {
+  const snapshot = AiraBookmarkTaskpoolTransferCodec.decodeSnapshot(buffer);
+  new AiraBookmarkSnapshotValidationService().validate(snapshot, '华为云空间');
+  return true;
+}
+
 export class AiraHuaweiSpaceBookmarkComputeExecutor implements HuaweiBookmarkProjectionOffload {
+  async validateMaterializedSnapshot(snapshot: AiraSyncSnapshot): Promise<void> {
+    const throttle = new AiraSyncWorkThrottleService();
+    const budget = AIRA_HUAWEI_BOOKMARK_TASKPOOL_BUDGET_BYTES;
+    if (await estimateBookmarkSnapshotTransferBytes(snapshot, throttle) > budget) {
+      throw new Error('Huawei Bookmark validation exceeds the transfer budget.');
+    }
+    const buffer = await AiraBookmarkTaskpoolTransferCodec.encodeSnapshotCooperatively(snapshot, throttle);
+    if (buffer.byteLength > budget) {
+      throw new Error('Huawei Bookmark validation exceeds the transfer budget.');
+    }
+    const task = new taskpool.Task('aira-huawei-bookmark-validate', validateHuaweiBookmarkTree, buffer);
+    task.setTransferList([buffer]);
+    if (await taskpool.execute(task, taskpool.Priority.LOW) !== true) {
+      throw new Error('Huawei Bookmark validation did not finish.');
+    }
+  }
+
   async buildWriteProjection(request: HuaweiBookmarkProjectionRequest): Promise<HuaweiBookmarkProjectionWire> {
     const startedAt = Date.now();
     const encodeStartedAt = Date.now();
-    const requestBuffer = AiraHuaweiSpaceBookmarkTaskpoolTransferCodec.encodeProjectionRequest(request);
+    const throttle = new AiraSyncWorkThrottleService();
+    const requestBuffer = await AiraHuaweiSpaceBookmarkTaskpoolTransferCodec.encodeProjectionRequest(request, throttle);
     // Every fact about the buffer must be captured here. setTransferList hands its ownership to the
     // worker, and the caller's copy is then detached, so reading even requestBuffer.byteLength
     // afterwards throws IsDetachedBuffer -- which would surface as an offload "failure" and make the
@@ -93,20 +122,17 @@ export class AiraHuaweiSpaceBookmarkComputeExecutor implements HuaweiBookmarkPro
       );
     }
     const decodeStartedAt = Date.now();
-    const projection = AiraHuaweiSpaceBookmarkTaskpoolTransferCodec.decodeProjection(outcome.projectionBuffer);
+    const projection = await AiraHuaweiSpaceBookmarkTaskpoolTransferCodec.decodeProjection(
+      outcome.projectionBuffer, throttle);
     const decodeMs = Date.now() - decodeStartedAt;
-    // Only the encode and the decode still occupy the caller's thread; the projection itself
-    // (computeMs) no longer does. Those two numbers are the before/after for this stage, so they are
-    // reported together with the same field names as the on-thread path logs.
-    //
-    // Reporting must not be able to fail: the caller treats any throw from here as a worker failure
-    // and rebuilds the projection inline, so a logging bug would silently double the work.
-    const mainThreadMs = encodeMs + decodeMs;
+    // Encoding and decoding now include time yielded to the browser. Report the
+    // elapsed intervals and their waits separately. Logging must not trigger a rebuild.
     try {
+      const yieldStats = throttle.takeYieldStats();
       AiraSyncJankProbe.endExtra(
         'huawei_bookmark_projection',
         startedAt,
-        `path=taskpool computeMs=${outcome.computeMs} mainThreadMs=${mainThreadMs}` +
+        `path=taskpool computeMs=${outcome.computeMs} encodeMs=${encodeMs} decodeMs=${decodeMs} ${yieldStats}` +
           ` requestBytes=${requestBytes} chunks=${projection.chunks.length}` +
           ` indexes=${projection.indexes.length}`
       );
@@ -114,11 +140,11 @@ export class AiraHuaweiSpaceBookmarkComputeExecutor implements HuaweiBookmarkPro
         HUAWEI_BOOKMARK_COMPUTE_LOG_DOMAIN,
         HUAWEI_BOOKMARK_COMPUTE_LOG_TAG,
         'G8 projection path=taskpool encodeMs=%{public}d computeMs=%{public}d decodeMs=%{public}d' +
-          ' mainThreadMs=%{public}d wallMs=%{public}d requestBytes=%{public}d chunks=%{public}d indexes=%{public}d',
+          ' %{public}s wallMs=%{public}d requestBytes=%{public}d chunks=%{public}d indexes=%{public}d',
         encodeMs,
         outcome.computeMs,
         decodeMs,
-        mainThreadMs,
+        yieldStats,
         Date.now() - startedAt,
         requestBytes,
         projection.chunks.length,

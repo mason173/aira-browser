@@ -9,6 +9,7 @@ import {
   BrowserPrivateProfileLifecycleCoordinator
 } from './BrowserPrivateProfileLifecycleCoordinator';
 import { BrowserRuntimeLifecyclePort } from '../../services/web/BrowserRuntimeLifecyclePort';
+import { isRestrictedWebDocument } from '../../services/web/WebDocumentInjectionPolicy';
 import {
   BrowserFaviconCoordinator,
   sharedBrowserFaviconCoordinator
@@ -116,18 +117,11 @@ export class BrowserWebPageFeatureEffectsCoordinator {
   applyPageEndEffects(
     tabId: string,
     url: string,
-    title: string,
     host: BrowserWebPageLifecycleApplicationHost
   ): void {
     this.injectAdBlockCosmeticRulesForPage(tabId, url, host);
     this.applyManualElementHideRulesForPage(tabId, url);
     this.scheduleCurrentPageIconCandidates(tabId, url, host);
-    this.dependencies.mediaDiscoveryCoordinator.runPageEndProbesForTab(
-      tabId,
-      url,
-      title,
-      this.dependencies.mediaDiscoveryHost
-    );
     this.dependencies.privateProfileLifecycleCoordinator.savePreservedCookiesForTabIfNeeded(
       tabId,
       this.dependencies.privateProfileCookieLifecycleHost
@@ -210,7 +204,7 @@ export class BrowserWebPageFeatureEffectsCoordinator {
     host: BrowserWebPageLifecycleApplicationHost
   ): void {
     const tab = this.dependencies.tabManager.getTab(host.resolveShellFacts().tabs, tabId);
-    if (tab === undefined) {
+    if (tab === undefined || isRestrictedWebDocument(url)) {
       return;
     }
     const navigationKey = this.resolveFaviconDeepDiscoveryNavigationKey(tabId, tab.navigationIndex, url);
@@ -274,7 +268,8 @@ export class BrowserWebPageFeatureEffectsCoordinator {
     host: BrowserWebPageLifecycleApplicationHost
   ): boolean {
     const tab = this.dependencies.tabManager.getTab(host.resolveShellFacts().tabs, tabId);
-    if (tab === undefined || tab.navigationIndex !== pending.navigationIndex) {
+    if (tab === undefined || tab.navigationIndex !== pending.navigationIndex ||
+      isRestrictedWebDocument(tab.pendingUrl)) {
       return false;
     }
     return this.resolveFaviconDeepDiscoveryNavigationKey(tabId, tab.navigationIndex, tab.url) ===

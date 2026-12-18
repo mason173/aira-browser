@@ -1,3 +1,5 @@
+import { WEB_DOCUMENT_RESTRICTED_EXPRESSION } from './WebDocumentInjectionPolicy';
+
 export const PAGE_CHROME_THEME_SNAPSHOT_SCRIPT: string = `
   function metaColorToHex(value) {
     var normalized = String(value || '').trim();
@@ -8,6 +10,9 @@ export const PAGE_CHROME_THEME_SNAPSHOT_SCRIPT: string = `
     probe.style.color = normalized;
     if (!probe.style.color) {
       return '';
+    }
+    if (/^rgba?\\(/i.test(probe.style.color)) {
+      return computedColorToHex(probe.style.color, 0.96);
     }
     (document.body || document.documentElement).appendChild(probe);
     try {
@@ -170,220 +175,89 @@ export const PAGE_CHROME_THEME_SNAPSHOT_SCRIPT: string = `
   }
 `;
 
-export const PAGE_CHROME_THEME_SIGNAL_SCRIPT: string = `
+// A native quiet sample acknowledges the previous mutation. Send no colors from
+// the observer so the sampling coordinator can defer layout reads while scrolling.
+export const PAGE_CHROME_THEME_PROBE_SCRIPT: string = `
 (function () {
-  if (window.__airaPageChromeThemeSignalInstalled === true) {
-    return;
-  }
-  window.__airaPageChromeThemeSignalInstalled = true;
-  var lastSignature = '';
-  var signalTimer = -1;
-  var trailingSignalTimer = -1;
-  var bridgeRetryTimer = -1;
-  var bridgeRetryCount = 0;
-  var followupTimers = [];
+  function restricted() { return ${WEB_DOCUMENT_RESTRICTED_EXPRESSION}; }
+  if (window.top !== window || restricted()) return '';
 
 ${PAGE_CHROME_THEME_SNAPSHOT_SCRIPT}
 
-  function readAttribute(node, name) {
-    try {
-      return node ? String(node.getAttribute(name) || '') : '';
-    } catch (_error) {
-      return '';
+  function watchTheme() {
+    var state = window.__airaPageChromeThemeSignalInstalled;
+    if (state) {
+      state.pendingUntil = 0;
+      return;
     }
-  }
+    if (typeof MutationObserver !== 'function') return;
+    state = { pendingUntil: 0, hiddenChange: false };
 
-  function readMetaSignature() {
-    try {
-      return Array.from(document.querySelectorAll('meta[name="theme-color"], meta[name="color-scheme"]'))
-        .map(function (node) {
-          return [
-            readAttribute(node, 'name'),
-            readAttribute(node, 'media'),
-            readAttribute(node, 'content')
-          ].join('=');
-        })
-        .join('|');
-    } catch (_error) {
-      return '';
-    }
-  }
-
-  function buildSignature(snapshot) {
-    var root = document.documentElement;
-    var body = document.body;
-    return [
-      readAttribute(root, 'class'),
-      readAttribute(root, 'style'),
-      readAttribute(root, 'data-theme'),
-      readAttribute(root, 'data-color-mode'),
-      readAttribute(root, 'data-color-scheme'),
-      readAttribute(body, 'class'),
-      readAttribute(body, 'style'),
-      readAttribute(body, 'data-theme'),
-      readAttribute(body, 'data-color-mode'),
-      readAttribute(body, 'data-color-scheme'),
-      readMetaSignature(),
-      snapshot.themeColor,
-      snapshot.pageBackgroundColor,
-      snapshot.prefersDarkScheme ? 'prefersDark' : 'prefersLight',
-      snapshot.supportsDarkAppearance ? 'supportsDark' : 'noDark'
-    ].join('\\n');
-  }
-
-  function notify(reason) {
-    try {
-      var snapshot = buildSnapshot();
-      var signature = buildSignature(snapshot);
-      if (signature === lastSignature) {
+    function changed() {
+      if (document.visibilityState === 'hidden') {
+        state.hiddenChange = true;
         return;
       }
-      var bridge = window.__airaPageChromeThemeNativeBridge;
-      if (bridge && typeof bridge.onSignal === 'function') {
-        bridge.onSignal(JSON.stringify({
-          reason: String(reason || ''),
-          timestamp: Date.now(),
-          themeColor: snapshot.themeColor,
-          pageBackgroundColor: snapshot.pageBackgroundColor,
-          prefersDarkScheme: snapshot.prefersDarkScheme,
-          supportsDarkAppearance: snapshot.supportsDarkAppearance
-        }));
-        lastSignature = signature;
-        bridgeRetryCount = 0;
-        if (bridgeRetryTimer >= 0) {
-          clearTimeout(bridgeRetryTimer);
-          bridgeRetryTimer = -1;
+      var now = Date.now();
+      if (state.pendingUntil > now || restricted()) return;
+      try {
+        var bridge = window.__airaUserScriptNativeBridge;
+        if (!bridge || typeof bridge.pageChromeThemeSignal !== 'function') return;
+        // A tab switch can cancel the pending native sample. A later mutation
+        // may then signal again without a timer or a periodic retry.
+        state.pendingUntil = now + 2000;
+        bridge.pageChromeThemeSignal('{"reason":"theme-change"}');
+      } catch (_) {
+        state.pendingUntil = 0;
+      }
+    }
+
+    function themeNode(node) {
+      return node.tagName === 'STYLE' || (node.tagName === 'LINK' && node.rel === 'stylesheet') ||
+        (node.tagName === 'META' && (node.name === 'theme-color' || node.name === 'color-scheme'));
+    }
+
+    function themeList(nodes) {
+      for (var i = 0; i < nodes.length; i++) if (themeNode(nodes[i])) return true;
+      return false;
+    }
+
+    var observer = new MutationObserver(function (records) {
+      if (!window.document || state.pendingUntil > Date.now()) return;
+      for (var i = 0; i < records.length; i++) {
+        var record = records[i];
+        if (record.target === document.documentElement || record.target === document.body ||
+          themeNode(record.target) || record.attributeName === 'name' ||
+          themeList(record.addedNodes) || themeList(record.removedNodes)) {
+          changed();
+          return;
         }
-        return;
       }
-      if (bridgeRetryTimer < 0 && bridgeRetryCount < 12) {
-        bridgeRetryCount += 1;
-        bridgeRetryTimer = setTimeout(function () {
-          bridgeRetryTimer = -1;
-          notify(reason);
-        }, 160);
-      }
-    } catch (_error) {
-    }
-  }
-
-  function sampleAfterFrame(reason) {
-    try {
-      window.requestAnimationFrame(function () {
-        notify(reason);
-      });
-    } catch (_error) {
-      notify(reason);
-    }
-  }
-
-  function schedule(reason, delayMs) {
-    var delay = typeof delayMs === 'number' ? delayMs : 80;
-    if (delay <= 0) {
-      sampleAfterFrame(reason);
-      return;
-    }
-    if (signalTimer < 0) {
-      signalTimer = setTimeout(function () {
-        signalTimer = -1;
-        sampleAfterFrame(reason);
-      }, delay);
-      return;
-    }
-    if (trailingSignalTimer >= 0) {
-      clearTimeout(trailingSignalTimer);
-    }
-    trailingSignalTimer = setTimeout(function () {
-      trailingSignalTimer = -1;
-      sampleAfterFrame(reason);
-    }, Math.min(160, delay));
-  }
-
-  function scheduleFollowups(reason) {
-    followupTimers.forEach(function (timer) {
-      clearTimeout(timer);
     });
-    followupTimers = [80, 240, 720, 1500].map(function (delay) {
-      return setTimeout(function () {
-        notify(reason);
-      }, delay);
+    var attributes = {
+      attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-color-mode', 'data-color-scheme']
+    };
+    observer.observe(document.documentElement, attributes);
+    if (document.body) observer.observe(document.body, attributes);
+    if (document.head) observer.observe(document.head, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ['name', 'content', 'media']
     });
-  }
-
-  function observeAttributes(node, reason) {
-    try {
-      if (!node || typeof MutationObserver !== 'function') {
-        return;
+    window.__airaPageChromeThemeSignalInstalled = state;
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible' && state.hiddenChange) {
+        state.hiddenChange = false;
+        state.pendingUntil = 0;
+        changed();
       }
-      var observer = new MutationObserver(function () {
-        schedule(reason);
-      });
-      observer.observe(node, {
-        attributes: true,
-        attributeFilter: ['class', 'style', 'data-theme', 'data-color-mode', 'data-color-scheme']
-      });
-    } catch (_error) {
-    }
+    });
+    window.addEventListener('pageshow', function (event) {
+      if (event.persisted) changed();
+    });
+    var query = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+    if (query && query.addEventListener) query.addEventListener('change', changed);
   }
 
-  function observeHead() {
-    try {
-      if (!document.head || typeof MutationObserver !== 'function') {
-        return;
-      }
-      var observer = new MutationObserver(function () {
-        schedule('meta');
-      });
-      observer.observe(document.head, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ['name', 'content', 'media']
-      });
-    } catch (_error) {
-    }
-  }
-
-  function observeBodyWhenReady() {
-    if (document.body) {
-      observeAttributes(document.body, 'body');
-      schedule('body-ready');
-      return;
-    }
-    document.addEventListener('DOMContentLoaded', function () {
-      observeAttributes(document.body, 'body');
-      schedule('body-ready');
-    }, { once: true });
-  }
-
-  observeAttributes(document.documentElement, 'root');
-  observeBodyWhenReady();
-  observeHead();
-  schedule('install', 180);
-  scheduleFollowups('install');
-  document.addEventListener('DOMContentLoaded', function () {
-    schedule('dom-ready');
-    scheduleFollowups('dom-ready');
-  }, { once: true });
-  window.addEventListener('load', function () {
-    schedule('load');
-    scheduleFollowups('load');
-  }, { once: true });
-  window.addEventListener('pageshow', function () {
-    schedule('pageshow');
-    scheduleFollowups('pageshow');
-  }, true);
-  try {
-    if (window.matchMedia) {
-      var query = window.matchMedia('(prefers-color-scheme: dark)');
-      if (query && typeof query.addEventListener === 'function') {
-        query.addEventListener('change', function () {
-          schedule('color-scheme');
-          scheduleFollowups('color-scheme');
-        });
-      }
-    }
-  } catch (_error) {
-  }
+  try { watchTheme(); } catch (_) {}
+  try { return JSON.stringify(buildSnapshot()); } catch (_) { return ''; }
 })();
 `;

@@ -191,10 +191,7 @@ export class BrowserWebHostCoordinator {
       activeTab,
       runtime,
       appearancePolicy,
-      documentScripts.documentStartScripts,
-      documentScripts.documentStartScriptKey,
-      documentScripts.documentEndScripts,
-      documentScripts.documentEndScriptKey,
+      documentScripts,
       input.userScriptNativeBridge,
       webVideoControllerBridge,
       input.forceEnableWebZoom,
@@ -208,10 +205,7 @@ export class BrowserWebHostCoordinator {
       activeTab,
       runtime,
       appearancePolicy,
-      documentScripts.documentStartScripts,
-      documentScripts.documentStartScriptKey,
-      documentScripts.documentEndScripts,
-      documentScripts.documentEndScriptKey,
+      documentScripts,
       input.userScriptNativeBridge,
       webVideoControllerBridge,
       input.forceEnableWebZoom,
@@ -263,10 +257,7 @@ export class BrowserWebHostCoordinator {
       previewTab,
       runtime,
       appearancePolicy,
-      documentScripts.documentStartScripts,
-      documentScripts.documentStartScriptKey,
-      documentScripts.documentEndScripts,
-      documentScripts.documentEndScriptKey,
+      documentScripts,
       input.userScriptNativeBridge,
       webVideoControllerBridge,
       input.forceEnableWebZoom,
@@ -280,10 +271,7 @@ export class BrowserWebHostCoordinator {
       previewTab,
       runtime,
       appearancePolicy,
-      documentScripts.documentStartScripts,
-      documentScripts.documentStartScriptKey,
-      documentScripts.documentEndScripts,
-      documentScripts.documentEndScriptKey,
+      documentScripts,
       input.userScriptNativeBridge,
       webVideoControllerBridge,
       input.forceEnableWebZoom,
@@ -339,6 +327,7 @@ export class BrowserWebHostCoordinator {
       pageTitle: activeTab.title,
       appearancePolicy: input.appearancePolicy,
       runtimeSecurityPolicy: runtimeSecurityPolicy,
+      videoTakeoverEnabled: documentScripts.videoTakeoverEnabled,
       documentStartScripts: documentScripts.documentStartScripts,
       documentStartScriptKey: documentScripts.documentStartScriptKey,
       documentEndScripts: documentScripts.documentEndScripts,
@@ -352,6 +341,15 @@ export class BrowserWebHostCoordinator {
       callbacks: this.bindCallbacksToCurrentNodeGeneration(activeTab.id, input.callbacks)
     });
     return true;
+  }
+
+  disableVideoTakeover(): void {
+    Object.keys(this.hostedWebNodeControllers).forEach((tabId: string): void => {
+      const controller = this.hostedWebNodeControllers[tabId];
+      if (controller?.isVideoTakeoverEnabled()) {
+        controller.disableVideoTakeover();
+      }
+    });
   }
 
   detachActive(): BrowserWebHostSyncResult {
@@ -423,6 +421,7 @@ export class BrowserWebHostCoordinator {
   ): BrowserHostedWebDocumentScripts {
     const providedScripts = this.documentScriptProvider.buildForTab(tab);
     return {
+      videoTakeoverEnabled: providedScripts.videoTakeoverEnabled,
       documentStartScripts: explicitStartScripts ?? providedScripts.documentStartScripts,
       documentStartScriptKey: explicitStartScripts === undefined ? providedScripts.documentStartScriptKey : undefined,
       documentEndScripts: explicitEndScripts ?? providedScripts.documentEndScripts,
@@ -441,10 +440,7 @@ export class BrowserWebHostCoordinator {
     tab: BrowserTabState,
     runtime: WebTabRuntimeRecord,
     appearancePolicy: WebAppearancePolicy,
-    documentStartScripts: ScriptItem[] | undefined,
-    documentStartScriptKey: string | undefined,
-    documentEndScripts: ScriptItem[] | undefined,
-    documentEndScriptKey: string | undefined,
+    documentScripts: BrowserHostedWebDocumentScripts,
     userScriptNativeBridge: Object | undefined,
     webVideoControllerBridge: HostedWebVideoControllerBridge | undefined,
     forceEnableWebZoom: boolean | undefined,
@@ -470,10 +466,11 @@ export class BrowserWebHostCoordinator {
       }),
       appearancePolicy: appearancePolicy,
       runtimeSecurityPolicy: runtimeSecurityPolicy,
-      documentStartScripts: documentStartScripts,
-      documentStartScriptKey: documentStartScriptKey,
-      documentEndScripts: documentEndScripts,
-      documentEndScriptKey: documentEndScriptKey,
+      videoTakeoverEnabled: documentScripts.videoTakeoverEnabled,
+      documentStartScripts: documentScripts.documentStartScripts,
+      documentStartScriptKey: documentScripts.documentStartScriptKey,
+      documentEndScripts: documentScripts.documentEndScripts,
+      documentEndScriptKey: documentScripts.documentEndScriptKey,
       userScriptNativeBridge: userScriptNativeBridge,
       webVideoControllerBridge: webVideoControllerBridge,
       forceEnableWebZoom: forceEnableWebZoom,
@@ -517,10 +514,7 @@ export class BrowserWebHostCoordinator {
     tab: BrowserTabState,
     runtime: WebTabRuntimeRecord,
     appearancePolicy: WebAppearancePolicy,
-    documentStartScripts: ScriptItem[] | undefined,
-    documentStartScriptKey: string | undefined,
-    documentEndScripts: ScriptItem[] | undefined,
-    documentEndScriptKey: string | undefined,
+    documentScripts: BrowserHostedWebDocumentScripts,
     userScriptNativeBridge: Object | undefined,
     webVideoControllerBridge: HostedWebVideoControllerBridge | undefined,
     forceEnableWebZoom: boolean | undefined,
@@ -575,10 +569,11 @@ export class BrowserWebHostCoordinator {
       }),
       appearancePolicy: appearancePolicy,
       runtimeSecurityPolicy: runtimeSecurityPolicy,
-      documentStartScripts: documentStartScripts,
-      documentStartScriptKey: documentStartScriptKey,
-      documentEndScripts: documentEndScripts,
-      documentEndScriptKey: documentEndScriptKey,
+      videoTakeoverEnabled: documentScripts.videoTakeoverEnabled,
+      documentStartScripts: documentScripts.documentStartScripts,
+      documentStartScriptKey: documentScripts.documentStartScriptKey,
+      documentEndScripts: documentScripts.documentEndScripts,
+      documentEndScriptKey: documentScripts.documentEndScriptKey,
       userScriptNativeBridge: userScriptNativeBridge,
       webVideoControllerBridge: webVideoControllerBridge,
       forceEnableWebZoom: forceEnableWebZoom,

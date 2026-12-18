@@ -12,7 +12,7 @@ const { test } = require('node:test');
 const ts = require('./lib/deveco-typescript.cjs');
 const root = path.resolve(__dirname, '../AiraBrowser/entry/src/main/ets');
 
-function fixture(count = 1000, rdb = {}) {
+function fixture(count = 1000, rdb = {}, clock = Date, json = JSON) {
   const modules = new Map();
   let urlParses = 0;
   let stateNormalizations = 0;
@@ -23,8 +23,18 @@ function fixture(count = 1000, rdb = {}) {
     const code = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }, fileName: filename
     }).outputText;
-    vm.runInNewContext(code, { module, exports: module.exports, require(name) {
+    vm.runInNewContext(code, { module, exports: module.exports, Date: clock, JSON: json, Error, require(name) {
       if (name === '@kit.ArkData') return { relationalStore: rdb };
+      if (name === '@kit.PerformanceAnalysisKit') return { hilog: { info() {} } };
+      if (name.endsWith('/HuaweiSpaceRdbStoreOwner')) return {
+        HUAWEI_SPACE_HISTORY_BLOCK_TABLE: 'blocks', HUAWEI_SPACE_HISTORY_HEAD_TABLE: 'heads' };
+      if (name.endsWith('/AiraSyncComputeExecutor')) return {
+        AiraHistoryMirrorDecodeError: class extends Error {}, AiraSyncComputeExecutor: class {} };
+      if (name.endsWith('/AiraSyncConfigStore') || name.endsWith('/AppRuntimeContext') ||
+        name.endsWith('/HuaweiSpaceCloudSyncCoordinator') || name.endsWith('/HuaweiCloudSyncErrorMessageService')) return {};
+      if (name.endsWith('/AiraSyncWorkThrottleService')) return { AiraSyncWorkThrottleService: class {
+        async afterBatchItem() {} async afterStage() {}
+      } };
       if (name === '@ohos.url') return { default: { URL: {
         parseURL(value) { urlParses++; return new URL(value); }
       } } };
@@ -346,11 +356,11 @@ function databaseFixture(count = 1000, options = {}) {
   return { ...f, local, tables, stats, transfer: AiraHistoryTaskpoolTransferCodec,
     // The worker now reads only the local database; the caller packs the replica rows it
     // would send (own account + own device only), exactly like preparePackedReplicaRows(true).
-    run: () => {
+    run: (prunedCount = 0) => {
       const ownRows = tables.heads.concat(tables.blocks.filter(r =>
         r.accountUid === 'synthetic-owner' && r.logicalId.startsWith('phone:')));
       return HuaweiHistoryReplicaReader.plan({}, 'local.db',
-        AiraHistoryTaskpoolTransferCodec.encodeRows(ownRows), 'synthetic-owner', 'phone', f.now);
+        AiraHistoryTaskpoolTransferCodec.encodeRows(ownRows), 'synthetic-owner', 'phone', f.now, prunedCount);
     } };
 }
 
@@ -385,4 +395,364 @@ test('database worker fails closed on corrupt canonical data, missing chunks, re
     assert.equal(result.mutationIds.length, 0, 'failed plans never acknowledge pending edits');
     assert.equal(f.stats.stores, 0); assert.equal(f.stats.results, 0);
   }
+});
+
+test('strict decode materializes only the newest head per device without dropping old rows or legacy visits', async () => {
+  const f = fixture(40);
+  const tablet = new f.codec.constructor('synthetic-owner', 'tablet');
+  const rows = [];
+  for (const codec of [f.codec, tablet]) {
+    const first = codec.buildProjection(f.state, codec.decodeRows([], f.now), f.now);
+    const next = codec.buildProjection(f.changed, codec.decodeRows(first.rowsToUpsert, f.now), f.now + 2);
+    const both = apply(first.rowsToUpsert, next);
+    // An equal generation still has a deterministic winner, even with newest slot first.
+    if (codec === tablet) {
+      const head = both.find(row => row.recordKind === 'snapshot_head' && JSON.parse(row.data).headSlot === 0);
+      head.data = JSON.stringify({ ...JSON.parse(head.data), generation: 2 });
+    }
+    rows.push(...both.reverse());
+  }
+  const legacy = { ...f.state.visits[0], visitId: 'h1:phone:legacy', nativeVisitId: 'legacy' };
+  const data = JSON.stringify(legacy);
+  const rowId = f.codec.buildLegacyRowId('visit', legacy.visitId, data);
+  rows.push({ rowId, recordKind: 'visit', logicalId: legacy.visitId, updatedAt: legacy.visitedAt, data });
+  const expected = f.codec.decodeRows(rows, f.now + 3);
+  assert.equal(expected.selectedHeads.length, 2);
+  assert.ok(expected.selectedHeads.every(head => head.value.headSlot === 1));
+  assert.ok(expected.state.visits.some(visit => visit.visitId === legacy.visitId));
+  assert.equal(expected.legacyRowIds[0], rowId);
+  const attempts = [];
+  for (const name of ['materializeHead', 'materializeHeadCooperatively']) {
+    const materialize = f.codec[name];
+    f.codec[name] = function (head, ...args) {
+      attempts.push([head.deviceId, head.generation, head.headSlot]);
+      return materialize.call(this, head, ...args);
+    };
+  }
+  const throttle = { async afterBatchItem() {}, async afterStage() {} };
+  for (const decode of [
+    () => f.codec.decodeRows(rows, f.now + 3, true),
+    () => f.codec.decodeRowsCooperatively(rows, throttle, f.now + 3, true)
+  ]) {
+    attempts.length = 0;
+    const strict = await decode();
+    assert.deepEqual(attempts.sort(), [['phone', 2, 1], ['tablet', 2, 1]]);
+    assert.equal(JSON.stringify(strict), JSON.stringify(expected));
+    assert.equal(strict.rows.length, rows.length);
+  }
+});
+
+test('compact visits are parsed once per chunk and inactive slots retain canonical validation', async () => {
+  let visitParses = 0;
+  let recordEncodes = 0;
+  const f = fixture(100, {}, Date, {
+    parse(text) {
+      if (text.startsWith('{"visitId":')) visitParses++;
+      return JSON.parse(text);
+    },
+    stringify(value) {
+      if (value?.kind === 'v') recordEncodes++;
+      return JSON.stringify(value);
+    }
+  });
+  const changed = structuredClone(f.state);
+  changed.visits[0].title = 'edited';
+  const update = f.codec.buildProjection(changed, f.codec.decodeRows(f.base.rowsToUpsert, f.now), f.now + 2);
+  const rows = apply(f.base.rowsToUpsert, update);
+  visitParses = 0;
+  recordEncodes = 0;
+  f.codec.decodeRows(rows, f.now + 2, true);
+  assert.equal(visitParses, 0, 'no visit-shaped JSON round trip inside a parsed chunk');
+  assert.equal(recordEncodes, 0, 'canonical chunk bytes already cover the entire visit envelope');
+  const old = rows.find(row => row.recordKind === 'snapshot_chunk' &&
+    JSON.parse(row.data).records.some(record => record.logicalId === changed.visits[0].visitId &&
+      record.data.title !== 'edited'));
+  assert.ok(old);
+  const chunk = JSON.parse(old.data);
+  chunk.records[0].data.extra = 'invalid';
+  old.data = JSON.stringify(chunk);
+  const throttle = { async afterBatchItem() {}, async afterStage() {} };
+  assert.throws(() => f.codec.decodeRows(rows, f.now + 2, true), /canonical/);
+  await assert.rejects(f.codec.decodeRowsCooperatively(rows, throttle, f.now + 2, true), /canonical/);
+});
+
+test('shared visit validation and bucket assignment caches are decode-local and never mask corrupt peers', () => {
+  const f = fixture(64);
+  const tablet = new f.codec.constructor('synthetic-owner', 'tablet');
+  const peer = tablet.buildProjection(f.state, tablet.decodeRows([], f.now), f.now).rowsToUpsert;
+  const rows = f.base.rowsToUpsert.concat(peer);
+  const canonical = f.codec.canonicalVisit;
+  const digest = f.codec.sha256Hex;
+  let validations = 0, bucketHashes = 0;
+  f.codec.canonicalVisit = function (...args) { validations++; return canonical.apply(this, args); };
+  f.codec.sha256Hex = function (text) {
+    if (text.startsWith('v:h1:phone:')) bucketHashes++;
+    return digest.call(this, text);
+  };
+  for (let run = 1; run <= 2; run++) {
+    const decoded = f.codec.decodeRows(rows, f.now, true);
+    assert.equal(decoded.state.visits.length, 64);
+    assert.equal(validations, run * 64);
+    assert.equal(bucketHashes, run * 64);
+  }
+  for (const change of [
+    data => { data.extra = true; },
+    data => { data.url = 'about:blank'; },
+    data => { data.transition = 'invalid'; },
+    data => { data.title = 'different but well-formed'; }
+  ]) {
+    const corrupt = structuredClone(peer);
+    const row = corrupt.find(item => item.recordKind === 'snapshot_chunk');
+    const chunk = JSON.parse(row.data);
+    change(chunk.records[0].data);
+    row.data = JSON.stringify(chunk);
+    assert.throws(() => f.codec.decodeRows(f.base.rowsToUpsert.concat(corrupt), f.now, true),
+      /invalid|canonical|incomplete/);
+  }
+});
+
+test('a readable fallback slot cannot advance the browser checkpoint past an incomplete newer publication', async () => {
+  const f = fixture(16);
+  const next = f.codec.buildProjection(f.changed, f.codec.decodeRows(f.base.rowsToUpsert, f.now), f.now + 2);
+  const refreshed = apply(f.base.rowsToUpsert, next);
+  const newBlock = next.rowsToUpsert.find(row => row.recordKind === 'snapshot_chunk');
+  assert.ok(newBlock);
+  const incomplete = refreshed.filter(row => row.rowId !== newBlock.rowId);
+  assert.equal(f.codec.decodeRows(incomplete, f.now + 2).selectedHeads[0].value.generation, 1,
+    'keep the existing recovery slot readable');
+  assert.throws(() => f.codec.decodeRows(incomplete, f.now + 2, true), /incomplete/);
+  const throttle = { async afterBatchItem() {}, async afterStage() {} };
+  await assert.rejects(f.codec.decodeRowsCooperatively(incomplete, throttle, f.now + 2, true), /incomplete/);
+  assert.equal(f.codec.decodeRows(refreshed, f.now + 2, true).selectedHeads[0].value.generation, 2);
+  assert.equal((await f.codec.decodeRowsCooperatively(refreshed, throttle, f.now + 2, true))
+    .selectedHeads[0].value.generation, 2);
+});
+
+// A detached first publication from a retired device alongside an independently
+// confirmed healthy device. All visit data is synthetic, including deletion evidence.
+function detachedFixture() {
+  const day = 86400000;
+  let now = 1800000000000;
+  class Time extends Date { static now() { return now; } }
+  class Predicates {
+    constructor(table) { this.table = table; }
+    equalTo(key, value) {
+      if (key === 'rowId') { this.rowId = value; return; }
+      assert.equal(key, 'accountUid'); assert.equal(value, 'synthetic-owner');
+    }
+    beginsWith(key, value) { assert.equal(key, 'logicalId'); this.prefix = value; }
+  }
+  const f = fixture(12, { RdbPredicates: Predicates, SyncMode: { SYNC_MODE_CLOUD_FIRST: 6 } }, Time);
+  const Store = f.load('data/sync/HuaweiSpaceHistoryRemoteStore.ets').HuaweiSpaceHistoryRemoteStore;
+  const transfer = f.load('services/sync/AiraHistoryTaskpoolTransferCodec.ets').AiraHistoryTaskpoolTransferCodec;
+  const old = new f.codec.constructor('synthetic-owner', 'retired');
+  const ancient = f.merge.emptyState();
+  ancient.visits = [{ ...f.state.visits[0], visitId: 'h1:retired:1', visitedAt: now - 100 * day }];
+  ancient.tombstones = [{ visitId: f.state.visits[1].visitId, deletedAt: now - 99 * day }];
+  const stale = old.buildProjection(ancient, old.decodeRows([], now), now - 90 * day).rowsToUpsert;
+  const lost = stale.find(r => r.recordKind === 'snapshot_head');
+  const healthy = structuredClone(f.state);
+  const boundary = now - 50 * day;
+  healthy.retentionFrontier = { cutoffAt: 0, boundaryVisitedAt: boundary, boundaryVisitId: 'b', updatedAt: now - 1 };
+  healthy.tombstones = [{ visitId: 'h1:retired:1', deletedAt: now - 2 }];
+  const valid = f.codec.buildProjection(healthy, f.codec.decodeRows([], now), now).rowsToUpsert;
+  const tables = { heads: valid.filter(r => r.recordKind === 'snapshot_head').concat(lost),
+    blocks: valid.filter(r => r.recordKind !== 'snapshot_head') };
+  const known = JSON.parse(tables.heads[0].data).stateChecksum;
+  const stats = { cloudBlocks: 0, decodes: 0, bytes: 0 };
+  const db = {
+    async queryWithoutRowCount(p, columns) {
+      const found = tables[p.table].filter(r => (!p.prefix || r.logicalId.startsWith(p.prefix)) &&
+        (!p.rowId || p.rowId === r.rowId));
+      let i = -1;
+      return { goToNextRow() { return ++i < found.length; }, getColumnIndex: name => columns.indexOf(name),
+        getString(k) { const str = found[i][columns[k]]; if (columns[k] === 'data') stats.bytes += str.length; return str; },
+        getLong(k) { return found[i][columns[k]]; }, close() {} };
+    }
+  };
+  const open = (device = 'phone') => {
+    const api = new Store('synthetic-owner', device, 'local', {});
+    api.store = db;
+    api.runCloudSync = async (_db, mode, fresh, names) => {
+      assert.equal(mode, 6); assert.equal(fresh, true);
+      if (names.includes('blocks')) stats.cloudBlocks++;
+    };
+    api.computeExecutor.decodePackedHuaweiHistoryRemoteState = async (_uid, _device, data, anchor, detachedAt) => {
+      stats.decodes++;
+      const rows = transfer.decodeRows(data);
+      const decoded = f.codec.decodeRows(rows, now, true, anchor, detachedAt);
+      return { state: decoded.state, legacyRowIds: [], packedRows: data };
+    };
+    return api;
+  };
+  const restore = () => tables.blocks.push(...stale.filter(r => r !== lost));
+  return { ...f, tables, boundary, known, lost, stats, stale, open, restore, advance: () => { now += day; } };
+}
+
+test('a retired first Head beyond local retention is deferred, never acknowledged, then rejoined when Blocks arrive', async () => {
+  const s = detachedFixture();
+  const api = s.open();
+  const key = await api.peekHeadChecksum(s.known, s.boundary);
+  assert.equal(await api.tryReadLocalReplicaMatchingHead(key), undefined);
+  assert.equal(s.stats.decodes, 0);
+  const state = await api.readCloudBlocksAndDecode();
+  assert.equal(s.stats.cloudBlocks, 1);
+  assert.equal(state.visits.length, 12);
+  assert.equal(state.tombstones.length, 1);
+  const marker = api.consumeLastHeadChecksum();
+  assert.match(marker, /^q1\//);
+  assert.ok(!marker.includes(s.lost.rowId), 'orphan not in confirmed slot set');
+  assert.equal(s.tables.heads.length, 2);
+  const next = s.open();
+  const bytes = s.stats.bytes;
+  assert.equal(await next.peekHeadChecksum(marker, s.boundary), marker);
+  assert.equal(s.stats.bytes - bytes, s.tables.heads.reduce((n,r) => n + r.data.length, 0));
+  assert.equal(s.stats.cloudBlocks, 1);
+  assert.throws(() => next.assertUnchangedHeads(s.tables.heads, [s.tables.heads[0]]), /更新/);
+  s.restore();
+  const repaired = s.open();
+  const changed = await repaired.peekHeadChecksum(marker, s.boundary);
+  assert.notEqual(changed, marker);
+  const all = await repaired.tryReadLocalReplicaMatchingHead(changed);
+  assert.equal(all.visits.length, 11);
+  assert.equal(all.tombstones.length, 2);
+  assert.equal(repaired.consumeLastHeadChecksum(), repaired.extractHeadChecksum(s.tables.heads));
+});
+
+test('a deferred Head gets a bounded cloud probe even if its generation never changes', async () => {
+  const s = detachedFixture();
+  const api = s.open();
+  await api.peekHeadChecksum(s.known, s.boundary);
+  await api.readCloudBlocksAndDecode();
+  const marker = api.consumeLastHeadChecksum();
+  s.advance();
+  const next = s.open();
+  const key = await next.peekHeadChecksum(marker, s.boundary);
+  assert.notEqual(key, marker);
+  assert.equal(await next.tryReadLocalReplicaMatchingHead(key), undefined);
+  await next.readCloudBlocksAndDecode();
+  assert.equal(s.stats.cloudBlocks, 2);
+  assert.notEqual(next.consumeLastHeadChecksum(), marker);
+});
+
+test('never waive an own, unconfirmed, partial, recent, or multigeneration missing publication', async () => {
+  const s = detachedFixture();
+  for (const reason of ['own', 'no-checkpoint', 'unrelated', 'retained', 'recent', 'second', 'chunk', 'bucket', 'range']) {
+    const api = s.open(reason === 'own' ? 'retired' : 'phone');
+    const h = JSON.parse(s.lost.data);
+    if (reason === 'second') h.generation++;
+    if (reason === 'recent') h.generatedAt = s.now - 10000;
+    if (reason === 'range') { h.counts.deleteRanges++; h.counts.tombstones--; }
+    s.tables.heads[1] = { ...s.lost, updatedAt: h.generatedAt, data: JSON.stringify(h) };
+    if (reason === 'bucket' || reason === 'chunk') {
+      s.tables.blocks.push(s.stale.find(r => r.recordKind === 'snapshot_' + reason));
+    }
+    const checkpoint = reason === 'no-checkpoint' ? '' : reason === 'unrelated' ? '0'.repeat(64) : s.known;
+    await api.peekHeadChecksum(checkpoint, reason === 'retained' ? 0 : reason === 'recent' ? s.now - 1 : s.boundary);
+    await assert.rejects(api.readCloudBlocksAndDecode(), /快照|incomplete/, reason);
+    if (reason === 'bucket' || reason === 'chunk') s.tables.blocks.pop();
+  }
+  assert.equal(s.stats.decodes, 0, 'do not normalize every URL when referenced rows are absent');
+});
+
+test('unresolved gaps are remembered across runs but a repaired replica wins immediately', async () => {
+  const s = detachedFixture();
+  let previous;
+  const task = { async mark(stage, detail) { previous = { stage, detail }; } };
+  const run = async () => {
+    const api = s.open();
+    const key = await api.peekHeadChecksum('', 0, { ...task, previous });
+    return await api.tryReadLocalReplicaMatchingHead(key) ?? api.readCloudBlocksAndDecode({ ...task, previous });
+  };
+  await assert.rejects(run(), /快照/);
+  assert.equal(previous.stage, 'reading');
+  assert.equal(previous.detail.includes('retired'), false);
+  const before = s.stats.bytes;
+  await assert.rejects(run(), /快照/);
+  assert.equal(s.stats.bytes - before, s.tables.heads.reduce((n, row) => n + row.data.length, 0),
+    'a known missing block should cost the Head read and a single key lookup, with no history payloads');
+  assert.equal(s.stats.cloudBlocks, 1);
+  assert.equal(s.stats.decodes, 0);
+  s.advance();
+  await assert.rejects(run(), /快照/);
+  assert.equal(s.stats.cloudBlocks, 2);
+  s.restore();
+  assert.equal((await run()).visits.length, 11);
+  assert.equal(s.stats.cloudBlocks, 2);
+});
+
+test('re-admission needs a verified retained anchor even with a prior quarantine or an unchanged old checkpoint', async () => {
+  const s = detachedFixture();
+  const api = s.open();
+  const v2 = api.extractHeadChecksum(s.tables.heads);
+  assert.notEqual(await api.peekHeadChecksum(v2, s.boundary), v2, 'legacy checkpoint cannot skip first probe');
+  await api.readCloudBlocksAndDecode();
+  const q1 = api.consumeLastHeadChecksum();
+  const healthy = s.tables.heads[0];
+  const data = JSON.parse(healthy.data);
+  const changed = { ...healthy, data: JSON.stringify({ ...data, stateChecksum: 'a'.repeat(64) }) };
+  s.tables.heads[0] = changed;
+  const next = s.open();
+  const key = await next.peekHeadChecksum(q1, s.boundary);
+  assert.equal(await next.tryReadLocalReplicaMatchingHead(key), undefined);
+  await assert.rejects(next.readCloudBlocksAndDecode(), /快照/);
+  s.tables.heads[0] = healthy;
+  const reuse = s.open();
+  await reuse.peekHeadChecksum(q1, s.boundary);
+  const replaced = { ...s.lost, data: JSON.stringify({ ...JSON.parse(s.lost.data), generation: 2 }) };
+  assert.throws(() => reuse.readableRows([healthy, replaced]), /更新/);
+});
+
+test('count pruning at 10000 keeps an exact worker projection, including a durable legacy age cutoff', () => {
+  const f = databaseFixture(10000);
+  const uid = 'synthetic-owner';
+  const before = f.state;
+  const local = f.merge.merge(f.merge.emptyState(), f.changed, f.now + 2);
+  local.retentionFrontier.cutoffAt = f.now - 1000000;
+  const boundary = local.retentionFrontier;
+  f.tables.history_sync_retention_v1 = [{ account_uid: uid, cutoff_at: boundary.cutoffAt,
+    boundary_visited_at: boundary.boundaryVisitedAt, boundary_visit_id: boundary.boundaryVisitId,
+    updated_at: boundary.updatedAt }];
+  f.tables.history_sync_canonical_visits_v1 = local.visits.map(v => ({ account_uid: uid,
+    visit_id: v.visitId, payload_json: JSON.stringify(v) }));
+  f.tables.history_sync_tombstones_v1 = [];
+  f.tables.history_sync_outbox_v1 = [{ account_uid: uid, mutation_id: 'new', kind: 'upsert_visit',
+    payload_json: JSON.stringify({ kind: 'upsert_visit', visit: f.changed.visits.at(-1) }) }];
+  assert.ok(f.run().errorMessage, 'an unexplained frontier change still needs the full plan');
+  f.reset();
+  const plan = f.run(1);
+  assert.equal(plan.errorMessage, '');
+  assert.deepEqual(Array.from(plan.mutationIds), ['new']);
+  assert.ok(f.counts().urlParses <= 10000, 'only normalize local visits once');
+  const confirmed = f.codec.decodeRows(apply(f.base.rowsToUpsert, plan.projection), f.now + 3, true);
+  const expected = f.merge.mergeKeepingPreferredVisits(before, local, f.now + 3);
+  assert.ok(f.merge.sameState(confirmed.state, expected));
+  assert.equal(confirmed.state.visits.length, 10000);
+  assert.ok(!confirmed.state.visits.some(v => v.visitId === before.visits.at(-1).visitId));
+  const row = f.tables.history_sync_canonical_visits_v1[3];
+  const saved = row.payload_json;
+  row.payload_json = JSON.stringify({ ...JSON.parse(saved), url: 'invalid' });
+  assert.ok(f.run(1).errorMessage, 'normalization must never silently drop a visit from the published window');
+  row.payload_json = saved;
+  f.tables.history_sync_outbox_v1 = [];
+  assert.equal(f.run(1).errorMessage, '', 'removing the last queued upsert must still publish the new boundary');
+  const eligible = state => f.codec.collectDirtyBucketIndexes(state, f.now, ['new'], false, 1);
+  for (const change of [
+    s => { s.retentionFrontier.boundaryVisitId = 'wrong'; },
+    s => { s.visits[0].visitedAt = boundary.boundaryVisitedAt - 1; },
+    s => { s.visits.pop(); },
+    s => { s.visits.push(before.visits.at(-1)); },
+    s => { s.tombstones.push({ visitId: s.visits[0].visitId, deletedAt: f.now + 1 }); },
+    s => { s.clearBefore = boundary.boundaryVisitedAt; }
+  ]) {
+    const state = structuredClone(local);
+    change(state);
+    assert.equal(eligible(state), undefined);
+  }
+  assert.equal(f.codec.collectDirtyBucketIndexes(local, f.now, [], true, 1), undefined);
+  f.tables.history_sync_outbox_v1 = Array.from({ length: 33 }, (_, i) => {
+    const kind = i === 32 ? 'clear_before' : 'upsert_visit';
+    return { account_uid: uid, mutation_id: String(i), kind, payload_json: JSON.stringify({ kind }) };
+  });
+  assert.ok(f.run(1).errorMessage, 'a clear past the hint limit must prevent reuse');
 });

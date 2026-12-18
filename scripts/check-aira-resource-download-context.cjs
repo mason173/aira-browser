@@ -20,6 +20,7 @@ function load(relativePath) {
     exports,
     require(name) {
       if (name.endsWith('/AppResourceText')) return resources;
+      if (name.endsWith('/BuildVariantFlags')) return { AIRA_MEDIA_DISCOVERY_ENABLED: true };
       if (name.endsWith('/MediaManifestModels')) return load('features/mediaDiscovery/MediaManifestModels.ets');
       if (name.endsWith('/MediaResourceProjectionModels')) return load('features/mediaDiscovery/MediaResourceProjectionModels.ets');
       if (name.endsWith('/BrowserWindowRuntime')) return {
@@ -53,37 +54,116 @@ async function main() {
     const { BrowserMediaResourceSessionCoordinator } = load('core/browser/BrowserMediaResourceSessionCoordinator.ets');
     const coordinator = Object.create(BrowserMediaDiscoveryCoordinator.prototype);
     const session = Object.create(BrowserMediaResourceSessionCoordinator.prototype);
-    const runtime = { fullAppServiceMode: true, webVideoTakeoverEnabled: true, mediaResourcesPanelOpen: false };
+    const runtime = { fullAppServiceMode: true, webPageVisible: true, mediaResourcesPanelOpen: false };
     const host = { resolveActiveTabId: () => 'gallery', buildRuntimeContext: () => runtime, isActiveTab: () => true,
       resolveInteractionQuietDelayMs: () => 0, applyMediaDiscoverySurfaceState: state => { published = state; } };
     let published, available = 1, reads = 0, scans = 0;
-    coordinator.resourceDomScanState = { inProgress: false };
     coordinator.surfaceRefreshTimerByTab = new Map();
     coordinator.projectLegacyMediaSnapshot = () => { reads++; return { tabId: 'gallery', records: [], available }; };
     coordinator.surfaceCoordinator = new BrowserMediaDiscoverySurfaceCoordinator({
       projectResourceList: snapshot => ({ items: [{ id: snapshot.available }], counts: { all: 1, video: 0 } })
     });
     coordinator.logMediaSurface = () => {};
-    coordinator.runManualResourceScanForActiveTab = () => { scans++; };
+    coordinator.runManualResourceScanForActiveTab = (currentHost, deep = false) => {
+      assert.equal(currentHost, host);
+      assert.equal(deep, false);
+      assert.equal(published.resourceListItems[0].id, 2);
+      scans++;
+    };
     session.mediaDiscoveryCoordinator = coordinator;
     session.mediaDiscoveryHost = host;
     session.applyManifestParseState = () => {};
     session.config = {};
-    session.transientSurfaceCoordinator = { present() {} }; // Queued behind another sheet.
+    session.transientSurfaceCoordinator = { present() {}, isVisible: () => runtime.mediaResourcesPanelOpen };
 
     coordinator.refreshActiveMediaDiscoverySurface(host);
     session.openResources();
+    const present = { lane: 'custom_bottom', surfaceId: 'resource_candidates', reason: 'present' };
+    session.handleTransientSurfaceUpdate(present); // Ignore stale updates while the sheet is hidden.
     available = 2;
     coordinator.requestMediaDiscoverySurfaceRefresh('gallery', host);
     assert.equal(reads, 0);
     assert.equal(scans, 0);
     runtime.mediaResourcesPanelOpen = true;
-    session.handleTransientSurfaceUpdate({ lane: 'custom_bottom', surfaceId: 'resource_candidates', reason: 'present' });
+    session.handleTransientSurfaceUpdate(present);
     assert.equal(scans, 1);
     assert.equal(published.resourceListItems[0].id, 2);
     available = 3;
     coordinator.requestMediaDiscoverySurfaceRefresh('gallery', host);
     assert.equal(published.resourceListItems[0].id, 3);
+  });
+
+  await check('only an explicit tap in the visible, idle resource sheet requests a deep scan', () => {
+    const { BrowserMediaResourceSessionCoordinator } = load('core/browser/BrowserMediaResourceSessionCoordinator.ets');
+    const calls = [];
+    let visible = false, tab = 'gallery', snapshot;
+    const host = { resolveActiveTabId: () => tab };
+    const surface = { isVisible: id => id === 'resource_candidates' && visible };
+    const publish = busy => session.applyDiscoverySurfaceState({
+      resourceListItems: [], resourceTabCounts: { all: 0 }, resourceScanInProgress: busy
+    });
+    const discovery = {
+      runManualResourceScanForActiveTab(currentHost, deep) {
+        calls.push([currentHost.resolveActiveTabId(), deep]);
+        publish(true);
+      }
+    };
+    const session = new BrowserMediaResourceSessionCoordinator(discovery, host, surface, {}, {},
+      { publishSnapshot: state => { snapshot = state; } }, {});
+    const tap = () => session.handleResourcesOverlayAction({ type: 'deep_scan' });
+    tap();
+    visible = true;
+    publish(true);
+    tap();
+    assert.equal(calls.length, 0);
+    publish(false);
+    tap();
+    tap();
+    assert.equal(snapshot.resourceScanInProgress, true);
+    assert.deepEqual(calls, [['gallery', true]]);
+    tab = 'next';
+    publish(false);
+    assert.equal(snapshot.resourceListItems.length, 0);
+    assert.equal(calls.length, 1);
+    tap();
+    assert.deepEqual(calls, [['gallery', true], ['next', true]]);
+    visible = false;
+    publish(false);
+    tap();
+    assert.equal(calls.length, 2);
+  });
+
+  await check('closing, swiping away or resetting the resource sheet cancels the scan', () => {
+    const { BrowserMediaResourceSessionCoordinator } = load('core/browser/BrowserMediaResourceSessionCoordinator.ets');
+    let cancellations = 0;
+    const discovery = { cancelResourceScan() { cancellations++; } };
+    const session = new BrowserMediaResourceSessionCoordinator(discovery, {}, {}, {}, {}, { publishSnapshot() {} }, {});
+    session.handleTransientSurfaceUpdate({ lane: 'custom_bottom', surfaceId: 'web_page_tools', reason: 'dismiss' });
+    assert.equal(cancellations, 0);
+    for (const reason of ['dismiss', 'dismissed', 'reset']) {
+      cancellations = 0;
+      session.handleTransientSurfaceUpdate({ lane: 'custom_bottom', surfaceId: 'resource_candidates', reason });
+      assert.equal(cancellations, 1, reason);
+    }
+  });
+
+  await check('playback downloads only inspect the current player and stop on tab change', async () => {
+    const { BrowserMediaResourceSessionCoordinator } = load('core/browser/BrowserMediaResourceSessionCoordinator.ets');
+    const calls = [];
+    let active = 'player';
+    const host = { resolveActiveTabId: () => active, showToast: message => calls.push(message),
+      resolvePageUrlForTab: () => 'https://example.test/watch', buildRuntimeContext: () => ({}) };
+    const discovery = {
+      resolveActivePlaybackDownload: () => ({ reason: 'missing_resource' }),
+      runPlaybackDownloadScanForTab(tabId, currentHost) {
+        assert.equal(currentHost, host);
+        calls.push(tabId);
+        active = 'next';
+      }
+    };
+    const session = new BrowserMediaResourceSessionCoordinator(discovery, host, {}, {}, {}, {}, {});
+    await session.requestActivePlaybackDownload('player', 'target');
+    assert.deepEqual(calls, ['player', 'app.string.media_resource_toast_session_expired']);
   });
 
   await check('sniffed extensionless HLS keeps its format and captured request context', () => {

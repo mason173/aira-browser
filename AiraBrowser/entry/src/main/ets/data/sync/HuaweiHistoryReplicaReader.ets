@@ -7,6 +7,7 @@ import { AiraHistoryRemoteWriteProjection,
   AiraHistoryTaskpoolTransferCodec } from '../../services/sync/AiraHistoryTaskpoolTransferCodec';
 
 export interface HuaweiHistoryDatabasePlan {
+  requiresFullPlan?: boolean;
   projection?: AiraHistoryRemoteWriteProjection;
   desiredBuffer?: ArrayBuffer;
   mutationIds: string[];
@@ -38,7 +39,8 @@ export class HuaweiHistoryReplicaReader {
     rowBuffer: ArrayBuffer,
     uid: string,
     deviceId: string,
-    knownHeadUpdatedAt: number
+    knownHeadUpdatedAt: number,
+    prunedCount: number = 0
   ): HuaweiHistoryDatabasePlan {
     const startedAt = Date.now();
     let store: relationalStore.RdbStore | undefined = undefined;
@@ -57,12 +59,13 @@ export class HuaweiHistoryReplicaReader {
       store = undefined;
       const localReadAt = Date.now();
       if (local.visits.length > HISTORY_SYNC_MAX_VISITS) {
-        return { mutationIds: [], errorMessage: 'retention' };
+        return { mutationIds: [], errorMessage: 'retention', requiresFullPlan: true };
       }
       const codec = new HuaweiSpaceHistorySnapshotCodec(uid, deviceId);
-      const dirty = codec.collectDirtyBucketIndexes(local, knownHeadUpdatedAt, pending.visitIds, pending.hasRangeOrClear);
+      const dirty = codec.collectDirtyBucketIndexes(local, knownHeadUpdatedAt, pending.visitIds,
+        pending.hasRangeOrClear, prunedCount);
       if (dirty === undefined) {
-        return { mutationIds: [], errorMessage: 'no-dirty' };
+        return { mutationIds: [], errorMessage: 'full-merge-required', requiresFullPlan: true };
       }
       phase = 'decode-rows';
       const rows = AiraHistoryTaskpoolTransferCodec.decodeRows(rowBuffer);
@@ -103,13 +106,20 @@ export class HuaweiHistoryReplicaReader {
     predicates.equalTo('account_uid', uid);
     predicates.orderByAsc('created_at');
     predicates.orderByAsc('mutation_id');
-    const result = store.queryWithoutRowCountSync(predicates, ['mutation_id', 'payload_json']);
+    const result = store.queryWithoutRowCountSync(predicates, ['mutation_id', 'kind', 'payload_json']);
     const pending: HistoryReplicaPendingSnapshot = { mutationIds: [], visitIds: [], hasRangeOrClear: false };
     try {
       const index = result.getColumnIndex('mutation_id');
+      const kind = result.getColumnIndex('kind');
       const payload = result.getColumnIndex('payload_json');
       while (result.goToNextRow()) {
         pending.mutationIds.push(result.getString(index));
+        // The hint budget only limits ID extraction. A clear/range must never be
+        // hidden by a long queue of regular upserts.
+        const mutationKind = result.getString(kind);
+        if (mutationKind === 'delete_range' || mutationKind === 'clear_before') {
+          pending.hasRangeOrClear = true;
+        }
         if (pending.mutationIds.length > 32) { continue; }
         const mutation = JSON.parse(result.getString(payload)) as HistorySyncMutation;
         if (mutation.kind === 'delete_range' || mutation.kind === 'clear_before') {

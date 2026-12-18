@@ -1,17 +1,22 @@
 // Each injected probe gets a fresh set of measurements for its synchronous scan.
 export const MEDIA_ELEMENT_RANKING_SCRIPT: string = `
+    // The caller supplies hasScanBudget() and the shared document policy.
+    var remainingFrames = 12;
     function collectMediaElements(root, output, depth, limit) {
-      if (!root || depth > 3 || output.length >= limit) return;
+      if (!root || depth > 3 || output.length >= limit || !hasScanBudget()) return;
       try {
         var elements = root.querySelectorAll ? root.querySelectorAll('video, audio') : [];
-        for (var index = 0; index < elements.length && output.length < limit; index++) {
+        for (var index = 0; index < elements.length && output.length < limit && hasScanBudget(); index++) {
           output.push(elements[index]);
         }
+        if (depth === 3 || remainingFrames <= 0 || output.length >= limit || !hasScanBudget()) return;
         var frames = root.querySelectorAll ? root.querySelectorAll('iframe,frame') : [];
-        for (var frameIndex = 0; frameIndex < frames.length && output.length < limit; frameIndex++) {
+        for (var frameIndex = 0; frameIndex < frames.length && remainingFrames > 0 &&
+          output.length < limit && hasScanBudget(); frameIndex++) {
+          remainingFrames--;
           try {
             var doc = frames[frameIndex].contentDocument;
-            if (doc) {
+            if (doc && !isSignInDocument(doc)) {
               collectMediaElements(doc, output, depth + 1, limit);
             }
           } catch (e) {
@@ -25,6 +30,7 @@ export const MEDIA_ELEMENT_RANKING_SCRIPT: string = `
 
     function measureMedia(el) {
       if (mediaMeasurements.has(el)) return mediaMeasurements.get(el);
+      if (!hasScanBudget()) return { score: 0, visible: false };
       var score = 0;
       var visible = true;
       try {
@@ -55,6 +61,20 @@ export const MEDIA_ELEMENT_RANKING_SCRIPT: string = `
       var measurement = { score: score, visible: visible };
       mediaMeasurements.set(el, measurement);
       return measurement;
+    }
+
+    function visitMediaSources(element, visit) {
+      var type = element.getAttribute && element.getAttribute('type');
+      var current = element.currentSrc || '';
+      var source = element.src || (element.getAttribute && element.getAttribute('src'));
+      if (current) visit(current, type);
+      if (source && source !== current) visit(source, type);
+      if (!hasScanBudget() || !element.querySelectorAll) return;
+      var sources = element.querySelectorAll('source');
+      for (var index = 0; index < sources.length && index < 8 && hasScanBudget(); index++) {
+        var child = sources[index];
+        visit(child.src || child.getAttribute('src'), child.getAttribute('type'));
+      }
     }
 
     function collectRankedMediaElements(limit) {

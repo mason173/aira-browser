@@ -43,7 +43,7 @@ export interface BrowserMediaResourceSessionSnapshot {
 }
 
 export interface BrowserMediaResourcesOverlayAction {
-  type: 'close' | 'resource' | 'batch';
+  type: 'close' | 'deep_scan' | 'resource' | 'batch';
   candidateId?: string;
   resourceAction?: MediaResourceAction;
   candidateIds?: string[];
@@ -148,9 +148,12 @@ export class BrowserMediaResourceSessionCoordinator {
     if (update.lane !== 'custom_bottom' || update.surfaceId !== 'resource_candidates') {
       return;
     }
-    if (update.reason === 'present') {
+    if (update.reason === 'present' && this.transientSurfaceCoordinator.isVisible('resource_candidates')) {
       this.mediaDiscoveryCoordinator.refreshActiveMediaDiscoverySurface(this.mediaDiscoveryHost);
       void this.mediaDiscoveryCoordinator.runManualResourceScanForActiveTab(this.mediaDiscoveryHost);
+    }
+    if (update.reason === 'dismiss' || update.reason === 'dismissed' || update.reason === 'reset') {
+      this.mediaDiscoveryCoordinator.cancelResourceScan();
     }
     if (update.reason === 'dismissed' || update.reason === 'reset') {
       this.applyManifestParseState('resource', '', undefined);
@@ -177,6 +180,12 @@ export class BrowserMediaResourceSessionCoordinator {
   handleResourcesOverlayAction(action: BrowserMediaResourcesOverlayAction): void {
     if (action.type === 'close') {
       this.closeResources();
+      return;
+    }
+    if (action.type === 'deep_scan') {
+      if (!this.snapshot.resourceScanInProgress && this.transientSurfaceCoordinator.isVisible('resource_candidates')) {
+        void this.mediaDiscoveryCoordinator.runManualResourceScanForActiveTab(this.mediaDiscoveryHost, true);
+      }
       return;
     }
     if (action.type === 'batch') {
@@ -211,20 +220,24 @@ export class BrowserMediaResourceSessionCoordinator {
     }
     this.activePlaybackDownloadInFlight = true;
     try {
-      await this.mediaDiscoveryCoordinator.runTakeoverLaunchProbeForTab(tabId, this.mediaDiscoveryHost);
       if (this.mediaDiscoveryHost.resolveActiveTabId() !== tabId) {
-        this.mediaDiscoveryHost.showToast(
-          resolveAppResourceText($r('app.string.media_resource_toast_session_expired'))
-        );
+        this.mediaDiscoveryHost.showToast(resolveAppResourceText($r('app.string.media_resource_toast_session_expired')));
         return;
       }
-      const resolution = this.mediaDiscoveryCoordinator.resolveActivePlaybackDownload({
-        tabId: tabId,
-        runtime: this.mediaDiscoveryHost.buildRuntimeContext(),
-        resourcePanelOpen: this.isResourceSurfaceMounted() || this.snapshot.hlsTakeoverMounted
+      const pageUrl = this.mediaDiscoveryHost.resolvePageUrlForTab(tabId);
+      let resolution = this.mediaDiscoveryCoordinator.resolveActivePlaybackDownload({
+        tabId: tabId, runtime: this.mediaDiscoveryHost.buildRuntimeContext()
       }, playbackTargetId);
-      if (resolution.state !== undefined) {
-        this.applyDiscoverySurfaceState(resolution.state);
+      if (resolution.reason === 'missing_resource') {
+        await this.mediaDiscoveryCoordinator.runPlaybackDownloadScanForTab(tabId, this.mediaDiscoveryHost);
+        if (this.mediaDiscoveryHost.resolveActiveTabId() !== tabId ||
+          this.mediaDiscoveryHost.resolvePageUrlForTab(tabId) !== pageUrl) {
+          this.mediaDiscoveryHost.showToast(resolveAppResourceText($r('app.string.media_resource_toast_session_expired')));
+          return;
+        }
+        resolution = this.mediaDiscoveryCoordinator.resolveActivePlaybackDownload({
+          tabId: tabId, runtime: this.mediaDiscoveryHost.buildRuntimeContext()
+        }, playbackTargetId);
       }
       if (resolution.downloadRequest === undefined) {
         this.mediaDiscoveryHost.showToast(resolution.message);

@@ -69,6 +69,7 @@ export default function browserWebToolbarClearancePolicyTest(): void {
       const scripts: string[] = [];
       let overlayActive = true;
       const coordinator = new BrowserWebToolbarClearanceCoordinator({
+        resolvePageUrl: (_tabId: string): string => 'https://example.test/',
         readFacts: () => ({
           tabId: 'tab-1',
           overlayActive: overlayActive,

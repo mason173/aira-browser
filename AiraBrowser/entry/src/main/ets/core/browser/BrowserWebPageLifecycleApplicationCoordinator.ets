@@ -8,7 +8,7 @@ import {
   WebPageEventRoute,
   WebPageEventRouteInput
 } from '../web/WebEventRouter';
-import { WebPagePresentation, WebRuntimeBridge } from '../web/WebRuntimeBridge';
+import { WEB_TRANSIENT_LOADING_TITLE, WebPagePresentation, WebRuntimeBridge } from '../web/WebRuntimeBridge';
 import { WebRecoveryManager } from '../web/WebRecoveryManager';
 import { BrowserTabRuntimePatch, BrowserTabState, BrowserTabManagerPort } from '../tabs/TabManager';
 import { resolveCurrentSiteUrl } from './AddressDisplayFormatter';
@@ -223,6 +223,7 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
   private readonly loadFailureHost: BrowserWebLoadFailureHost;
   private readonly followupHost: BrowserWebFollowupEventHost;
   private readonly navigationHistoryMetadataHost: BrowserWebNavigationHistoryMetadataHost;
+  private readonly nativeRouteHistoryHost: BrowserWebNavigationHistoryMetadataHost;
   private readonly featureEffectsCoordinator: BrowserWebPageFeatureEffectsCoordinator;
   private readonly loadingProgressCoordinator: BrowserLoadingProgressCoordinator;
   private readonly loadingProgressHost: BrowserLoadingProgressHost;
@@ -238,6 +239,7 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
     this.loadFailureHost = this.buildLoadFailureHost();
     this.followupHost = this.buildFollowupEventHost();
     this.navigationHistoryMetadataHost = this.buildNavigationHistoryMetadataHost();
+    this.nativeRouteHistoryHost = this.buildNavigationHistoryMetadataHost(false);
     this.featureEffectsCoordinator = new BrowserWebPageFeatureEffectsCoordinator(
       dependencies.featureEffectsDependencies
     );
@@ -762,7 +764,7 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
       this.resolveShellFacts().activeTabId,
       visibleEventUrl
     );
-    this.dependencies.mediaRuntimeObservationCoordinator.beginDocument(tabId);
+    this.dependencies.mediaRuntimeObservationCoordinator.beginDocument(tabId, visibleEventUrl);
     if (this.shouldHandleActiveWebTab(tabId)) {
       if (this.dependencies.loadFailureSurfaceCoordinator.isWebDocumentLoading(tabId)) {
         this.applyLoadingProgressError();
@@ -868,6 +870,7 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
       return;
     }
     downloadNavigationStateCoordinator.markStableNavigationCommitted(tabId, resolvedEventUrl);
+    this.dependencies.mediaRuntimeObservationCoordinator.reconcileDocumentUrl(tabId, resolvedEventUrl);
     this.dependencies.navigationStateSyncCoordinator.recordCurrentDocumentUrl(tabId, resolvedEventUrl);
     const isRestorableNavigationCandidate =
       !downloadNavigationStateCoordinator.shouldTreatAsNonRestorableNavigation(resolvedEventUrl);
@@ -913,7 +916,6 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
     this.featureEffectsCoordinator.applyPageEndEffects(
       tabId,
       resolvedEventUrl,
-      presentation.currentTitle,
       this.dependencies.host
     );
     this.dependencies.backgroundOpenPromptCoordinator.updateTab(tabId, {
@@ -1002,13 +1004,14 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
     this.dependencies.quickSearchSwitchingCoordinator.handleLoadFinished(tabId);
   }
 
-  handleNavigationEntryCommitted(tabId: string, details: LoadCommittedDetails): void {
+  // Only an accepted URL change within the current document needs a reader/viewport refresh.
+  handleNavigationEntryCommitted(tabId: string, details: LoadCommittedDetails): boolean {
     const rawCommittedUrl = details.url.trim();
     const committedUrl = this.dependencies.visibleUrlService.resolveVisibleUrl(rawCommittedUrl);
     const downloadNavigationStateCoordinator = this.dependencies.downloadNavigationStateCoordinator;
     if (details.isMainFrame &&
-      this.shouldIgnoreStaleMainFrameWebEvent(tabId, committedUrl, 'navigation_entry_committed')) {
-      return;
+      this.shouldIgnoreStaleMainFrameWebEvent(tabId, committedUrl, 'navigation_entry_committed', details.isSameDocument)) {
+      return false;
     }
     if (details.isMainFrame &&
       this.errorDocumentLoadCoordinator.shouldIgnoreCommittedUrl(
@@ -1017,7 +1020,7 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
         'navigation_entry_committed'
       )) {
       this.dependencies.webLoadRuntimeCoordinator.commitUserAgentNavigation(tabId, committedUrl, true);
-      return;
+      return false;
     }
     if (details.isMainFrame &&
       downloadNavigationStateCoordinator.shouldSkipTabStatePersistence(
@@ -1031,8 +1034,9 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
         'navigation_entry_committed'
       );
       this.dependencies.webLoadRuntimeCoordinator.commitUserAgentNavigation(tabId, committedUrl, true);
-      return;
+      return false;
     }
+    const route = this.resolveSameDocumentRoute(tabId, committedUrl, details);
     this.dependencies.webLoadRuntimeCoordinator.commitUserAgentNavigation(
       tabId,
       committedUrl,
@@ -1044,17 +1048,20 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
       committedUrl,
       details.isMainFrame
     );
-    this.dependencies.quickSearchSwitchingCoordinator.handleNavigationCommitted(
-      tabId,
-      committedUrl,
-      {
-        navigationType: details.navigationType,
-        isMainFrame: details.isMainFrame,
-        isSameDocument: details.isSameDocument,
-        didReplaceEntry: details.didReplaceEntry
-      }
-    );
+    if (route === undefined || route.oldUrl === route.newUrl) {
+      this.dependencies.quickSearchSwitchingCoordinator.handleNavigationCommitted(
+        tabId,
+        committedUrl,
+        {
+          navigationType: details.navigationType,
+          isMainFrame: details.isMainFrame,
+          isSameDocument: details.isSameDocument,
+          didReplaceEntry: details.didReplaceEntry
+        }
+      );
+    }
     if (details.isMainFrame) {
+      this.dependencies.mediaRuntimeObservationCoordinator.reconcileDocumentUrl(tabId, committedUrl);
       this.dependencies.pageChromeThemeSamplingCoordinator.clearTab(tabId);
     }
     const shouldHandleActiveTab = this.resolveFollowupRouteShouldHandleActiveTab(tabId);
@@ -1071,6 +1078,57 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
       commit,
       this.followupHost
     );
+    if (route === undefined) {
+      return false;
+    }
+    const tab = this.findTabById(tabId);
+    if (tab === undefined || tab.url !== committedUrl) {
+      return false;
+    }
+    if (route.oldUrl === route.newUrl) {
+      // Back/Forward may move between two entries at the same URL.
+      this.recordSameDocumentHistory(tab, route, this.nativeRouteHistoryHost);
+      return false;
+    }
+    this.applySameDocumentRouteEffects(tab, route, true);
+    return true;
+  }
+
+  private resolveSameDocumentRoute(
+    tabId: string,
+    committedUrl: string,
+    details: LoadCommittedDetails
+  ): BrowserHistoryApiChangeEvent | undefined {
+    if (!details.isMainFrame || !details.isSameDocument || !/^https?:\/\//i.test(committedUrl)) {
+      return undefined;
+    }
+    const tab = this.findTabById(tabId);
+    if (tab === undefined || tab.isHome) {
+      return undefined;
+    }
+    const previousUrl = this.dependencies.visibleUrlService.resolveVisibleUrl(
+      resolveCurrentSiteUrl(tab.url, tab.pendingUrl)
+    );
+    const traversal = !details.didReplaceEntry && details.navigationType === WebNavigationType.MAIN_FRAME_EXISTING_ENTRY;
+    if (previousUrl === committedUrl && !traversal) {
+      return undefined;
+    }
+    // ArkWeb groups history traversal and replaceState under EXISTING_ENTRY.
+    // A replacement must be identified before search reconciles its old entry.
+    const event: BrowserHistoryApiChangeEvent = {
+      kind: 'pushState',
+      oldUrl: previousUrl,
+      newUrl: committedUrl,
+      timestamp: Date.now()
+    };
+    if (details.didReplaceEntry) {
+      event.kind = 'replaceState';
+    } else if (traversal) {
+      event.kind = 'popstate';
+    } else if (previousUrl.split('#')[0] === committedUrl.split('#')[0]) {
+      event.kind = 'hashchange';
+    }
+    return event;
   }
 
   handleErrorReceive(tabId: string, event: OnErrorReceiveEvent): void {
@@ -1277,7 +1335,8 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
   private shouldIgnoreStaleMainFrameWebEvent(
     tabId: string,
     eventUrl: string,
-    eventName: WebMainFrameEventKind
+    eventName: WebMainFrameEventKind,
+    sameDocument: boolean = false
   ): boolean {
     const facts = this.resolveShellFacts();
     const tab = this.findTabById(tabId);
@@ -1295,6 +1354,23 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
     });
     if (decision.accepted) {
       return false;
+    }
+    // A background SPA has no foreground candidate. Only its own live controller can
+    // confirm a route beyond the settled document, never an outstanding navigation.
+    if (sameDocument && !this.shouldHandleActiveWebTab(tabId) && tab !== undefined && !tab.isHome &&
+      decision.committedUrl.length > 0 && decision.committedUrl === tab.url &&
+      decision.expectedUrl === decision.committedUrl && /^https?:\/\//i.test(visibleEventUrl)) {
+      try {
+        const controller = this.dependencies.runtimeLifecyclePort.resolveController(tabId);
+        if (controller !== undefined &&
+          this.dependencies.visibleUrlService.resolveVisibleUrl(controller.getUrl()) === visibleEventUrl) {
+          this.dependencies.webEventRouter.beginNavigation(tabId, visibleEventUrl, false);
+          this.dependencies.webEventRouter.releaseNavigation(tabId);
+          return false;
+        }
+      } catch (_error) {
+        return true;
+      }
     }
     return true;
   }
@@ -1321,22 +1397,22 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
     ).shouldHandleActiveTab;
   }
 
-  handleHistoryApiUrlChange(tabId: string, payloadJson: string): void {
+  handleHistoryApiUrlChange(tabId: string, payloadJson: string): boolean {
     const previousUrl = this.resolvePageUrlForTab(tabId);
     const decision = this.dependencies.historyApiBridgePolicy.resolveChange(payloadJson, previousUrl);
     if (!decision.accepted || decision.event === undefined) {
-      return;
+      return false;
     }
-    this.applyHistoryApiUrlChange(tabId, decision.event);
+    return this.applyHistoryApiUrlChange(tabId, decision.event);
   }
 
   private applyHistoryApiUrlChange(
     tabId: string,
     event: BrowserHistoryApiChangeEvent
-  ): void {
+  ): boolean {
     const tab = this.findTabById(tabId);
     if (tab === undefined || tab.isHome) {
-      return;
+      return false;
     }
     const url = this.dependencies.visibleUrlService.resolveVisibleUrl(event.newUrl);
     const normalizedEvent: BrowserHistoryApiChangeEvent = {
@@ -1350,46 +1426,105 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
       url,
       'history_api_url_change'
     )) {
-      return;
+      return false;
     }
     if (this.dependencies.downloadNavigationStateCoordinator
       .shouldSkipTabStatePersistence(tabId, url, 'history_api_url_change')) {
+      return false;
+    }
+    this.applySameDocumentCommittedPatch(tabId, url, tab.title);
+    this.applySameDocumentRouteEffects(tab, normalizedEvent, false);
+    return true;
+  }
+
+  private recordSameDocumentHistory(
+    tab: BrowserTabState,
+    event: BrowserHistoryApiChangeEvent,
+    host: BrowserWebNavigationHistoryMetadataHost
+  ): void {
+    // Appending on traversal would destroy the forward list. ArkWeb and the
+    // restorable tab can have different offsets, so require an exact URL match.
+    const history = tab.navigationHistory;
+    if (event.kind === 'replaceState' && history[tab.navigationIndex] === event.oldUrl) {
+      const updated = history.slice();
+      updated[tab.navigationIndex] = event.newUrl;
+      this.applyTabPatch(tab.id, { navigationHistory: updated }, true);
       return;
     }
-    this.dependencies.runtimeLifecyclePort.patchRuntimeNavigationState(tabId, url);
-    this.applySameDocumentCommittedPatch(tabId, url, tab.title);
+    if (event.kind === 'popstate') {
+      let index = history.indexOf(event.newUrl);
+      if (index >= 0 && index !== history.lastIndexOf(event.newUrl)) {
+        try {
+          const entries = this.dependencies.runtimeLifecyclePort.resolveController(tab.id)?.getBackForwardEntries();
+          index = entries !== undefined && history[entries.currentIndex] === event.newUrl ? entries.currentIndex : -1;
+        } catch (_error) {
+          index = -1;
+        }
+      }
+      if (index >= 0 && index !== tab.navigationIndex) {
+        this.applyTabPatch(tab.id, { navigationIndex: index }, true);
+      } else if (event.newUrl !== event.oldUrl) {
+        // If the controller detached, keep both directions and persist only
+        // the URL/restorable state already confirmed by the commit.
+        host.persistTabs();
+      }
+      return;
+    }
     this.dependencies.commitCoordinator.recordNavigationMetadata(
       this.dependencies.tabManager,
-      tabId,
-      url,
+      tab.id,
+      event.newUrl,
       tab.title,
-      this.navigationHistoryMetadataHost
+      host
     );
-    this.dependencies.runtimeLifecyclePort.rememberProvisionalNavigation(tabId, url);
-    if (this.shouldHandleActiveWebTab(tabId)) {
-      this.dependencies.navigationStateSyncCoordinator.syncSoon();
+  }
+
+  private applySameDocumentRouteEffects(
+    tab: BrowserTabState,
+    normalizedEvent: BrowserHistoryApiChangeEvent,
+    nativeCommit: boolean
+  ): void {
+    const tabId = tab.id;
+    const url = normalizedEvent.newUrl;
+    this.dependencies.runtimeLifecyclePort.patchRuntimeNavigationState(tabId, url);
+    this.recordSameDocumentHistory(
+      tab,
+      normalizedEvent,
+      nativeCommit ? this.nativeRouteHistoryHost : this.navigationHistoryMetadataHost
+    );
+    if (!nativeCommit) {
+      this.dependencies.runtimeLifecyclePort.rememberProvisionalNavigation(tabId, url);
+      if (this.shouldHandleActiveWebTab(tabId)) {
+        this.dependencies.navigationStateSyncCoordinator.syncSoon();
+      }
     }
     this.featureEffectsCoordinator.applyHistoryUrlRuntimeEffects(
       tabId,
       url,
       this.dependencies.host
     );
-    if (event.kind !== 'init') {
+    if (normalizedEvent.kind !== 'init') {
       this.dependencies.mediaRuntimeObservationCoordinator.advanceRoute(
         tabId,
         url,
         tab.title,
-        event.kind + ':' + event.timestamp.toString(),
-        event.timestamp
+        normalizedEvent.kind + ':' + normalizedEvent.timestamp.toString(),
+        normalizedEvent.timestamp
       );
-      this.dependencies.runtimeLifecyclePort.publishAcceptedSpaRouteSignal({
-        tabId: tabId,
-        url: url,
-        kind: event.kind,
-        timestamp: event.timestamp
-      });
+      const mediaHost = this.dependencies.mediaDiscoveryHost;
+      if (mediaHost.isActiveTab(tabId) && mediaHost.buildRuntimeContext().mediaResourcesPanelOpen) {
+        this.dependencies.mediaDiscoveryCoordinator.refreshActiveMediaDiscoverySurface(mediaHost);
+      }
+      if (!nativeCommit) {
+        this.dependencies.runtimeLifecyclePort.publishAcceptedSpaRouteSignal({
+          tabId: tabId,
+          url: url,
+          kind: normalizedEvent.kind,
+          timestamp: normalizedEvent.timestamp
+        });
+      }
     }
-    if (tabId === this.resolveShellFacts().activeTabId) {
+    if (!nativeCommit && tabId === this.resolveShellFacts().activeTabId) {
       this.reconcileExternalNavigationPrompt(url);
     }
     this.dependencies.webpageTranslationCoordinator.handleSpaRouteChangedForRuntimeTab(
@@ -1397,13 +1532,7 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
       this.resolveShellFacts().activeTabId,
       url
     );
-    this.dependencies.mediaDiscoveryCoordinator.scheduleSpaRouteProbeIfNeeded(
-      tabId,
-      url,
-      tab.title,
-      this.dependencies.mediaDiscoveryHost
-    );
-    if (event.kind !== 'init') {
+    if (normalizedEvent.kind !== 'init') {
       this.dependencies.quickSearchSwitchingCoordinator.handleHistoryApiUrlChange(tabId, normalizedEvent);
     }
   }
@@ -1562,11 +1691,16 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
       return;
     }
     this.dependencies.navigationStateSyncCoordinator.recordCurrentDocumentUrl(tabId, committedUrl);
-    const nextTitle = this.dependencies.navigationStateSyncCoordinator.resolveTitleForCommittedUrl(
+    let nextTitle = this.dependencies.navigationStateSyncCoordinator.resolveTitleForCommittedUrl(
       tabId,
       committedUrl
     );
     if (isSameDocument) {
+      const tab = this.findTabById(tabId);
+      if (nextTitle === committedUrl && tab !== undefined && tab.title.trim().length > 0 &&
+        tab.title !== tab.url && tab.title !== WEB_TRANSIENT_LOADING_TITLE) {
+        nextTitle = tab.title;
+      }
       this.applySameDocumentCommittedPatch(tabId, committedUrl, nextTitle);
       return;
     }
@@ -1683,7 +1817,9 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
     };
   }
 
-  private buildNavigationHistoryMetadataHost(): BrowserWebNavigationHistoryMetadataHost {
+  private buildNavigationHistoryMetadataHost(
+    syncActiveNavigation: boolean = true
+  ): BrowserWebNavigationHistoryMetadataHost {
     return {
       resolveTabs: (): BrowserTabState[] => this.resolveShellFacts().tabs,
       resolveActiveTabId: (): string => this.resolveShellFacts().activeTabId,
@@ -1697,7 +1833,10 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
         this.dependencies.runtimeMutationPort.refresh([tabId]);
       },
       syncNavigationState: (): void => {
-        this.dependencies.navigationStateSyncCoordinator.sync();
+        // The native navigation commit host has already synchronized the active tab.
+        if (syncActiveNavigation) {
+          this.dependencies.navigationStateSyncCoordinator.sync();
+        }
       },
       persistTabs: (): void => {
         this.dependencies.tabSessionPersistenceCoordinator.persist();

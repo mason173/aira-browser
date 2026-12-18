@@ -1,3 +1,5 @@
+import { isSensitiveMediaPage } from '../../features/mediaDiscovery/MediaDocumentPolicyScript';
+import { AIRA_VIDEO_TAKEOVER_ENABLED } from '../../common/config/BuildVariantFlags';
 import { SitePermissionRule } from '../../common/models/BrowserModels';
 import { BrowserProfileBoundaryService } from '../browser/BrowserProfileBoundaryService';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -22,6 +24,7 @@ const BROWSER_HOME_SUBMIT_DIAGNOSTIC_DOMAIN: number = 0x0000;
 const BROWSER_HOME_SUBMIT_DIAGNOSTIC_TAG: string = 'HomeSearchDiag';
 
 export interface BrowserHostedWebDocumentScripts {
+  videoTakeoverEnabled?: boolean;
   documentStartScripts: ScriptItem[];
   documentStartScriptKey?: string;
   documentEndScripts: ScriptItem[];
@@ -50,15 +53,18 @@ export class BrowserHostedWebDocumentStartScriptCoordinator
     new BrowserWebLocalScrollSignalService();
   private readonly mediaFrameRuntimeCoordinator: BrowserMediaFrameRuntimeCoordinator;
   private readonly isSwipeNavigationEnabled: () => boolean;
+  private readonly isVideoTakeoverEnabled: () => boolean;
   private cachedDocumentScripts?: BrowserHostedWebDocumentScripts;
 
   constructor(
     userScriptRuntimeCoordinator: UserScriptRuntimeCoordinator,
     sitePolicyService: SitePolicyService,
     mediaFrameRuntimeCoordinator: BrowserMediaFrameRuntimeCoordinator,
-    isSwipeNavigationEnabled: () => boolean = (): boolean => false
+    isSwipeNavigationEnabled: () => boolean = (): boolean => false,
+    isVideoTakeoverEnabled: () => boolean = (): boolean => false
   ) {
     this.isSwipeNavigationEnabled = isSwipeNavigationEnabled;
+    this.isVideoTakeoverEnabled = isVideoTakeoverEnabled;
     this.userScriptRuntimeCoordinator = userScriptRuntimeCoordinator;
     this.sitePolicyService = sitePolicyService;
     this.mediaFrameRuntimeCoordinator = mediaFrameRuntimeCoordinator;
@@ -72,12 +78,15 @@ export class BrowserHostedWebDocumentStartScriptCoordinator
       dataScope: tab.dataScope,
       sessionId: tab.id
     });
+    const videoTakeoverEnabled = AIRA_VIDEO_TAKEOVER_ENABLED && this.isVideoTakeoverEnabled() &&
+      !isSensitiveMediaPage(this.resolveTabUrl(tab));
     const swipeNavigationEnabled = this.isSwipeNavigationEnabled();
     const clipboardPermissionRule = this.resolveClipboardPermissionRule(tab);
     const userScriptBundle: UserScriptDocumentStartScriptBundle =
       this.userScriptRuntimeCoordinator.buildDocumentStartScriptBundle(privateMode);
     const documentStartScriptKey = [
-      'browser-document-start-v4',
+      'browser-document-start-v8',
+      videoTakeoverEnabled ? 'video-on' : 'video-off',
       swipeNavigationEnabled ? 'swipe-navigation-on' : 'swipe-navigation-off',
       privateMode ? 'private' : 'regular',
       tab.profileId,
@@ -100,6 +109,7 @@ export class BrowserHostedWebDocumentStartScriptCoordinator
         Date.now() - startedAt
       );
       return {
+        videoTakeoverEnabled: videoTakeoverEnabled,
         documentStartScripts: this.cloneScriptItems(cached.documentStartScripts),
         documentStartScriptKey: cached.documentStartScriptKey,
         documentEndScripts: [],
@@ -110,16 +120,18 @@ export class BrowserHostedWebDocumentStartScriptCoordinator
     const adBlockScripts = sharedAdBlockDocumentStartScriptProviderRegistry.buildForTab(tab);
     const browserScripts = [
       this.backForwardCacheCoordinator.buildCompatibilityDocumentStartScriptItem(),
-      this.mixedContentImageUpgradeScriptService.buildDocumentStartScriptItem(),
-      this.mediaFrameRuntimeCoordinator.buildDocumentStartScriptItem(),
-      this.localScrollSignalService.buildDocumentStartScriptItem(),
-      this.clipboardPermissionScriptService.buildDocumentStartScriptItem(clipboardPermissionRule)
-    ].concat(userScriptBundle.items);
+      this.mixedContentImageUpgradeScriptService.buildDocumentStartScriptItem()
+    ].concat(videoTakeoverEnabled ? [this.mediaFrameRuntimeCoordinator.buildDocumentStartScriptItem()] : []).concat([
+      this.localScrollSignalService.buildDocumentStartScriptItem()
+    ]).concat(clipboardPermissionRule === 'block' ?
+      [this.clipboardPermissionScriptService.buildDocumentStartScriptItem(clipboardPermissionRule)] : [])
+      .concat(userScriptBundle.items);
     if (swipeNavigationEnabled) {
       browserScripts.push(new WebSwipeNavigationScriptService().buildDocumentStartScriptItem());
     }
     const documentStartScripts = browserScripts.concat(adBlockScripts);
     const result: BrowserHostedWebDocumentScripts = {
+      videoTakeoverEnabled: videoTakeoverEnabled,
       documentStartScripts: documentStartScripts,
       documentStartScriptKey: documentStartScriptKey,
       // Multi-megabyte end/idle payloads block ArkWeb before page_begin. The renderer lifecycle owner
@@ -129,6 +141,7 @@ export class BrowserHostedWebDocumentStartScriptCoordinator
       documentStartScriptChars: this.sumScriptItemChars(documentStartScripts)
     };
     this.cachedDocumentScripts = {
+      videoTakeoverEnabled: videoTakeoverEnabled,
       documentStartScripts: this.cloneScriptItems(result.documentStartScripts),
       documentStartScriptKey: result.documentStartScriptKey,
       documentEndScripts: [],

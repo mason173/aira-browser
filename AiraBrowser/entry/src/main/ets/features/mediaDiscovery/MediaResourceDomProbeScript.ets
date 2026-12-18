@@ -1,4 +1,4 @@
-import { MEDIA_LOCATOR_TEXT_RUNTIME } from './MediaLocatorText';
+import { MEDIA_DOCUMENT_POLICY_SCRIPT } from './MediaDocumentPolicyScript';
 import { MEDIA_TITLE_PROBE_RUNTIME } from './MediaTitleProbeScript';
 import { MEDIA_DURATION_PROBE_RUNTIME } from './MediaDurationProbeScript';
 import {
@@ -23,6 +23,7 @@ export interface MediaResourceDomProbeResult {
 
 export interface MediaResourceDomProbePayload {
   ok: boolean;
+  sensitiveDocument?: boolean;
   pageTitle?: string;
   results: MediaResourceDomProbeResult[];
   error?: string;
@@ -30,67 +31,45 @@ export interface MediaResourceDomProbePayload {
 
 const DOM_SCAN_SCRIPT: string = `(function () {
   try {
+    ${MEDIA_DOCUMENT_POLICY_SCRIPT}
+    if (isSignInDocument()) return JSON.stringify({ ok: true, sensitiveDocument: true, results: [] });
+
     var results = [];
     var seen = Object.create(null);
     var deadline = Date.now() + 24;
-    var scannedChars = 0;
     function hasScanBudget() {
       return results.length < 160 && Date.now() < deadline;
     }
     function selectNodes(selector) {
       return hasScanBudget() ? document.querySelectorAll(selector) : [];
     }
-    // Consume each URL token once before classification. A suffix-seeking regex
-    // repeatedly backtracks on long tokens containing many scheme-like prefixes.
-    var resourcePattern = /(?:https?:\\/\\/|\\/\\/)[^"'<>\\s]+/ig;
     var resourceExtensionPattern = /\\.(?:m3u8|m3u|mpd|mp4|m4v|mov|webm|flv|hlv|f4v|mkv|avi|wmv|asf|mpeg|mpg|mpeg4|divx|ogv|ts|m4s|mp3|m4a|aac|wav|flac|ogg|weba|opus|wma|jpg|jpeg|png|webp|gif|avif|svg|pdf|zip|rar|7z|apk|hap|doc|docx|xls|xlsx|ppt|pptx|txt|csv|tar|gz)(?:[?#]|$)/i;
     var resourceHintPattern = /playlist|master|m3u8|mpd|hls|dash|stream|video|media|episode|player|index/i;
 
-    ${MEDIA_LOCATOR_TEXT_RUNTIME}
     ${MEDIA_TITLE_PROBE_RUNTIME}
     ${MEDIA_DURATION_PROBE_RUNTIME}
     var pageTitle = hasScanBudget() ? readMediaPageTitle() : undefined;
 
-    function decodeLooseText(value) {
-      return normalizeMediaLocatorText(value);
-    }
-
-    function normalizeText(value) {
-      return normalizeMediaLocatorText(value);
-    }
-
-    function normalizeScanText(value) {
-      var text = normalizeText(value);
-      var trimmed = text.trim();
-      if (trimmed.length > 0 && trimmed.length <= 2048 && !/["'<>\\s]/.test(trimmed) &&
-        (/^(?:https?:|blob:|\\/\\/|\\/|\\.{1,2}\\/)/i.test(trimmed) ||
-          /\\.(?:m3u8|m3u|mpd|mp4|m4v|mov|webm|flv|mkv|avi|ts|m4s)(?:[?#]|$)/i.test(trimmed))) {
-        return normalizeUrl(trimmed);
-      }
-      return text;
-    }
-
+    // The panel lists existing locators only. Leave embedded configuration
+    // parsing, script text and encoded player fields to explicit deep discovery.
     function normalizeUrl(value) {
-      var url = normalizeText(value).trim();
-      if (url.indexOf('//') === 0) {
-        url = location.protocol + url;
-      }
+      if (!value || typeof value !== 'string' || value.length > 16384 || !value.trim()) return '';
       try {
-        if (!/^(https?:|blob:)/i.test(url)) {
-          url = new URL(url, document.baseURI || location.href).href;
-        }
+        return new URL(value, document.baseURI || location.href).href;
       } catch (e) {
+        return '';
       }
-      return url;
     }
 
-    function isDeferredMediaFieldMatch(text, index) {
-      var prefix = String(text || '').substring(Math.max(0, index - 96), index);
-      return /["']?(?:url_next|next_url|urlNext|nextUrl)["']?\\s*[:=]\\s*["']?\\s*$/i.test(prefix);
+    function addLocator(value, signal, extra) {
+      if (!hasScanBudget() || !value || value.length > 16384 || /["'<>\\s{}]/.test(value)) return;
+      if (resourceExtensionPattern.test(value) || resourceHintPattern.test(value)) {
+        addResult(value, signal, extra);
+      }
     }
 
     function addResult(url, signal, extra) {
-      if (!hasScanBudget() || !String(url || '').trim() || String(url).length > 16384) return;
+      if (!hasScanBudget()) return;
       var normalizedUrl = normalizeUrl(url);
       if (!normalizedUrl) return;
       if (!/^(https?:|blob:)/i.test(normalizedUrl)) return;
@@ -185,56 +164,6 @@ const DOM_SCAN_SCRIPT: string = `(function () {
       }
     }
 
-    function scanText(text, signal) {
-      scanTextWithExtra(text, signal, undefined);
-    }
-
-    function scanTextWithExtra(text, signal, extra) {
-      if (!hasScanBudget() || String(text || '').length > 32768) return;
-      var normalizedText = normalizeScanText(text);
-      resourcePattern.lastIndex = 0;
-      var match;
-      while ((match = resourcePattern.exec(normalizedText)) !== null && hasScanBudget()) {
-        if (match[0].length <= 16384 &&
-          (resourceExtensionPattern.test(match[0]) || resourceHintPattern.test(match[0])) &&
-          !isDeferredMediaFieldMatch(normalizedText, match.index)) {
-          addResult(match[0], signal || 'text_match', extra);
-        }
-      }
-
-      var queryValues = mediaLocatorQueryValues(normalizedText);
-      for (var queryIndex = 0; queryIndex < queryValues.length && hasScanBudget(); queryIndex++) {
-        scanDecodedTextWithExtra(queryValues[queryIndex], signal, extra);
-      }
-      scanEncodedPlayerFields(normalizedText, signal || 'text_match', extra);
-    }
-
-    function scanEncodedPlayerFields(text, signal, extra) {
-      var fieldPattern = /["'](?:url|src|file|video|hls|m3u8)["']\\s*:\\s*["']([A-Za-z0-9+/=_-]{24,})["']/ig;
-      var match;
-      while ((match = fieldPattern.exec(String(text || ''))) !== null && hasScanBudget()) {
-        var decoded = decodeBase64UrlText(match[1] || '');
-        if (decoded) {
-          scanDecodedTextWithExtra(decoded, signal, extra);
-        }
-      }
-    }
-
-    function scanDecodedTextWithExtra(text, signal, extra) {
-      if (!hasScanBudget() || String(text || '').length > 32768) return;
-      var normalizedText = normalizeScanText(text);
-      resourcePattern.lastIndex = 0;
-      var match;
-      while ((match = resourcePattern.exec(normalizedText)) !== null && hasScanBudget()) {
-        if (match[0].length <= 16384 &&
-          (resourceExtensionPattern.test(match[0]) || resourceHintPattern.test(match[0])) &&
-          !isDeferredMediaFieldMatch(normalizedText, match.index)) {
-          addResult(match[0], signal || 'text_match', extra);
-        }
-      }
-
-    }
-
     function scanMetaEmbedEntries() {
       try {
         var metas = selectNodes('meta[property], meta[name], link[itemprop], [itemprop="embedUrl"], [itemprop="contentUrl"]');
@@ -250,30 +179,9 @@ const DOM_SCAN_SCRIPT: string = `(function () {
           if (key === 'embedurl' || key.indexOf('twitter:player') >= 0 || key.indexOf('og:video') >= 0) {
             addResult(value, 'embedded_attribute', { frameType: 'dom_frame', frameUrl: location.href });
           }
-          scanText(value, 'embedded_attribute');
+          addLocator(value, 'embedded_attribute');
         }
       } catch (e) {
-      }
-    }
-
-    function decodeBase64UrlText(value) {
-      try {
-        var normalized = String(value || '').replace(/-/g, '+').replace(/_/g, '/');
-        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(normalized) || normalized.length % 4 === 1) {
-          return '';
-        }
-        while (normalized.length % 4 !== 0) {
-          normalized += '=';
-        }
-        var binary = atob(normalized);
-        var decoded = '';
-        for (var i = 0; i < binary.length; i++) {
-          var hex = binary.charCodeAt(i).toString(16);
-          decoded += '%' + (hex.length === 1 ? '0' + hex : hex);
-        }
-        return decodeLooseText(decodeURIComponent(decoded));
-      } catch (e) {
-        return '';
       }
     }
 
@@ -284,21 +192,17 @@ const DOM_SCAN_SCRIPT: string = `(function () {
 
     function scanAttribute(element, name, signal) {
       var value = element.getAttribute && element.getAttribute(name);
-      if (!value) return;
-      if (name === 'srcset' || name === 'data-srcset') {
-        addImageSrcset(value, signal);
-        return;
-      }
+      if (!value || value.length > 16384 || /^\\s*[\\[{]/.test(value)) return;
       if (name === 'data-hls' || name === 'data-m3u8') {
         addResult(value, signal || 'embedded_attribute', { mimeType: 'application/vnd.apple.mpegurl' });
         return;
       }
       var frameType = resolveElementFrameType(element);
-      if (frameType === 'dom_frame' && (name === 'src' || name === 'data-src' || name === 'data-url' || name === 'data-player' || name === 'data-embed')) {
+      if (frameType === 'dom_frame' && (name === 'src' || name === 'data-src' || name === 'data-url')) {
         addResult(value, signal || 'embedded_attribute', { frameType: 'dom_frame', frameUrl: location.href });
         return;
       }
-      scanText(value, signal);
+      addLocator(value, signal);
     }
 
     function scanImageAttribute(element, name, extra) {
@@ -342,12 +246,19 @@ const DOM_SCAN_SCRIPT: string = `(function () {
       }
     }
 
+    var entries = [];
+    if (hasScanBudget()) {
+      try {
+        entries = performance.getEntriesByType('resource');
+      } catch (e) {
+      }
+    }
     function scanPerformanceEntries(imagesOnly) {
       try {
-        var entries = performance && performance.getEntriesByType ? performance.getEntriesByType('resource') : [];
         var first = Math.max(0, entries.length - 320);
         for (var index = entries.length - 1; index >= first && hasScanBudget(); index--) {
           var entry = entries[index];
+          if (entry.responseStatus >= 400) continue;
           var initiator = String(entry.initiatorType || '').toLowerCase();
           var isImage = initiator === 'img' || initiator === 'image';
           if (isImage !== imagesOnly) continue;
@@ -362,7 +273,7 @@ const DOM_SCAN_SCRIPT: string = `(function () {
             /^(?:application\\/(?:vnd\\.apple\\.mpegurl|x-mpegurl|dash\\+xml))$/i.test(String(entry.contentType || ''))) {
             addResult(entry.name || '', 'performance_entry', extra);
           } else {
-            scanTextWithExtra(entry.name || '', 'performance_entry', extra);
+            addLocator(entry.name || '', 'performance_entry', extra);
           }
         }
       } catch (e) {
@@ -371,52 +282,24 @@ const DOM_SCAN_SCRIPT: string = `(function () {
     // Actual media and recent network entries precede decorative images.
     scanPerformanceEntries(false);
     scanMetaEmbedEntries();
-    scanText(location.href || '', 'location');
-    var scripts = selectNodes('script:not([src])');
-    for (var scriptIndex = 0; scriptIndex < scripts.length && scriptIndex < 24 && scannedChars < 131072 && hasScanBudget(); scriptIndex++) {
-      var scriptText = scripts[scriptIndex].textContent || '';
-      if (!scriptText) continue;
-      var remaining = Math.min(32768, 131072 - scannedChars);
-      scannedChars += Math.min(scriptText.length, remaining);
-      if (scriptText.length > remaining) {
-        scriptText = scriptText.substring(0, remaining);
-        // Do not turn the last partial signed URL into a broken download.
-        var boundary = Math.max(scriptText.lastIndexOf('"'), scriptText.lastIndexOf("'"), scriptText.lastIndexOf('\\n'));
-        scriptText = boundary >= 0 ? scriptText.substring(0, boundary + 1) : '';
-      }
-      scanText(scriptText, 'script_text');
-      if (results.length >= 160) break;
-    }
-    var embeddedElements = selectNodes('iframe, embed, object, source, track, [data-src], [data-srcset], [data-original], [data-original-src], [data-lazy], [data-lazy-src], [data-actualsrc], [data-imageurl], [data-cover], [data-thumb], [data-preview], [data-page-image-url], [data-url], [data-video], [data-file], [data-hls], [data-m3u8], [data-player], [data-embed], [src], [href]');
-    for (var embeddedIndex = 0; embeddedIndex < embeddedElements.length && embeddedIndex < 260 && hasScanBudget(); embeddedIndex++) {
+    if (hasScanBudget() && resourceExtensionPattern.test(location.href)) addResult(location.href, 'location');
+    var embeddedElements = selectNodes('iframe, embed, object, source, track, [data-video], [data-file], [data-hls], [data-m3u8], [data-url], [data-src]');
+    for (var embeddedIndex = 0; embeddedIndex < embeddedElements.length && embeddedIndex < 120 && hasScanBudget(); embeddedIndex++) {
       var embedded = embeddedElements[embeddedIndex];
+      if (/^(?:img|script)$/i.test(embedded.tagName)) continue;
       scanAttribute(embedded, 'src', 'embedded_attribute');
-      scanAttribute(embedded, 'href', 'embedded_attribute');
       scanAttribute(embedded, 'data-src', 'embedded_attribute');
-      scanAttribute(embedded, 'data-srcset', 'embedded_attribute');
-      scanAttribute(embedded, 'data-original', 'embedded_attribute');
-      scanAttribute(embedded, 'data-original-src', 'embedded_attribute');
-      scanAttribute(embedded, 'data-lazy', 'embedded_attribute');
-      scanAttribute(embedded, 'data-lazy-src', 'embedded_attribute');
-      scanAttribute(embedded, 'data-actualsrc', 'embedded_attribute');
-      scanAttribute(embedded, 'data-imageurl', 'embedded_attribute');
-      scanAttribute(embedded, 'data-cover', 'embedded_attribute');
-      scanAttribute(embedded, 'data-thumb', 'embedded_attribute');
-      scanAttribute(embedded, 'data-preview', 'embedded_attribute');
-      scanAttribute(embedded, 'data-page-image-url', 'embedded_attribute');
       scanAttribute(embedded, 'data-url', 'embedded_attribute');
       scanAttribute(embedded, 'data-video', 'embedded_attribute');
       scanAttribute(embedded, 'data-file', 'embedded_attribute');
       scanAttribute(embedded, 'data-hls', 'embedded_attribute');
       scanAttribute(embedded, 'data-m3u8', 'embedded_attribute');
-      scanAttribute(embedded, 'data-player', 'embedded_attribute');
-      scanAttribute(embedded, 'data-embed', 'embedded_attribute');
     }
 
     var anchors = selectNodes('a[href]');
     for (var anchorIndex = 0; anchorIndex < anchors.length && anchorIndex < 160 && hasScanBudget(); anchorIndex++) {
       var href = anchors[anchorIndex].href || anchors[anchorIndex].getAttribute('href') || '';
-      scanText(href, 'anchor');
+      addLocator(href, 'anchor');
     }
 
     var imageElements = selectNodes('img, picture source');
@@ -444,17 +327,13 @@ const DOM_SCAN_SCRIPT: string = `(function () {
     }
 
     scanPerformanceEntries(true);
-    var backgroundElements = selectNodes('[style], [data-bg], [data-background], [data-cover], [data-theme], [class]');
+    var backgroundElements = selectNodes('[style*="url" i], [data-bg], [data-background], [data-cover]');
     for (var backgroundIndex = 0; backgroundIndex < backgroundElements.length && backgroundIndex < 48 && hasScanBudget(); backgroundIndex++) {
       var backgroundElement = backgroundElements[backgroundIndex];
       scanCssImageUrls(backgroundElement.getAttribute && backgroundElement.getAttribute('style'), 'css_background');
       scanAttribute(backgroundElement, 'data-bg', 'css_background');
       scanAttribute(backgroundElement, 'data-background', 'css_background');
       scanAttribute(backgroundElement, 'data-cover', 'css_background');
-      try {
-        scanCssImageUrls(window.getComputedStyle(backgroundElement).backgroundImage, 'css_background');
-      } catch (e) {
-      }
     }
 
     return JSON.stringify({ ok: true, pageTitle: pageTitle, results: results.slice(0, 160) });

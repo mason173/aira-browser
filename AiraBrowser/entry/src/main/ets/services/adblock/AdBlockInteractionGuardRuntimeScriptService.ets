@@ -95,10 +95,10 @@ export class AdBlockInteractionGuardRuntimeScriptService {
     try { event.stopImmediatePropagation(); } catch (error) {}
     try { event.stopPropagation(); } catch (error) {}
     try {
-      var bridge = window.__airaAdBlockNativeBridge;
+      var bridge = window.__airaUserScriptNativeBridge;
       var runtime = window[cosmeticRuntimeKey];
-      if (bridge && typeof bridge.onCosmeticHidden === 'function' && runtime) {
-        bridge.onCosmeticHidden(JSON.stringify({
+      if (bridge && typeof bridge.adBlockCosmeticHidden === 'function' && runtime) {
+        bridge.adBlockCosmeticHidden(JSON.stringify({
           count: 0,
           hiddenElementCount: 0,
           placeholderCollapsedCount: 0,

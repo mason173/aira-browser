@@ -279,6 +279,7 @@ export struct BrowserMediaResourcesSheet {
   @State failedImageCandidateIds: string[] = [];
   private resourceTabSwiperController: SwiperController = new SwiperController();
   onClose: () => void = () => {};
+  onDeepScan: () => void = () => {};
   @State private sheetHeaderBlurRadius: number = 0;
   @State private sheetScrollOffset: number = 0;
   @State private tabBarWidth: number = 1;
@@ -392,7 +393,11 @@ export struct BrowserMediaResourcesSheet {
     Column({ space: 14 }) {
       BrowserFeatureSheetHeader({
         title: this.buildTitle(),
-        titleColor: this.storedPrimaryTextColor
+        titleColor: this.storedPrimaryTextColor,
+        trailingVisible: !this.selectionMode,
+        trailing: () => {
+          this.buildDeepScanButton()
+        }
       })
 
       this.buildTabs()
@@ -418,7 +423,35 @@ export struct BrowserMediaResourcesSheet {
 
   @Builder
   private buildLargeScreenTabs() {
-    this.buildTabBar(false)
+    Row({ space: 12 }) {
+      Column() {
+        this.buildTabBar(false)
+      }
+      .layoutWeight(1)
+      if (!this.selectionMode) {
+        this.buildDeepScanButton()
+      }
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  private buildDeepScanButton() {
+    BrowserSheetActionButton({
+      label: this.scanning ? $r('app.string.media_resource_scanning') : $r('app.string.media_resource_deep_scan'),
+      emphasis: 'primary',
+      accentColor: this.storedAccentColor,
+      fillAvailableWidth: false,
+      buttonWidth: this.layoutMode === 'phone' ? 104 : 124,
+      buttonHeight: RESOURCE_TAB_BAR_HEIGHT,
+      fontSize: 14,
+      loading: this.scanning,
+      actionEnabled: !this.scanning,
+      onAction: () => {
+        this.onDeepScan();
+      }
+    })
   }
 
   @Builder

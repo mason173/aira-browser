@@ -92,6 +92,9 @@ export struct BrowserToolbarSystemSheetContent {
         onClose: () => {
           this.onMediaResourceAction({ type: 'close' });
         },
+        onDeepScan: () => {
+          this.onMediaResourceAction({ type: 'deep_scan' });
+        },
         onAction: (candidateId: string, action: MediaResourceAction) => {
           this.onMediaResourceAction({
             type: 'resource',

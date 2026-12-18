@@ -69,11 +69,23 @@ interface DatabaseErrorLike {
 interface HuaweiHistoryRemoteHeadRecord {
   checksum: string;
   updatedAt: number;
+  retainedAfter?: number;
+  retentionUpdatedAt?: number;
+}
+
+export interface HistoryCountPruneReport {
+  verifiedBoundary: boolean;
 }
 
 interface HistorySyncProjectionVictims {
   boundary: HistorySyncRetentionBoundary | undefined;
   victims: HistoryVisit[];
+}
+
+interface HistorySyncVisitDecision {
+  visit: HistorySyncVisit;
+  existing: boolean;
+  rehome: boolean;
 }
 
 // What the projection deletions inside a retention/detach transaction actually need from a visit:
@@ -88,7 +100,7 @@ interface HistoryVisitDeleteRef {
 const DOMAIN = 0x0000;
 const TAG = 'BrowserDatabase';
 const DATABASE_NAME = 'aira_browser.db';
-const CURRENT_BROWSER_DATABASE_SCHEMA_VERSION = 8;
+const CURRENT_BROWSER_DATABASE_SCHEMA_VERSION = 9;
 const INITIAL_BROWSER_DATABASE_SCHEMA_VERSION = 1;
 const BROWSER_SCHEMA_STATE_TABLE = 'browser_schema_state';
 const BROWSER_SCHEMA_STATE_CURRENT_KEY = 'current';
@@ -350,14 +362,17 @@ const HISTORY_VISIT_SCHEMA_SQL: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_history_visits_sync_account ON ${HISTORY_VISITS_TABLE}(sync_account_uid, sync_origin)`
 ];
 
-// Cooperative yielding while applying remote history on the ArkTS thread. On device a single visit
-// upsert or range delete costs tens to hundreds of milliseconds, so a change count cannot bound the
-// stall: five changes were measured holding the thread for over a second while a gesture was in
-// flight. Bound the uninterrupted run by elapsed time instead, and settle out of an active gesture
-// before the transaction opens so the two never compete.
-const HISTORY_SYNC_APPLY_YIELD_BUDGET_MS: number = 24;
-const HISTORY_SYNC_APPLY_YIELD_MS: number = 8;
+// Wait for input before acquiring the transaction. Within it, keep writes small
+// and asynchronous; a timer would extend the write lock over unrelated work.
+const HISTORY_SYNC_SETTLE_POLL_MS: number = 60;
 const HISTORY_SYNC_SETTLE_MAX_WAIT_MS: number = 1500;
+const HISTORY_SYNC_PREPARE_BATCH_SIZE: number = 128;
+// At most 12 bound values per URL and 32 records per trip to the RDB.
+const HISTORY_SYNC_VISIT_WRITE_BATCH_SIZE: number = 32;
+// A gesture may start after the preflight wait. Reduce work between async RDB calls
+// while input is arriving, then recover full throughput without sleeping in a transaction.
+const HISTORY_SYNC_VISIT_WRITE_ACTIVE_BATCH_SIZE: number = 8;
+const HISTORY_SYNC_VISIT_WRITE_CHARS: number = 32 * 1024;
 // Outbox mutations are removed with one IN-delete per batch rather than one delete per mutation.
 // Kept at the conservative end of the range already used elsewhere for IN predicates so the
 // statement stays well inside the engine's bind-parameter limit.
@@ -576,6 +591,7 @@ const SHORTCUT_COLUMNS: string[] = [
   'kind',
   'children',
   'folder_display_mode',
+  'parent_id',
   'use_official_icon',
   'auto_use_official_icon',
   'official_icon_available_at_save',
@@ -605,6 +621,7 @@ const SHORTCUT_SCHEMA_SQL: string[] = [
     kind TEXT,
     children TEXT,
     folder_display_mode TEXT,
+    parent_id TEXT,
     use_official_icon INTEGER,
     auto_use_official_icon INTEGER,
     official_icon_available_at_save INTEGER,
@@ -774,6 +791,7 @@ export class BrowserDatabase {
   private historySyncCanonicalBackfilledAccounts: Set<string> = new Set<string>();
   private historyDataRevision: number = 0;
   private historyMutationPendingCount: number = 0;
+  private historyWriteTail: Promise<void> = Promise.resolve();
 
   getHistoryDataRevision(): number {
     return this.historyDataRevision;
@@ -795,6 +813,19 @@ export class BrowserDatabase {
       this.historyDataRevision += 1;
       this.historyMutationPendingCount -= 1;
     }
+  }
+
+  // RdbStore.beginTransaction cannot nest on the shared store. Queue only local
+  // history writes, after gesture waits and sync preparation. A revision boundary
+  // can wrap many individual writes (importVisits), so it must remain reentrant.
+  private async acquireHistoryWrite(): Promise<() => void> {
+    const previous = this.historyWriteTail;
+    let release: () => void = (): void => {};
+    this.historyWriteTail = new Promise<void>((resolve: () => void) => {
+      release = resolve;
+    });
+    await previous;
+    return release;
   }
 
   async initialize(): Promise<void> {
@@ -1499,6 +1530,7 @@ export class BrowserDatabase {
   private async upsertHistoryVisitMutation(visit: HistoryVisit, syncContext?: HistorySyncOutboxContext): Promise<HistoryVisit> {
     let store: relationalStore.RdbStore | undefined = undefined;
     let transactionStarted = false;
+    const release = await this.acquireHistoryWrite();
     try {
       store = await this.getStore();
       if (syncContext !== undefined) {
@@ -1518,6 +1550,8 @@ export class BrowserDatabase {
       this.rollbackHistoryTransaction(store, transactionStarted);
       hilog.error(DOMAIN, TAG, 'Failed to upsert history visit: %{public}s', JSON.stringify(error));
       throw new Error('Failed to save history visit.');
+    } finally {
+      release();
     }
   }
 
@@ -1717,6 +1751,7 @@ export class BrowserDatabase {
   private async deleteHistoryVisitMutation(id: string, syncContext?: HistorySyncOutboxContext): Promise<boolean> {
     let store: relationalStore.RdbStore | undefined = undefined;
     let transactionStarted = false;
+    const release = await this.acquireHistoryWrite();
     try {
       store = await this.getStore();
       if (syncContext !== undefined) {
@@ -1738,6 +1773,8 @@ export class BrowserDatabase {
       this.rollbackHistoryTransaction(store, transactionStarted);
       hilog.error(DOMAIN, TAG, 'Failed to delete history visit: %{public}s', JSON.stringify(error));
       throw new Error('Failed to delete history visit.');
+    } finally {
+      release();
     }
   }
 
@@ -1752,6 +1789,7 @@ export class BrowserDatabase {
     }
     let store: relationalStore.RdbStore | undefined = undefined;
     let transactionStarted = false;
+    const release = await this.acquireHistoryWrite();
     try {
       store = await this.getStore();
       if (syncContext !== undefined) {
@@ -1780,6 +1818,8 @@ export class BrowserDatabase {
       this.rollbackHistoryTransaction(store, transactionStarted);
       hilog.error(DOMAIN, TAG, 'Failed to delete history visits by ids: %{public}s', JSON.stringify(error));
       throw new Error('Failed to delete history visits.');
+    } finally {
+      release();
     }
   }
 
@@ -1800,6 +1840,7 @@ export class BrowserDatabase {
     const normalizedEndAt = Math.max(normalizedStartAt, Math.round(endAt));
     let store: relationalStore.RdbStore | undefined = undefined;
     let transactionStarted = false;
+    const release = await this.acquireHistoryWrite();
     try {
       store = await this.getStore();
       if (syncContext !== undefined) {
@@ -1823,6 +1864,8 @@ export class BrowserDatabase {
       this.rollbackHistoryTransaction(store, transactionStarted);
       hilog.error(DOMAIN, TAG, 'Failed to delete history visits in range: %{public}s', JSON.stringify(error));
       throw new Error('Failed to delete history visits in range.');
+    } finally {
+      release();
     }
   }
 
@@ -1837,6 +1880,7 @@ export class BrowserDatabase {
     }
     let store: relationalStore.RdbStore | undefined = undefined;
     let transactionStarted = false;
+    const release = await this.acquireHistoryWrite();
     try {
       const urls = await this.findHistoryUrlsByHost(normalizedHost);
       store = await this.getStore();
@@ -1862,6 +1906,8 @@ export class BrowserDatabase {
       this.rollbackHistoryTransaction(store, transactionStarted);
       hilog.error(DOMAIN, TAG, 'Failed to delete history visits by host: %{public}s', JSON.stringify(error));
       throw new Error('Failed to delete history visits by host.');
+    } finally {
+      release();
     }
   }
 
@@ -1872,6 +1918,7 @@ export class BrowserDatabase {
   private async clearHistoryVisitsMutation(syncContext?: HistorySyncOutboxContext): Promise<number> {
     let store: relationalStore.RdbStore | undefined = undefined;
     let transactionStarted = false;
+    const release = await this.acquireHistoryWrite();
     try {
       const visits = await this.listHistoryVisits();
       store = await this.getStore();
@@ -1897,6 +1944,8 @@ export class BrowserDatabase {
       this.rollbackHistoryTransaction(store, transactionStarted);
       hilog.error(DOMAIN, TAG, 'Failed to clear history visits: %{public}s', JSON.stringify(error));
       throw new Error('Failed to clear history visits.');
+    } finally {
+      release();
     }
   }
 
@@ -1991,6 +2040,7 @@ export class BrowserDatabase {
       return { checksum: '', updatedAt: 0 };
     }
     const store = await this.getStore();
+    const frontier = await this.readHistorySyncRetentionFrontier(store, normalizedUid);
     const predicates = new relationalStore.RdbPredicates(HUAWEI_HISTORY_REMOTE_HEAD_TABLE);
     predicates.equalTo('account_uid', normalizedUid);
     predicates.limitAs(1);
@@ -2001,6 +2051,8 @@ export class BrowserDatabase {
       }
       return {
         checksum: resultSet.getString(resultSet.getColumnIndex('head_checksum')).trim(),
+        retainedAfter: Math.max(frontier.boundaryVisitedAt, frontier.cutoffAt),
+        retentionUpdatedAt: frontier.updatedAt,
         updatedAt: resultSet.getLong(resultSet.getColumnIndex('updated_at'))
       };
     } finally {
@@ -2062,25 +2114,23 @@ export class BrowserDatabase {
     }
     const store = await this.getStore();
     await this.ensureHistorySyncCanonicalVisitsBackfilled(store, normalizedUid);
-    return {
-      visits: await this.readHistorySyncCanonicalVisits(store, normalizedUid),
-      tombstones: await this.readHistorySyncTombstones(store, normalizedUid),
-      deleteRanges: await this.readHistorySyncDeleteRanges(store, normalizedUid),
-      clearBefore: await this.readHistorySyncClearBefore(store, normalizedUid),
-      retentionFrontier: await this.readHistorySyncRetentionFrontier(store, normalizedUid)
-    };
+    return HistorySyncSnapshotReader.readState(store, normalizedUid,
+      async (): Promise<void> => this.yieldHistorySyncReadBatch());
   }
 
   async applyHuaweiSpaceHistorySyncState(
     accountUid: string,
-    state: HuaweiSpaceHistorySyncState
+    state: HuaweiSpaceHistorySyncState,
+    previousVisits?: HistorySyncVisit[]
   ): Promise<number> {
-    return this.runHistoryMutation(() => this.applyHuaweiSpaceHistorySyncStateMutation(accountUid, state));
+    return this.runHistoryMutation(() =>
+      this.applyHuaweiSpaceHistorySyncStateMutation(accountUid, state, previousVisits));
   }
 
   private async applyHuaweiSpaceHistorySyncStateMutation(
     accountUid: string,
-    state: HuaweiSpaceHistorySyncState
+    state: HuaweiSpaceHistorySyncState,
+    previousVisits?: HistorySyncVisit[]
   ): Promise<number> {
     const normalizedUid = accountUid.trim();
     if (normalizedUid.length <= 0) {
@@ -2089,18 +2139,21 @@ export class BrowserDatabase {
     const startedAt = Date.now();
     AiraSyncJankProbe.mark('history_local_apply_huawei_start');
     const store = await this.getStore();
-    const canonicalPayloads = new Map<string, string>();
-    const existingTombstoneIds = await this.readHistoryTombstoneVisitIds(store, normalizedUid);
-    const existingSyncIds = await this.readHistoryEventSyncIds(store, normalizedUid);
+    // Only prepare candidates here. Each write still checks the live deletion and
+    // retention frontiers in the transaction, including edits made between slices.
+    const tombstones = await this.prepareHuaweiHistoryTombstones(store, normalizedUid, state.tombstones);
+    const visits = await this.prepareHuaweiHistoryVisits(store, normalizedUid, state.visits, previousVisits);
+    if ((visits.length > 0 || tombstones.length > 0 || state.deleteRanges.length > 0) &&
+      sharedBrowsingActivitySignal.isInteracting()) {
+      await this.settleHistorySyncBeforeApply();
+    }
     let transactionStarted = false;
+    const release = await this.acquireHistoryWrite();
     try {
       store.beginTransaction();
       transactionStarted = true;
       let applied = 0;
-      for (const tombstone of state.tombstones) {
-        if (existingTombstoneIds.has(tombstone.visitId)) {
-          continue;
-        }
+      for (const tombstone of tombstones) {
         await this.persistHistorySyncTombstone(store, normalizedUid, tombstone.visitId, tombstone.deletedAt);
         applied += await this.deleteHistoryVisitBySyncIdInStore(store, tombstone.visitId);
       }
@@ -2116,13 +2169,7 @@ export class BrowserDatabase {
         normalizedUid,
         state.retentionFrontier
       );
-      for (const visit of state.visits) {
-        const replaceCanonical = canonicalPayloads.get(visit.visitId) !== JSON.stringify(visit);
-        if (canonicalPayloads.has(visit.visitId) || existingSyncIds.has(visit.visitId)) {
-          continue;
-        }
-        applied += await this.applyHistorySyncVisitUpsert(store, normalizedUid, visit, replaceCanonical);
-      }
+      applied += await this.applyHistorySyncVisitBatches(store, normalizedUid, visits, true);
       store.commit();
       transactionStarted = false;
       AiraSyncJankProbe.endExtra('history_local_apply_huawei', startedAt, `applied=${applied}`);
@@ -2132,18 +2179,33 @@ export class BrowserDatabase {
       AiraSyncJankProbe.endExtra('history_local_apply_huawei', startedAt, 'failed');
       hilog.error(DOMAIN, TAG, 'Failed to apply Huawei Space history state: %{public}s', this.describeError(error));
       throw new Error('Failed to apply Huawei Space synchronized history.');
+    } finally {
+      release();
     }
   }
 
-  async clearHistorySyncOutbox(accountUid: string): Promise<number> {
+  async listHistorySyncOutboxMutationIds(accountUid: string): Promise<string[]> {
     const normalizedUid = accountUid.trim();
     if (normalizedUid.length <= 0) {
-      return 0;
+      return [];
     }
     const store = await this.getStore();
     const predicates = new relationalStore.RdbPredicates(HISTORY_SYNC_OUTBOX_TABLE);
     predicates.equalTo('account_uid', normalizedUid);
-    return store.delete(predicates);
+    const result = await store.queryWithoutRowCount(predicates, ['mutation_id']);
+    const ids: string[] = [];
+    try {
+      const column = result.getColumnIndex('mutation_id');
+      while (result.goToNextRow()) {
+        ids.push(result.getString(column));
+        if (ids.length % HISTORY_SYNC_PREPARE_BATCH_SIZE === 0) {
+          await this.yieldHistorySyncReadBatch();
+        }
+      }
+      return ids;
+    } finally {
+      result.close();
+    }
   }
 
   /**
@@ -2207,6 +2269,7 @@ export class BrowserDatabase {
     const clearBefore = await this.readHistorySyncClearBefore(store, normalizedUid);
     let transactionStarted = false;
     let count = 0;
+    const release = await this.acquireHistoryWrite();
     try {
       store.beginTransaction();
       transactionStarted = true;
@@ -2289,6 +2352,8 @@ export class BrowserDatabase {
     } catch (error) {
       this.rollbackHistoryTransaction(store, transactionStarted);
       throw new Error(`Failed to prepare Aira history provider enrollment: ${this.describeError(error)}`);
+    } finally {
+      release();
     }
   }
 
@@ -2344,15 +2409,21 @@ export class BrowserDatabase {
       return 0;
     }
     const store = await this.getStore();
-    const resultSet = await store.querySql(
-      `SELECT ${HISTORY_VISIT_COLUMNS.join(',')} FROM ${HISTORY_VISITS_TABLE} ` +
-        `WHERE data_scope = 'profile_persistent' AND sync_origin <> 'remote' ` +
-        `AND (sync_id = '' OR sync_account_uid <> ?) ORDER BY visited_at DESC LIMIT ?`,
-      [normalizedUid, Math.max(1, Math.floor(limit))]
-    );
-    const candidates = await this.hydrateHistoryVisits(this.mapHistoryVisitEventRows(resultSet));
-    if (candidates.length <= 0) {
-      return 0;
+    // Probe without a write lock. Select the page only after the gesture: a
+    // deleted candidate must neither be uploaded nor cause a premature short page.
+    const eligible = "data_scope = 'profile_persistent' AND sync_origin <> 'remote' " +
+      "AND (sync_id = '' OR sync_account_uid <> ?)";
+    const probe = await store.querySql(`SELECT 1 FROM ${HISTORY_VISITS_TABLE} WHERE ${eligible} LIMIT 1`,
+      [normalizedUid]);
+    try {
+      if (!probe.goToNextRow()) {
+        return 0;
+      }
+    } finally {
+      probe.close();
+    }
+    if (sharedBrowsingActivitySignal.isInteracting()) {
+      await this.settleHistorySyncBeforeApply();
     }
     const context: HistorySyncOutboxContext = {
       accountUid: normalizedUid,
@@ -2361,47 +2432,97 @@ export class BrowserDatabase {
       origin: 'migration'
     };
     let transactionStarted = false;
+    const release = await this.acquireHistoryWrite();
     try {
       store.beginTransaction();
       transactionStarted = true;
-      for (const candidate of candidates) {
-        const syncId = (candidate.syncId ?? '').trim() ||
-          this.buildHistorySyncVisitId(normalizedClientId, candidate.id);
-        const enrolled: HistoryVisit = {
-          id: candidate.id,
-          urlId: candidate.urlId,
-          title: candidate.title,
-          url: candidate.url,
-          normalizedUrl: candidate.normalizedUrl,
-          origin: candidate.origin,
-          host: candidate.host,
-          visitedAt: candidate.visitedAt,
-          dayBucketLabel: candidate.dayBucketLabel,
-          source: candidate.source,
-          deviceId: candidate.deviceId,
-          sessionId: candidate.sessionId,
-          fromVisitId: candidate.fromVisitId,
-          transition: candidate.transition,
-          visitDurationMs: candidate.visitDurationMs,
-          profileId: candidate.profileId,
-          dataScope: candidate.dataScope,
-          visitCount: candidate.visitCount,
-          typedCount: candidate.typedCount,
-          lastVisitAt: candidate.lastVisitAt,
-          syncId: syncId,
-          syncAccountUid: normalizedUid,
-          syncOrigin: 'local'
-        };
-        await store.update(this.toHistoryVisitValues(enrolled), this.createHistoryVisitIdPredicates(candidate.id));
-        await this.enqueueHistoryVisitUpsert(store, enrolled, context);
+      const result = await store.querySql(
+        `SELECT id FROM ${HISTORY_VISITS_TABLE} WHERE ${eligible} ORDER BY visited_at DESC LIMIT ?`,
+        [normalizedUid, Math.max(1, Math.floor(limit))]
+      );
+      const ids: string[] = [];
+      try {
+        const id = result.getColumnIndex('id');
+        while (result.goToNextRow()) {
+          ids.push(result.getString(id));
+        }
+      } finally {
+        result.close();
+      }
+      let enrolled = 0;
+      for (let offset = 0; offset < ids.length;) {
+        const batch = ids.slice(offset, offset + this.historySyncWriteBatchSize());
+        offset += batch.length;
+        const placeholders = batch.map((_id: string): string => '?').join(',');
+        const rows = await store.querySql(
+          `SELECT ${HISTORY_VISIT_COLUMNS.join(',')} FROM ${HISTORY_VISITS_TABLE} ` +
+            `WHERE id IN (${placeholders}) ORDER BY visited_at DESC`, batch
+        );
+        const candidates = await this.hydrateHistoryVisits(this.mapHistoryVisitEventRows(rows));
+        if (candidates.length !== batch.length) {
+          throw new Error('Incomplete history enrollment batch.');
+        }
+        await this.enrollHistorySyncBatch(store, candidates, context);
+        enrolled += candidates.length;
       }
       store.commit();
       transactionStarted = false;
-      return candidates.length;
+      return enrolled;
     } catch (error) {
       this.rollbackHistoryTransaction(store, transactionStarted);
       hilog.error(DOMAIN, TAG, 'Failed to enroll history sync visits: %{public}s', JSON.stringify(error));
       throw new Error('Failed to prepare local history for sync.');
+    } finally {
+      release();
+    }
+  }
+
+  private async enrollHistorySyncBatch(
+    store: relationalStore.RdbStore,
+    visits: HistoryVisit[],
+    context: HistorySyncOutboxContext
+  ): Promise<void> {
+    for (let start = 0; start < visits.length;) {
+      const ids: string[] = [];
+      const stamps: relationalStore.ValueType[] = [];
+      const canonical: relationalStore.ValueType[] = [];
+      const outbox: relationalStore.ValueType[] = [];
+      const rows: string[] = [];
+      let chars = 0;
+      while (start < visits.length && chars < HISTORY_SYNC_VISIT_WRITE_CHARS) {
+        const visit = visits[start++];
+        const syncId = (visit.syncId ?? '').trim() || this.buildHistorySyncVisitId(context.clientId, visit.id);
+        ids.push(visit.id);
+        stamps.push(visit.id, syncId);
+        chars += visit.url.length + visit.title.length + syncId.length;
+        visit.syncId = syncId;
+        const wireVisit = this.buildHistorySyncVisitUpsert(visit, context);
+        if (wireVisit === undefined) {
+          continue;
+        }
+        const mutation: HistorySyncMutation = {
+          mutationId: this.createHistorySyncMutationId(context.clientId, 'upsert'),
+          kind: 'upsert_visit',
+          visit: wireVisit
+        };
+        const now = Date.now();
+        rows.push('(?,?,?,?,?)');
+        canonical.push(context.accountUid, syncId, JSON.stringify(wireVisit), wireVisit.visitedAt, now);
+        outbox.push(context.accountUid, mutation.mutationId, mutation.kind, JSON.stringify(mutation), now);
+      }
+      // Only stamp the identity. Updating unrelated visit fields would undo local edits.
+      const cases = ids.map((_id: string): string => 'WHEN ? THEN ?').join(' ');
+      const placeholders = ids.map((_id: string): string => '?').join(',');
+      await store.executeSql(`UPDATE ${HISTORY_VISITS_TABLE} SET sync_id = CASE id ${cases} END, ` +
+        `sync_account_uid = ?, sync_origin = 'local' WHERE id IN (${placeholders})`,
+        stamps.concat([context.accountUid], ids));
+      if (rows.length > 0) {
+        const values = rows.join(',');
+        await store.executeSql(`INSERT OR IGNORE INTO ${HISTORY_SYNC_CANONICAL_VISITS_TABLE} ` +
+          `(account_uid, visit_id, payload_json, visited_at, updated_at) VALUES ${values}`, canonical);
+        await store.executeSql(`INSERT INTO ${HISTORY_SYNC_OUTBOX_TABLE} ` +
+          `(account_uid, mutation_id, kind, payload_json, created_at) VALUES ${values}`, outbox);
+      }
     }
   }
 
@@ -2426,6 +2547,7 @@ export class BrowserDatabase {
     const store = await this.getStore();
     let transactionStarted = false;
     await this.settleHistorySyncBeforeApply();
+    const release = await this.acquireHistoryWrite();
     try {
       store.beginTransaction();
       transactionStarted = true;
@@ -2456,6 +2578,8 @@ export class BrowserDatabase {
       AiraSyncJankProbe.endExtra('history_local_apply_exchange', startedAt, 'failed');
       hilog.error(DOMAIN, TAG, 'Failed to apply history exchange: %{public}s', this.describeError(error));
       throw new Error('Failed to apply synchronized history changes.');
+    } finally {
+      release();
     }
   }
 
@@ -2480,6 +2604,7 @@ export class BrowserDatabase {
     const store = await this.getStore();
     let transactionStarted = false;
     await this.settleHistorySyncBeforeApply();
+    const release = await this.acquireHistoryWrite();
     try {
       store.beginTransaction();
       transactionStarted = true;
@@ -2511,22 +2636,11 @@ export class BrowserDatabase {
         });
       });
       let applied = await this.applyHistorySyncChangesInStore(store, accountUid, frontierChanges);
-      let bootstrapYieldStartedAt = Date.now();
       for (const visitId of response.deletedVisitIds) {
-        if (Date.now() - bootstrapYieldStartedAt >= HISTORY_SYNC_APPLY_YIELD_BUDGET_MS) {
-          await this.yieldHistorySyncWriteToBrowsing();
-          bootstrapYieldStartedAt = Date.now();
-        }
         await this.persistHistorySyncTombstone(store, accountUid, visitId, Date.now());
         applied += await this.deleteHistoryVisitBySyncIdInStore(store, visitId);
       }
-      for (const visit of response.visits) {
-        if (Date.now() - bootstrapYieldStartedAt >= HISTORY_SYNC_APPLY_YIELD_BUDGET_MS) {
-          await this.yieldHistorySyncWriteToBrowsing();
-          bootstrapYieldStartedAt = Date.now();
-        }
-        applied += await this.applyHistorySyncVisitUpsert(store, accountUid, visit);
-      }
+      applied += await this.applyHistorySyncVisitBatches(store, accountUid, response.visits, false);
       await this.upsertHistorySyncState(store, {
         accountUid: accountUid,
         clientId: clientId,
@@ -2546,6 +2660,8 @@ export class BrowserDatabase {
       AiraSyncJankProbe.endExtra('history_local_apply_bootstrap', startedAt, 'failed');
       hilog.error(DOMAIN, TAG, 'Failed to apply history bootstrap: %{public}s', this.describeError(error));
       throw new Error('Failed to initialize synchronized history.');
+    } finally {
+      release();
     }
   }
 
@@ -2556,6 +2672,7 @@ export class BrowserDatabase {
   private async detachHistorySyncRemoteProjectionMutation(accountUid: string): Promise<number> {
     const store = await this.getStore();
     let transactionStarted = false;
+    const release = await this.acquireHistoryWrite();
     try {
       store.beginTransaction();
       transactionStarted = true;
@@ -2567,14 +2684,23 @@ export class BrowserDatabase {
       this.rollbackHistoryTransaction(store, transactionStarted);
       hilog.error(DOMAIN, TAG, 'Failed to detach remote history projection: %{public}s', JSON.stringify(error));
       throw new Error('Failed to detach synchronized history.');
+    } finally {
+      release();
     }
   }
 
-  async pruneHistorySyncProjection(accountUid: string, now: number = Date.now()): Promise<number> {
-    return this.runHistoryMutation(() => this.pruneHistorySyncProjectionMutation(accountUid, now));
+  async pruneHistorySyncProjection(
+    accountUid: string, now: number = Date.now(), report?: HistoryCountPruneReport
+  ): Promise<number> {
+    return this.runHistoryMutation(() => this.pruneHistorySyncProjectionMutation(accountUid, now, report));
   }
 
-  private async pruneHistorySyncProjectionMutation(accountUid: string, now: number = Date.now()): Promise<number> {
+  private async pruneHistorySyncProjectionMutation(
+    accountUid: string, now: number, report?: HistoryCountPruneReport
+  ): Promise<number> {
+    if (report !== undefined) {
+      report.verifiedBoundary = false;
+    }
     const normalizedUid = accountUid.trim();
     if (normalizedUid.length <= 0) {
       return 0;
@@ -2585,17 +2711,18 @@ export class BrowserDatabase {
     const cutoff = 0;
     const store = await this.getStore();
     let transactionStarted = false;
+    let release: (() => void) | undefined = undefined;
     try {
-      store.beginTransaction();
-      transactionStarted = true;
       const roundedCutoff = Math.floor(Math.max(0, cutoff) / HISTORY_SYNC_RETENTION_FRONTIER_GRANULARITY_MS) *
         HISTORY_SYNC_RETENTION_FRONTIER_GRANULARITY_MS;
-      await this.pruneExpiredHistorySyncDeletions(store, normalizedUid, roundedCutoff);
-      if (!(await this.hasHistorySyncProjectionVictims(store, normalizedUid, cutoff))) {
-        store.commit();
-        transactionStarted = false;
+      // Re-read actual victims inside the transaction if the read-only probe finds any.
+      if (roundedCutoff <= 0 && !(await this.hasHistorySyncProjectionVictims(store, normalizedUid, cutoff))) {
         return 0;
       }
+      release = await this.acquireHistoryWrite();
+      store.beginTransaction();
+      transactionStarted = true;
+      await this.pruneExpiredHistorySyncDeletions(store, normalizedUid, roundedCutoff);
       const projection = await this.readHistorySyncProjectionVictimsInStore(store, normalizedUid, cutoff);
       const victims = projection.victims;
       if (victims.length <= 0) {
@@ -2604,6 +2731,8 @@ export class BrowserDatabase {
         return 0;
       }
 
+      const verifiedBoundary = report !== undefined && cutoff === 0 &&
+        await this.verifyHistoryCountBoundary(store, normalizedUid, projection);
       const victimSyncIds = new Set<string>();
       victims.forEach((visit: HistoryVisit): void => {
         const syncId = (visit.syncId ?? '').trim();
@@ -2643,11 +2772,16 @@ export class BrowserDatabase {
       );
       store.commit();
       transactionStarted = false;
+      if (report !== undefined) {
+        report.verifiedBoundary = verifiedBoundary && removed === victims.length;
+      }
       return removed;
     } catch (error) {
       this.rollbackHistoryTransaction(store, transactionStarted);
       hilog.error(DOMAIN, TAG, 'Failed to prune synchronized history projection: %{public}s', JSON.stringify(error));
       throw new Error('Failed to apply synchronized history retention.');
+    } finally {
+      release?.();
     }
   }
 
@@ -2668,6 +2802,7 @@ export class BrowserDatabase {
     }
     const store = await this.getStore();
     let transactionStarted = false;
+    const release = await this.acquireHistoryWrite();
     try {
       store.beginTransaction();
       transactionStarted = true;
@@ -2685,6 +2820,8 @@ export class BrowserDatabase {
       this.rollbackHistoryTransaction(store, transactionStarted);
       hilog.error(DOMAIN, TAG, 'Failed to detach stale remote history projections: %{public}s', JSON.stringify(error));
       throw new Error('Failed to detach stale synchronized history.');
+    } finally {
+      release();
     }
   }
 
@@ -2878,30 +3015,41 @@ export class BrowserDatabase {
     }
   }
 
-  async replaceTabRecords(windowId: string, tabs: TabRecord[], profileId?: string): Promise<void> {
+  async replaceTabRecords(windowId: string, tabs: TabRecord[], profileId?: string): Promise<TabRecord[]> {
     let transactionStarted = false;
     let store: relationalStore.RdbStore | undefined = undefined;
     let existingCount = 0;
     let deletedCount = 0;
     try {
       store = await this.getStore();
-      const existingTabs = await this.listTabRecords(windowId, profileId);
+      // Keep the database authoritative across profile changes and lifecycle writes.
+      // Compare before entering the transaction, including history order and privacy.
+      const predicates = this.createTabWindowPredicates(windowId, profileId);
+      const existingTabs = this.mapTabRows(await store.query(predicates, TAB_SESSION_COLUMNS), true);
       existingCount = existingTabs.length;
-      const nextTabIds = tabs.map((tab: TabRecord) => tab.id);
+      const remaining = new Map<string, TabRecord>();
+      existingTabs.forEach((saved: TabRecord): void => { remaining.set(saved.id, saved); });
+      const changed = tabs.filter((tab: TabRecord): boolean => {
+        const saved = remaining.get(tab.id);
+        remaining.delete(tab.id);
+        return saved === undefined || !this.sameStoredTab(saved, tab);
+      });
+      if (changed.length === 0 && remaining.size === 0) {
+        return existingTabs;
+      }
+      const deleted = Array.from(remaining.keys());
       store.beginTransaction();
       transactionStarted = true;
-      for (const tab of tabs) {
+      for (const tab of changed) {
         const values = this.toTabValues(tab);
         const updated = await store.update(values, this.createTabIdPredicates(tab.id, windowId));
         if (updated === 0) {
           await store.insert(TAB_SESSIONS_TABLE, values);
         }
       }
-      for (const existingTab of existingTabs) {
-        if (nextTabIds.indexOf(existingTab.id) < 0) {
-          await store.delete(this.createTabIdPredicates(existingTab.id, windowId));
-          deletedCount += 1;
-        }
+      for (const id of deleted) {
+        await store.delete(this.createTabIdPredicates(id, windowId));
+        deletedCount += 1;
       }
       store.commit();
       transactionStarted = false;
@@ -2914,6 +3062,20 @@ export class BrowserDatabase {
         'ok',
         ''
       );
+      // Reuse unchanged records and read back only the affected rows. Large mutations
+      // use the ordinary window query to stay within predicate argument limits.
+      if (changed.length > 0 && (changed.length >= 128 || changed.length === tabs.length)) {
+        return this.listTabRecords(windowId, profileId);
+      }
+      if (changed.length === 0) {
+        return existingTabs.filter((tab: TabRecord) => !remaining.has(tab.id));
+      }
+      const ids = changed.map((tab: TabRecord) => tab.id);
+      const updatedIds = new Set<string>(ids);
+      const updated = this.createTabWindowPredicates(windowId, profileId);
+      updated.in('id', ids);
+      const rows = this.mapTabRows(await store.query(updated, TAB_SESSION_COLUMNS), true);
+      return existingTabs.filter((tab: TabRecord) => !remaining.has(tab.id) && !updatedIds.has(tab.id)).concat(rows);
     } catch (error) {
       this.rollbackTabSessionTransaction(store, transactionStarted);
       AiraTabSessionProbe.logDbReplace(
@@ -3216,7 +3378,11 @@ export class BrowserDatabase {
       if (schemaVersion >= 6 && schemaVersion < 7) {
         await this.ensureHistoryRetentionOrderingIndex(store);
       }
-      if (schemaVersion < 8) {
+      if (schemaVersion < 9) {
+        // Two schema-8 builds added different structures. Repair either variant in place.
+        if (schemaVersion >= INITIAL_BROWSER_DATABASE_SCHEMA_VERSION) {
+          await this.ensureOptionalShortcutColumns(store);
+        }
         // Older page timestamps also include partial runs. An empty boundary relays all local visits once.
         await store.executeSql(`CREATE TABLE IF NOT EXISTS ${AIRA_HISTORY_ENROLLMENT_TABLE} (
           account_uid TEXT NOT NULL, client_id TEXT NOT NULL, covered_at INTEGER NOT NULL,
@@ -3326,11 +3492,15 @@ export class BrowserDatabase {
   }
 
   private async ensureOptionalShortcutColumns(store: relationalStore.RdbStore): Promise<void> {
-    try {
-      await store.executeSql(`ALTER TABLE ${SHORTCUTS_TABLE} ADD COLUMN children TEXT`);
-    } catch (_error) {
-      // Existing installs already have this column after the first migration run.
+    for (const column of ['children', 'folder_display_mode', 'parent_id']) {
+      try {
+        await store.executeSql(`ALTER TABLE ${SHORTCUTS_TABLE} ADD COLUMN ${column} TEXT`);
+      } catch (_error) {
+        // A column may already exist. Verify every required column before advancing the version.
+      }
     }
+    const result = await store.querySql(`SELECT children, folder_display_mode, parent_id FROM ${SHORTCUTS_TABLE} LIMIT 0`);
+    result.close();
   }
 
   private async ensureOptionalRecentlyClosedTabColumns(store: relationalStore.RdbStore): Promise<void> {
@@ -4895,24 +5065,23 @@ export class BrowserDatabase {
     return visitWithUrlId;
   }
 
-  private async enqueueHistoryVisitUpsert(
-    store: relationalStore.RdbStore,
+  private buildHistorySyncVisitUpsert(
     visit: HistoryVisit,
     context: HistorySyncOutboxContext
-  ): Promise<void> {
+  ): HistorySyncVisit | undefined {
     const syncId = (visit.syncId ?? '').trim();
     if (syncId.length <= 0 || context.accountUid.trim().length <= 0 || context.clientId.trim().length <= 0) {
-      return;
+      return undefined;
     }
     const prefix = `h1:${context.clientId}:`;
     if (!syncId.startsWith(prefix)) {
-      return;
+      return undefined;
     }
     const syncUrl = this.normalizeHistorySyncUrl(visit.url);
     if (syncUrl.length <= 0) {
-      return;
+      return undefined;
     }
-    const syncVisit: HistorySyncVisit = {
+    return {
       visitId: syncId,
       clientId: context.clientId,
       nativeVisitId: syncId.slice(prefix.length),
@@ -4924,6 +5093,17 @@ export class BrowserDatabase {
       deviceName: context.deviceName,
       source: 'app'
     };
+  }
+
+  private async enqueueHistoryVisitUpsert(
+    store: relationalStore.RdbStore,
+    visit: HistoryVisit,
+    context: HistorySyncOutboxContext
+  ): Promise<void> {
+    const syncVisit = this.buildHistorySyncVisitUpsert(visit, context);
+    if (syncVisit === undefined) {
+      return;
+    }
     const mutation: HistorySyncMutation = {
       mutationId: this.createHistorySyncMutationId(context.clientId, 'upsert'),
       kind: 'upsert_visit',
@@ -4998,20 +5178,20 @@ export class BrowserDatabase {
     changes: HistorySyncChange[]
   ): Promise<number> {
     let applied = 0;
-    let unyieldedStartedAt = Date.now();
+    // Upserts may share a batch only while consecutive. A deletion or retention
+    // change must see the earlier inserts, and later inserts must see its frontier.
+    const pending: HistorySyncVisit[] = [];
     for (const change of changes) {
-      // Budgeted by elapsed time, not by change count: this loop runs synchronous RDB writes on the
-      // ArkTS thread, and one range delete can scan the whole history table. Device measurement had
-      // five changes holding the thread for over 1.5s while a gesture was in flight, so a count
-      // threshold cannot bound the stall.
-      if (Date.now() - unyieldedStartedAt >= HISTORY_SYNC_APPLY_YIELD_BUDGET_MS) {
-        await this.yieldHistorySyncWriteToBrowsing();
-        unyieldedStartedAt = Date.now();
+      if (change.kind === 'upsert_visit' && change.visit !== undefined) {
+        pending.push(change.visit);
+        continue;
+      }
+      if (pending.length > 0) {
+        applied += await this.applyHistorySyncVisitBatches(store, accountUid, pending, false);
+        pending.length = 0;
       }
       const changeStartedAt = Date.now();
-      if (change.kind === 'upsert_visit' && change.visit !== undefined) {
-        applied += await this.applyHistorySyncVisitUpsert(store, accountUid, change.visit);
-      } else if (change.kind === 'delete_visit') {
+      if (change.kind === 'delete_visit') {
         await this.persistHistorySyncTombstone(store, accountUid, change.visitId, Date.now());
         applied += await this.deleteHistoryVisitBySyncIdInStore(store, change.visitId);
       } else if (change.kind === 'delete_range') {
@@ -5050,19 +5230,10 @@ export class BrowserDatabase {
         `kind=${change.kind} count=${changes.length}`
       );
     }
+    if (pending.length > 0) {
+      applied += await this.applyHistorySyncVisitBatches(store, accountUid, pending, false);
+    }
     return applied;
-  }
-
-  /**
-   * Hands the ArkTS thread back for one short slice so pending input frames and gestures can run
-   * between history write bursts. Deliberately bounded and never waiting out the whole gesture: the
-   * history transaction is already open, and holding it longer would stall sync behind a scroll that
-   * may last minutes. One slice per period is enough to keep the frame pipeline moving.
-   */
-  private async yieldHistorySyncWriteToBrowsing(): Promise<void> {
-    await new Promise<void>((resolve: () => void): void => {
-      setTimeout((): void => resolve(), HISTORY_SYNC_APPLY_YIELD_MS);
-    });
   }
 
   /**
@@ -5074,10 +5245,204 @@ export class BrowserDatabase {
     let waitedMs = 0;
     while (waitedMs < HISTORY_SYNC_SETTLE_MAX_WAIT_MS && sharedBrowsingActivitySignal.isBrowsingRecently()) {
       await new Promise<void>((resolve: () => void): void => {
-        setTimeout((): void => resolve(), HISTORY_SYNC_APPLY_YIELD_MS);
+        setTimeout((): void => resolve(), HISTORY_SYNC_SETTLE_POLL_MS);
       });
-      waitedMs += HISTORY_SYNC_APPLY_YIELD_MS;
+      waitedMs += HISTORY_SYNC_SETTLE_POLL_MS;
     }
+  }
+
+  private historySyncWriteBatchSize(): number {
+    return sharedBrowsingActivitySignal.isInteracting()
+      ? HISTORY_SYNC_VISIT_WRITE_ACTIVE_BATCH_SIZE : HISTORY_SYNC_VISIT_WRITE_BATCH_SIZE;
+  }
+
+  private async applyHistorySyncVisitBatches(
+    store: relationalStore.RdbStore,
+    accountUid: string,
+    visits: HistorySyncVisit[],
+    replaceCanonical: boolean
+  ): Promise<number> {
+    let applied = 0;
+    for (let start = 0; start < visits.length;) {
+      const batch: HistorySyncVisit[] = [];
+      const ids = new Set<string>();
+      let chars = 0;
+      const limit = this.historySyncWriteBatchSize();
+      while (start < visits.length && batch.length < limit &&
+        chars < HISTORY_SYNC_VISIT_WRITE_CHARS) {
+        const item = visits[start];
+        // Resolve repeated identities against the prior batch in this transaction.
+        if (ids.has(item.visitId)) {
+          break;
+        }
+        ids.add(item.visitId);
+        chars += item.url.length + item.title.length + item.visitId.length + (item.referrer ?? '').length;
+        batch.push(item);
+        start++;
+      }
+      const changed = await this.applyHistorySyncVisitBatch(store, accountUid, batch, replaceCanonical);
+      if (changed !== undefined) {
+        applied += changed;
+      } else {
+        // Legacy primary-key collisions use the original ordered writer. The
+        // batch query returns before issuing any writes for these records.
+        for (const visit of batch) {
+          applied += await this.applyHistorySyncVisitUpsert(store, accountUid, visit, replaceCanonical);
+        }
+      }
+    }
+    return applied;
+  }
+
+  // Resolve the live deletion and retention frontiers after the transaction's
+  // own deletes, not from the earlier merge input. A sync_id is globally unique
+  // across Providers. Account scope applies only to the deletion predicates.
+  private async queryHistorySyncVisitBatch(
+    store: relationalStore.RdbStore,
+    accountUid: string,
+    batch: HistorySyncVisit[]
+  ): Promise<HistorySyncVisitDecision[] | undefined> {
+    const rows: string[] = [];
+    const args: relationalStore.ValueType[] = [];
+    for (let index = 0; index < batch.length; index++) {
+      const visit = batch[index];
+      if (visit.visitId.trim().length === 0 || visit.visitId.trim() !== visit.visitId) {
+        return undefined;
+      }
+      rows.push(`SELECT ${index} AS pos, ? AS identity_id, ? AS address, ? AS stamp`);
+      args.push(visit.visitId, visit.url, visit.visitedAt);
+    }
+    args.push(accountUid, accountUid, accountUid, accountUid);
+    const result = await store.querySql(
+      'SELECT b.pos AS pos, v.id IS NOT NULL AS present, legacy.id IS NOT NULL AS occupied, ' +
+        "COALESCE(v.sync_account_uid, '') AS owner_uid, COALESCE(r.boundary_visited_at, 0) AS boundary_at, " +
+        "COALESCE(r.boundary_visit_id, '') AS boundary_id " +
+        `FROM (${rows.join(' UNION ALL ')}) b ` +
+        `LEFT JOIN ${HISTORY_VISITS_TABLE} v ON v.sync_id = b.identity_id AND v.sync_id <> '' ` +
+        `LEFT JOIN ${HISTORY_VISITS_TABLE} legacy ON legacy.id = b.identity_id ` +
+        `LEFT JOIN ${HISTORY_SYNC_FRONTIERS_TABLE} c ON c.account_uid = ? ` +
+        `LEFT JOIN ${HISTORY_SYNC_RETENTION_TABLE} r ON r.account_uid = ? ` +
+        'WHERE (c.clear_before IS NULL OR b.stamp > c.clear_before) AND b.stamp >= COALESCE(r.cutoff_at, 0) ' +
+        `AND NOT EXISTS (SELECT 1 FROM ${HISTORY_SYNC_TOMBSTONES_TABLE} t ` +
+        'WHERE t.account_uid = ? AND t.visit_id = b.identity_id) ' +
+        `AND NOT EXISTS (SELECT 1 FROM ${HISTORY_SYNC_DELETE_RANGES_TABLE} d ` +
+        'WHERE d.account_uid = ? AND d.url = b.address AND b.stamp BETWEEN d.started_at AND d.ended_at) ' +
+        'ORDER BY b.pos',
+      args
+    );
+    try {
+      const pos = result.getColumnIndex('pos');
+      const present = result.getColumnIndex('present');
+      const occupied = result.getColumnIndex('occupied');
+      const owner = result.getColumnIndex('owner_uid');
+      const boundaryAt = result.getColumnIndex('boundary_at');
+      const boundaryId = result.getColumnIndex('boundary_id');
+      const decisions: HistorySyncVisitDecision[] = [];
+      while (result.goToNextRow()) {
+        const visit = batch[result.getLong(pos)];
+        const boundary = result.getLong(boundaryAt);
+        // Keep the protocol's localeCompare tie-breaker, not SQLite's binary collation.
+        if (boundary > 0 && (visit.visitedAt < boundary || (visit.visitedAt === boundary &&
+          visit.visitId.localeCompare(result.getString(boundaryId)) < 0))) {
+          continue;
+        }
+        const existing = result.getLong(present) !== 0;
+        if (!existing && result.getLong(occupied) !== 0) {
+          return undefined;
+        }
+        decisions.push({ visit, existing, rehome: existing && result.getString(owner).trim() !== accountUid });
+      }
+      return decisions;
+    } finally {
+      result.close();
+    }
+  }
+
+  private async applyHistorySyncVisitBatch(
+    store: relationalStore.RdbStore,
+    accountUid: string,
+    batch: HistorySyncVisit[],
+    replaceCanonical: boolean
+  ): Promise<number | undefined> {
+    const decisions = await this.queryHistorySyncVisitBatch(store, accountUid, batch);
+    if (decisions === undefined) {
+      return undefined;
+    }
+    if (decisions.length === 0) {
+      return 0;
+    }
+    const canonicalRows: string[] = [];
+    const canonicalArgs: relationalStore.ValueType[] = [];
+    const rehome: string[] = [];
+    const insert: HistorySyncVisit[] = [];
+    const now = Date.now();
+    for (const decision of decisions) {
+      const visit = decision.visit;
+      // Inserts validate while constructing URL rows. Metadata-only repairs must
+      // reject the same invalid URLs as the single-visit writer before rehoming.
+      if (decision.existing && this.normalizeHistorySyncUrl(visit.url).length === 0) {
+        throw new Error('History sync visit URL is invalid.');
+      }
+      canonicalRows.push('(?,?,?,?,?)');
+      canonicalArgs.push(accountUid, visit.visitId, JSON.stringify(visit), visit.visitedAt, now);
+      if (decision.rehome) {
+        rehome.push(visit.visitId);
+      } else if (!decision.existing) {
+        insert.push(visit);
+      }
+    }
+    // Only confirmed Huawei mirrors may repair stale local canonical metadata.
+    const conflict = replaceCanonical ? 'REPLACE' : 'IGNORE';
+    await store.executeSql(`INSERT OR ${conflict} INTO ${HISTORY_SYNC_CANONICAL_VISITS_TABLE} ` +
+      `(account_uid, visit_id, payload_json, visited_at, updated_at) VALUES ${canonicalRows.join(',')}`, canonicalArgs);
+    if (rehome.length > 0) {
+      const placeholders = rehome.map((_id: string): string => '?').join(',');
+      await store.executeSql(`UPDATE ${HISTORY_VISITS_TABLE} SET sync_account_uid = ? ` +
+        `WHERE sync_id <> '' AND sync_id IN (${placeholders})`, [accountUid].concat(rehome));
+    }
+    if (insert.length > 0) {
+      await this.insertHistorySyncVisits(store, accountUid, insert, now);
+    }
+    return insert.length;
+  }
+
+  private async insertHistorySyncVisits(
+    store: relationalStore.RdbStore,
+    accountUid: string,
+    visits: HistorySyncVisit[],
+    now: number
+  ): Promise<void> {
+    const urls: string[] = [];
+    const urlArgs: relationalStore.ValueType[] = [];
+    const events: string[] = [];
+    const eventArgs: relationalStore.ValueType[] = [];
+    for (const visit of visits) {
+      const url = this.normalizeHistorySyncUrl(visit.url);
+      if (url.length === 0) {
+        throw new Error('History sync visit URL is invalid.');
+      }
+      const normalized = this.normalizeHistoryUrl(url);
+      const hash = this.hashHistoryUrl(normalized);
+      const host = this.resolveHistoryHost(normalized);
+      const title = this.resolveHistoryTitle(visit.title.trim().length > 0 ? visit.title : visit.url, url);
+      urls.push('(?,?,?,?,?,?,?,1,?,?,0,?,?,?)');
+      urlArgs.push(this.createHistoryUrlId(hash), url, normalized, hash, this.resolveHistoryOrigin(normalized), host,
+        title, visit.transition === 'typed' ? 1 : 0, visit.visitedAt, host, now, now);
+      events.push(`(?,(SELECT id FROM ${HISTORY_URLS_TABLE} WHERE url_hash = ?),?,NULL,?,0,` +
+        "'cloud_sync',?,'aira-history-sync','profile-main','profile_persistent',?,?,'remote')");
+      eventArgs.push(visit.visitId, hash, visit.visitedAt, visit.transition ?? 'link',
+        visit.clientId, visit.visitId, accountUid);
+    }
+    // Resolve the actual aggregate ID inside SQLite, including old databases
+    // whose existing ID differs from the ID derived from today's URL hash.
+    await store.executeSql(`INSERT INTO ${HISTORY_URLS_TABLE} (${HISTORY_URL_COLUMNS.join(',')}) ` +
+      `VALUES ${urls.join(',')} ON CONFLICT(url_hash) DO UPDATE SET ` +
+      'url=excluded.url, normalized_url=excluded.normalized_url, origin=excluded.origin, ' +
+      'host=excluded.host, title=excluded.title, visit_count=visit_count+1, ' +
+      'typed_count=typed_count+excluded.typed_count, last_visit_at=MAX(last_visit_at,excluded.last_visit_at), ' +
+      'updated_at=excluded.updated_at', urlArgs);
+    await store.executeSql(`INSERT INTO ${HISTORY_VISITS_TABLE} (${HISTORY_VISIT_COLUMNS.join(',')}) ` +
+      `VALUES ${events.join(',')}`, eventArgs);
   }
 
   private async applyHistorySyncVisitUpsert(
@@ -5335,43 +5700,94 @@ export class BrowserDatabase {
     };
   }
 
-  private async readHistoryTombstoneVisitIds(
+  private async prepareHuaweiHistoryTombstones(
     store: relationalStore.RdbStore,
-    accountUid: string
-  ): Promise<Set<string>> {
+    accountUid: string,
+    tombstones: HistorySyncExactTombstone[]
+  ): Promise<HistorySyncExactTombstone[]> {
+    if (tombstones.length === 0) {
+      return [];
+    }
     const predicates = new relationalStore.RdbPredicates(HISTORY_SYNC_TOMBSTONES_TABLE);
     predicates.equalTo('account_uid', accountUid);
-    const resultSet = await store.queryWithoutRowCount(predicates, ['visit_id']);
-    const ids = new Set<string>();
-    try {
-      const visitIdIndex = resultSet.getColumnIndex('visit_id');
-      while (resultSet.goToNextRow()) {
-        const visitId = resultSet.getString(visitIdIndex).trim();
-        if (visitId.length > 0) {
-          ids.add(visitId);
-        }
+    const existing = await this.readHistorySyncIds(store, predicates, 'visit_id');
+    const pending: HistorySyncExactTombstone[] = [];
+    for (let index = 0; index < tombstones.length; index++) {
+      const tombstone = tombstones[index];
+      if (!existing.has(tombstone.visitId)) {
+        pending.push(tombstone);
       }
-    } finally {
-      resultSet.close();
+      if ((index + 1) % HISTORY_SYNC_PREPARE_BATCH_SIZE === 0) {
+        await this.yieldHistorySyncReadBatch();
+      }
     }
-    return ids;
+    return pending;
   }
 
-  private async readHistoryEventSyncIds(
+  private async prepareHuaweiHistoryVisits(
     store: relationalStore.RdbStore,
-    accountUid: string
-  ): Promise<Set<string>> {
+    accountUid: string,
+    visits: HistorySyncVisit[],
+    previousVisits?: HistorySyncVisit[]
+  ): Promise<HistorySyncVisit[]> {
+    if (visits.length === 0) {
+      return [];
+    }
+    // Reuse the merge input when available. A changed Head after the database
+    // worker's upload is the only path without a local snapshot on this thread.
+    const local = previousVisits ?? await this.readHistorySyncCanonicalVisits(store, accountUid);
+    const canonical = new Map<string, HistorySyncVisit>();
+    for (let index = 0; index < local.length; index++) {
+      canonical.set(local[index].visitId, local[index]);
+      if ((index + 1) % HISTORY_SYNC_PREPARE_BATCH_SIZE === 0) {
+        await this.yieldHistorySyncReadBatch();
+      }
+    }
     const predicates = new relationalStore.RdbPredicates(HISTORY_VISITS_TABLE);
     predicates.equalTo('sync_account_uid', accountUid);
     predicates.equalTo('data_scope', 'profile_persistent');
-    const resultSet = await store.queryWithoutRowCount(predicates, ['sync_id']);
+    const existing = await this.readHistorySyncIds(store, predicates, 'sync_id');
+    const pending: HistorySyncVisit[] = [];
+    for (let index = 0; index < visits.length; index++) {
+      const visit = visits[index];
+      const previous = canonical.get(visit.visitId);
+      // An event in another account still needs rehoming. A matching event
+      // with stale reconstructed metadata still needs its canonical row repaired.
+      if (!existing.has(visit.visitId) || previous === undefined || !this.sameHistorySyncVisit(previous, visit)) {
+        pending.push(visit);
+      }
+      if ((index + 1) % HISTORY_SYNC_PREPARE_BATCH_SIZE === 0) {
+        await this.yieldHistorySyncReadBatch();
+      }
+    }
+    return pending;
+  }
+
+  private sameHistorySyncVisit(left: HistorySyncVisit, right: HistorySyncVisit): boolean {
+    return left.visitId === right.visitId && left.clientId === right.clientId &&
+      left.nativeVisitId === right.nativeVisitId && left.url === right.url && left.title === right.title &&
+      left.visitedAt === right.visitedAt && left.transition === right.transition && left.referrer === right.referrer &&
+      left.deviceName === right.deviceName && left.source === right.source;
+  }
+
+  private async readHistorySyncIds(
+    store: relationalStore.RdbStore,
+    predicates: relationalStore.RdbPredicates,
+    column: string
+  ): Promise<Set<string>> {
+    const resultSet = await store.queryWithoutRowCount(predicates, [column]);
     const ids = new Set<string>();
     try {
-      const syncIdIndex = resultSet.getColumnIndex('sync_id');
+      const syncIdIndex = resultSet.getColumnIndex(column);
+      let count = 0;
       while (resultSet.goToNextRow()) {
         const syncId = resultSet.getString(syncIdIndex).trim();
         if (syncId.length > 0) {
           ids.add(syncId);
+        }
+        count++;
+        if (count % HISTORY_SYNC_PREPARE_BATCH_SIZE === 0) {
+          await this.yieldHistorySyncReadBatch();
         }
       }
     } finally {
@@ -5752,6 +6168,58 @@ export class BrowserDatabase {
       agedResult.close();
     }
     return { boundary: boundary, victims: victims };
+  }
+
+  private async verifyHistoryCountBoundary(
+    store: relationalStore.RdbStore, accountUid: string, projection: HistorySyncProjectionVictims
+  ): Promise<boolean> {
+    const boundary = projection.boundary;
+    const victims = projection.victims;
+    if (boundary === undefined || boundary.syncId.length === 0 || victims.length === 0) {
+      return false;
+    }
+    // The indexed overflow tail is newest first. Only a split timestamp can
+    // disagree with the merge service's locale ordering of visit IDs.
+    if (victims[0].visitedAt < boundary.visitedAt) {
+      return true;
+    }
+    let overflow = 0;
+    while (overflow < victims.length && victims[overflow].visitedAt === boundary.visitedAt) {
+      overflow++;
+    }
+    const limit = 128;
+    if (overflow === 0 || overflow >= limit) {
+      return false;
+    }
+    const result = await store.querySql(
+      `SELECT ${HISTORY_VISIT_COLUMNS.join(', ')} FROM ${HISTORY_VISITS_TABLE} ` +
+        `WHERE sync_account_uid = ? AND data_scope = 'profile_persistent' AND visited_at = ? LIMIT ${limit + 1}`,
+      [accountUid, boundary.visitedAt]
+    );
+    let tied: HistoryVisit[];
+    try {
+      tied = this.mapHistoryVisitEventRows(result);
+    } finally {
+      result.close();
+    }
+    if (tied.length > limit || tied.length <= overflow ||
+      tied.some((row: HistoryVisit): boolean => (row.syncId ?? '').trim().length === 0)) {
+      return false;
+    }
+    tied.sort((a: HistoryVisit, b: HistoryVisit): number =>
+      (b.syncId ?? '').trim().localeCompare((a.syncId ?? '').trim()));
+    const retained = tied.length - overflow;
+    const lastKept = (tied[retained - 1].syncId ?? '').trim();
+    if (lastKept.localeCompare((tied[retained].syncId ?? '').trim()) <= 0) {
+      return false;
+    }
+    // Update both the deletion list and its durable frontier before touching
+    // the outbox. All reads and writes share the owner's existing transaction.
+    boundary.syncId = lastKept;
+    for (let index = 0; index < overflow; index++) {
+      victims[index] = tied[retained + index];
+    }
+    return true;
   }
 
   private async advanceHistorySyncRetentionForVictims(
@@ -6351,7 +6819,7 @@ export class BrowserDatabase {
     return 'corrupted';
   }
 
-  private mapTabRows(resultSet: relationalStore.ResultSet): TabRecord[] {
+  private mapTabRows(resultSet: relationalStore.ResultSet, strict: boolean = false): TabRecord[] {
     const tabs: TabRecord[] = [];
     try {
       const idIndex = resultSet.getColumnIndex('id');
@@ -6435,6 +6903,9 @@ export class BrowserDatabase {
       }
     } catch (error) {
       hilog.error(DOMAIN, TAG, 'Failed to map tab session rows: %{public}s', JSON.stringify(error));
+      if (strict) {
+        throw new Error('Failed to compare tab session records.');
+      }
       return [];
     } finally {
       try {
@@ -6445,6 +6916,30 @@ export class BrowserDatabase {
     }
 
     return tabs;
+  }
+
+  private sameStoredTab(saved: TabRecord, next: TabRecord): boolean {
+    const history = saved.navigationHistory ?? [];
+    const nextHistory = next.navigationHistory ?? [];
+    return saved.windowId === next.windowId && saved.profileId === (next.profileId ?? 'profile-main') &&
+      saved.title === next.title && saved.url === next.url && saved.isActive === next.isActive &&
+      saved.isPinned === next.isPinned && saved.lastActiveAt === next.lastActiveAt &&
+      saved.tabOrder === (next.tabOrder ?? 0) && saved.isHome === (next.isHome === true) &&
+      saved.pendingUrl === (next.pendingUrl ?? '') && saved.navigationIndex === (next.navigationIndex ?? -1) &&
+      saved.runtimeState === (next.runtimeState ?? 'background') && saved.lastError === (next.lastError ?? '') &&
+      saved.lastLoadedAt === (next.lastLoadedAt ?? 0) && saved.webStatePath === (next.webStatePath ?? '') &&
+      saved.webStateUpdatedAt === (next.webStateUpdatedAt ?? 0) && saved.scrollOffsetY === (next.scrollOffsetY ?? 0) &&
+      saved.lastGoodUrl === (next.lastGoodUrl ?? '') && saved.lastGoodTitle === (next.lastGoodTitle ?? '') &&
+      saved.lastRestorableUrl === (next.lastRestorableUrl ?? '') &&
+      saved.lastRestorableTitle === (next.lastRestorableTitle ?? '') &&
+      saved.lastRestoreType === (next.lastRestoreType ?? 'none') &&
+      saved.lastRestoreReason === (next.lastRestoreReason ?? '') &&
+      saved.lastDiscardReason === (next.lastDiscardReason ?? '') && saved.lastCrashReason === (next.lastCrashReason ?? '') &&
+      saved.privacyMode === (next.privacyMode ?? 'regular') &&
+      saved.dataScope === (next.dataScope ?? 'profile_persistent') &&
+      saved.launchSourceType === (next.launchSourceType ?? '') && saved.launchSourceId === (next.launchSourceId ?? '') &&
+      saved.launchSourceUrl === (next.launchSourceUrl ?? '') && saved.launchKey === (next.launchKey ?? '') &&
+      history.length === nextHistory.length && history.every((url: string, i: number) => url === nextHistory[i]);
   }
 
   private toTabValues(tab: TabRecord): relationalStore.ValuesBucket {
@@ -6780,6 +7275,8 @@ export class BrowserDatabase {
       const urlIndex = resultSet.getColumnIndex('url');
       const kindIndex = resultSet.getColumnIndex('kind');
       const folderNameIndex = resultSet.getColumnIndex('folder_name');
+      const parentIdIndex = resultSet.getColumnIndex('parent_id');
+      const folderModeIndex = resultSet.getColumnIndex('folder_display_mode');
       const positionIndex = resultSet.getColumnIndex('position');
       const iconIndex = resultSet.getColumnIndex('icon');
       const descriptionIndex = resultSet.getColumnIndex('description');
@@ -6803,7 +7300,10 @@ export class BrowserDatabase {
         const shortcut: ShortcutRecord = {
           id: resultSet.getString(idIndex),
           scenarioId: resultSet.getString(scenarioIdIndex),
-          kind: resultSet.isColumnNull(kindIndex) ? undefined : resultSet.getString(kindIndex) as 'web' | 'system',
+          kind: resultSet.isColumnNull(kindIndex) ? undefined : resultSet.getString(kindIndex) as 'web' | 'system' | 'folder',
+          parentId: resultSet.isColumnNull(parentIdIndex) ? undefined : resultSet.getString(parentIdIndex),
+          folderDisplayMode: resultSet.isColumnNull(folderModeIndex) ? undefined :
+            resultSet.getString(folderModeIndex) as 'small' | 'large',
           title: resultSet.getString(titleIndex),
           url: resultSet.getString(urlIndex),
           folderName: resultSet.getString(folderNameIndex),
@@ -6856,7 +7356,8 @@ export class BrowserDatabase {
       description: shortcut.description ?? null,
       kind: shortcut.kind ?? null,
       children: null,
-      folder_display_mode: null,
+      folder_display_mode: shortcut.folderDisplayMode ?? null,
+      parent_id: shortcut.parentId ?? null,
       use_official_icon: shortcut.useOfficialIcon === undefined ? null : shortcut.useOfficialIcon ? 1 : 0,
       auto_use_official_icon: shortcut.autoUseOfficialIcon === undefined ? null : shortcut.autoUseOfficialIcon ? 1 : 0,
       official_icon_available_at_save: shortcut.officialIconAvailableAtSave === undefined ? null : shortcut.officialIconAvailableAtSave ? 1 : 0,

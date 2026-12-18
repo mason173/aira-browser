@@ -175,9 +175,19 @@ export class AdBlockResponseFactoryService {
         connectTimeout: CSP_PROXY_TIMEOUT_MS,
         readTimeout: CSP_PROXY_TIMEOUT_MS,
         maxLimit: CSP_PROXY_MAX_BYTES,
-        usingCache: true,
+        // ArkWeb must navigate each Location itself. A cached or followed response can
+        // belong to another origin, while this response and its cookies belong to input.url.
+        maxRedirects: 0,
+        usingCache: false,
         header: headers
       });
+      const followedRedirect = response.connectionExtraInfo !== undefined
+        ? response.connectionExtraInfo.redirectCount > 0
+        : (response.performanceTiming?.redirectTiming ?? 0) > 0;
+      if (followedRedirect) {
+        // Retry once through ArkWeb before publishing any bytes or cookies from a later hop.
+        throw new Error('Unexpected redirect during CSP replay.');
+      }
       this.persistResponseCookies(input.url, response, incognito);
       const contentType = this.resolveHeaderValue(response.header, 'content-type');
       const charset = this.resolveCharset(contentType);
@@ -328,6 +338,7 @@ export class AdBlockResponseFactoryService {
     if (code === 204) { return 'No Content'; }
     if (code === 301) { return 'Moved Permanently'; }
     if (code === 302) { return 'Found'; }
+    if (code === 303) { return 'See Other'; }
     if (code === 304) { return 'Not Modified'; }
     if (code === 307) { return 'Temporary Redirect'; }
     if (code === 308) { return 'Permanent Redirect'; }

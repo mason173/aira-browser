@@ -4,7 +4,6 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AIRA_HOSTED_API_BASE_URL } from '../../common/config/AiraDistributionCapabilityOwner';
 import {
   AIRA_CLOUD_BOOKMARK_SYNC_PROTOCOL_ID,
-  AiraBookmarkHistoryDescriptor,
   AiraSyncRemoteHead,
   AiraSyncRemoteState,
   AiraSyncRemoteStore,
@@ -16,8 +15,15 @@ import {
   HuaweiAccountAccessTokenProvider,
   HuaweiAccountSyncAuthService
 } from './HuaweiAccountSyncAuthService';
-import { AiraBookmarkSnapshotValidationService } from './AiraBookmarkSnapshotValidationService';
-import { AiraBookmarkTombstoneLifecycleService } from './AiraBookmarkTombstoneLifecycleService';
+import {
+  AiraBookmarkRemoteSnapshotCodec,
+  AiraCloudBookmarkApiResponseBody,
+  AiraCloudBookmarkApiResponseEnvelope,
+  AiraCloudBookmarkWriteHeader
+} from './AiraBookmarkRemoteSnapshotCodec';
+import { AiraBookmarkRemoteSnapshotExecutor } from './AiraBookmarkRemoteSnapshotExecutor';
+
+export { AiraCloudBookmarkApiResponseBody } from './AiraBookmarkRemoteSnapshotCodec';
 
 export const AIRA_CLOUD_BOOKMARK_SYNC_API_ENDPOINT: string = AIRA_HOSTED_API_BASE_URL + '/sync/v4/bookmarks';
 export const AIRA_CLOUD_BOOKMARK_SYNC_PROTOCOL: string = AIRA_CLOUD_BOOKMARK_SYNC_PROTOCOL_ID;
@@ -41,30 +47,8 @@ export interface AiraCloudBookmarkApiHeadRequest {
   protocol: string;
 }
 
-export interface AiraCloudBookmarkApiWriteRequest {
-  uid: string;
-  source: string;
-  protocol: string;
-  deviceId: string;
-  parentCommitId: string | null;
-  createdAt: string;
-  history: AiraBookmarkHistoryDescriptor;
+export interface AiraCloudBookmarkApiWriteRequest extends AiraCloudBookmarkWriteHeader {
   snapshot?: AiraSyncSnapshot;
-}
-
-export interface AiraCloudBookmarkApiResponseBody {
-  ok?: boolean;
-  code?: string;
-  message?: string;
-  protocol?: string;
-  status?: number;
-  snapshot?: AiraSyncSnapshot | null;
-  history?: AiraBookmarkHistoryDescriptor | null;
-  commitId?: string | null;
-  updatedAt?: number;
-  bookmarkFolders?: number;
-  bookmarkItems?: number;
-  writtenAt?: string;
 }
 
 /**
@@ -110,28 +94,12 @@ export function parseAiraCloudBookmarkHttpError(
   };
 }
 
-interface AiraCloudBookmarkApiResponseEnvelope {
-  body?: Object | string;
-  ok?: boolean;
-  code?: string;
-  message?: string;
-  protocol?: string;
-  status?: number;
-  snapshot?: AiraSyncSnapshot | null;
-  history?: AiraBookmarkHistoryDescriptor | null;
-  commitId?: string | null;
-  updatedAt?: number;
-  bookmarkFolders?: number;
-  bookmarkItems?: number;
-  writtenAt?: string;
-}
-
 export interface AiraCloudBookmarkApiAuthProvider {
   getAuthorizationHeader(expectedUid: string, forceRefresh?: boolean): Promise<string>;
 }
 
 export interface AiraCloudBookmarkApiHttpAdapter {
-  post(url: string, body: Object, authorization: string, timeoutMs: number):
+  post(url: string, body: Object, authorization: string, timeoutMs: number, serializedBody?: string):
     Promise<Object | string | null | undefined>;
 }
 
@@ -170,7 +138,8 @@ class NetworkAiraCloudBookmarkApiHttpAdapter implements AiraCloudBookmarkApiHttp
     url: string,
     body: Object,
     authorization: string,
-    timeoutMs: number
+    timeoutMs: number,
+    serializedBody?: string
   ): Promise<Object | string | null | undefined> {
     const request = new AiraSystemHttpRequest('cloud_bookmarks');
     try {
@@ -186,7 +155,7 @@ class NetworkAiraCloudBookmarkApiHttpAdapter implements AiraCloudBookmarkApiHttp
           'Content-Type': 'application/json; charset=utf-8',
           'User-Agent': 'AiraBrowser/1.0'
         },
-        extraData: JSON.stringify(body)
+        extraData: serializedBody ?? JSON.stringify(body)
       });
       if (response.responseCode < 200 || response.responseCode >= 300) {
         return parseAiraCloudBookmarkHttpError(
@@ -206,10 +175,8 @@ export class AiraCloudBookmarkRemoteStore implements AiraSyncRemoteStore {
   private uid: string;
   private authProvider: AiraCloudBookmarkApiAuthProvider;
   private adapter: AiraCloudBookmarkApiHttpAdapter;
-  private snapshotValidationService: AiraBookmarkSnapshotValidationService =
-    new AiraBookmarkSnapshotValidationService();
-  private historyService: AiraBookmarkTombstoneLifecycleService =
-    new AiraBookmarkTombstoneLifecycleService();
+  private readonly snapshots: AiraBookmarkRemoteSnapshotExecutor = new AiraBookmarkRemoteSnapshotExecutor();
+
   constructor(
     endpoint: string,
     uid: string,
@@ -230,27 +197,10 @@ export class AiraCloudBookmarkRemoteStore implements AiraSyncRemoteStore {
       protocol: AIRA_CLOUD_BOOKMARK_SYNC_PROTOCOL
     };
     const response = await this.post('/read', body);
-    const commitId = `${response.commitId ?? ''}`.trim();
-    const snapshot = response.snapshot ?? null;
-    const history = response.history ?? null;
-    if ((commitId.length <= 0) !== (snapshot === null) ||
-      (snapshot === null) !== (history === null)) {
-      throw new Error('Aira 云书签同步状态不完整。');
-    }
-    if (snapshot !== null && history !== null) {
-      const validatedSnapshot = this.snapshotValidationService.validate(snapshot, 'Aira 云');
-      const validatedHistory = this.historyService.validateHistory(history, 'Aira 云书签墓碑历史纪元');
-      this.historyService.assertSnapshotWithinHistory(validatedSnapshot, validatedHistory, 'Aira 云');
-      return {
-        snapshot: validatedSnapshot,
-        commitId: commitId,
-        history: validatedHistory
-      };
-    }
     return {
-      snapshot: null,
-      commitId: null,
-      history: null
+      snapshot: response.snapshot ?? null,
+      commitId: response.commitId ?? null,
+      history: response.history ?? null
     };
   }
 
@@ -275,20 +225,21 @@ export class AiraCloudBookmarkRemoteStore implements AiraSyncRemoteStore {
 
   async writeState(params: AiraSyncWriteStateParams): Promise<AiraSyncWriteStateResult> {
     this.assertConfigured();
-    const snapshot = this.snapshotValidationService.validate(params.snapshot, 'Aira 云');
-    const history = this.historyService.validateHistory(params.history, 'Aira 云书签墓碑历史纪元');
-    this.historyService.assertSnapshotWithinHistory(snapshot, history, 'Aira 云');
+    const prepared = await this.snapshots.prepareWrite(params, 'Aira 云');
     const body: AiraCloudBookmarkApiWriteRequest = {
       uid: this.uid,
       source: 'app',
       protocol: AIRA_CLOUD_BOOKMARK_SYNC_PROTOCOL,
       deviceId: params.deviceId,
       parentCommitId: params.parentCommitId ?? null,
-      createdAt: params.createdAt ?? snapshot.meta.generatedAt,
-      history: history,
-      snapshot: snapshot
+      createdAt: params.createdAt ?? params.snapshot.meta.generatedAt,
+      history: prepared.history
     };
-    const response = await this.post('/write', body);
+    const serializedBody = AiraBookmarkRemoteSnapshotCodec.withSnapshot(body, prepared);
+    // Keep the object contract for custom adapters. The network adapter sends the prepared
+    // bytes unchanged, including when a 401 requires a single retry.
+    body.snapshot = params.snapshot;
+    const response = await this.post('/write', body, serializedBody);
     const commitId = (response.commitId ?? '').trim();
     if (commitId.length <= 0) {
       throw new Error('Aira 云同步服务没有返回 commitId。');
@@ -299,9 +250,9 @@ export class AiraCloudBookmarkRemoteStore implements AiraSyncRemoteStore {
     };
   }
 
-  private async post(path: string, body: Object): Promise<AiraCloudBookmarkApiResponseBody> {
+  private async post(path: string, body: Object, serializedBody?: string): Promise<AiraCloudBookmarkApiResponseBody> {
     try {
-      return await this.performPost(path, body, false);
+      return await this.performPost(path, body, false, serializedBody);
     } catch (error) {
       if (error instanceof AiraCloudBookmarkRemoteError && error.status === 401) {
         hilog.warn(
@@ -311,7 +262,7 @@ export class AiraCloudBookmarkRemoteStore implements AiraSyncRemoteStore {
           path,
           this.maskUid(this.uid)
         );
-        return await this.performPost(path, body, true);
+        return await this.performPost(path, body, true, serializedBody);
       }
       throw this.resolveRethrownError(error);
     }
@@ -328,7 +279,8 @@ export class AiraCloudBookmarkRemoteStore implements AiraSyncRemoteStore {
   private async performPost(
     path: string,
     body: Object,
-    forceRefresh: boolean
+    forceRefresh: boolean,
+    serializedBody?: string
   ): Promise<AiraCloudBookmarkApiResponseBody> {
     const authorization = await this.authProvider.getAuthorizationHeader(this.uid, forceRefresh);
     try {
@@ -336,9 +288,12 @@ export class AiraCloudBookmarkRemoteStore implements AiraSyncRemoteStore {
         `${this.endpoint}${path}`,
         body,
         authorization,
-        this.resolveRequestTimeoutMs(path)
+        this.resolveRequestTimeoutMs(path),
+        serializedBody
       );
-      const response = this.parseResponseValue(value);
+      const response = path === '/read'
+        ? await this.snapshots.readCloud(value)
+        : this.snapshots.codec.parseCloudResponse(value);
       if (response.ok !== true) {
         const code = `${response.code ?? ''}`.trim();
         const message = code === 'sync_conflict'
@@ -371,53 +326,11 @@ export class AiraCloudBookmarkRemoteStore implements AiraSyncRemoteStore {
     }
   }
 
-  private parseResponseValue(value: Object | string | null | undefined): AiraCloudBookmarkApiResponseBody {
-    if (value === undefined || value === null) {
-      return {
-        ok: false,
-        code: 'empty_response',
-        message: 'Aira 云同步服务没有返回结果。'
-      };
-    }
-    if (typeof value === 'string') {
-      try {
-        return this.parseResponseObject(JSON.parse(value) as Object);
-      } catch (_error) {
-        return {
-          ok: false,
-          code: 'invalid_response',
-          message: 'Aira 云同步服务返回的 JSON 无法解析。'
-        };
-      }
-    }
-    return this.parseResponseObject(value);
-  }
-
   private resolveRequestTimeoutMs(path: string): number {
     if (path === '/read' || path === '/write') {
       return AIRA_CLOUD_BOOKMARK_API_LARGE_PAYLOAD_TIMEOUT_MS;
     }
     return AIRA_CLOUD_BOOKMARK_API_TIMEOUT_MS;
-  }
-
-  private parseResponseObject(value: Object): AiraCloudBookmarkApiResponseBody {
-    const raw = value as AiraCloudBookmarkApiResponseEnvelope;
-    const body = raw.body;
-    if (typeof body === 'string') {
-      try {
-        return JSON.parse(body) as AiraCloudBookmarkApiResponseBody;
-      } catch (_error) {
-        return {
-          ok: false,
-          code: 'invalid_response_body',
-          message: 'Aira 云同步服务返回的 body 无法解析。'
-        };
-      }
-    }
-    if (body !== undefined && body !== null && typeof body === 'object') {
-      return body as AiraCloudBookmarkApiResponseBody;
-    }
-    return raw as AiraCloudBookmarkApiResponseBody;
   }
 
   private assertConfigured(): void {

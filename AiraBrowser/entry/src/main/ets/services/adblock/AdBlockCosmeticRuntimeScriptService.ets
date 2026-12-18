@@ -1191,9 +1191,9 @@ ${this.buildRuntimeCleanupScript()}
     try { event.stopImmediatePropagation(); } catch (error) {}
     try { event.stopPropagation(); } catch (error) {}
     try {
-      var bridge = window.__airaAdBlockNativeBridge;
-      if (bridge && typeof bridge.onCosmeticHidden === 'function') {
-        bridge.onCosmeticHidden(JSON.stringify({
+      var bridge = window.__airaUserScriptNativeBridge;
+      if (bridge && typeof bridge.adBlockCosmeticHidden === 'function') {
+        bridge.adBlockCosmeticHidden(JSON.stringify({
           count: 0,
           hiddenElementCount: 0,
           placeholderCollapsedCount: 0,
@@ -1383,9 +1383,9 @@ ${this.buildRuntimeCleanupScript()}
       return;
     }
     try {
-      var bridge = window.__airaAdBlockNativeBridge;
-      if (bridge && typeof bridge.onCosmeticHidden === 'function') {
-        bridge.onCosmeticHidden(JSON.stringify({
+      var bridge = window.__airaUserScriptNativeBridge;
+      if (bridge && typeof bridge.adBlockCosmeticHidden === 'function') {
+        bridge.adBlockCosmeticHidden(JSON.stringify({
           count: result.totalActionCount,
           hiddenElementCount: result.hiddenElementCount,
           removedElementCount: result.removedElementCount,
@@ -1623,7 +1623,9 @@ ${this.buildRuntimeCleanupScript()}
   if (runtime && typeof runtime.restore === 'function') {
     try { runtime.restore(); } catch (error) {}
   }
-  try { window[runtimeKey] = null; } catch (error) {}`;
+  if (runtime) {
+    try { window[runtimeKey] = null; } catch (error) {}
+  }`;
   }
 
   parseRuntimeResult(rawResult: string): AdBlockCosmeticRuntimeScriptResult {

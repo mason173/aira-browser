@@ -30,6 +30,8 @@ export struct SettingsAboutOverviewContent {
   scroller?: Scroller;
   onOpenChangelog?: () => void;
   onShowMore?: () => void;
+  @Prop showNativeWebCheck: boolean = false;
+  onNativeWebCheck?: () => void;
   private logoViewModel: AiraBrandLogoViewModel = new AiraBrandLogoViewModel();
   private layoutViewModel: SettingsAboutOverviewLayoutViewModel = new SettingsAboutOverviewLayoutViewModel();
   private heroImageEnterTimer: number = -1;
@@ -271,6 +273,15 @@ export struct SettingsAboutOverviewContent {
           this.onShowMore?.();
         }
       })
+      if (this.showNativeWebCheck) {
+        SettingsActionButton({
+          title: $r('app.string.settings_native_web_check'),
+          onAction: () => {
+            this.onNativeWebCheck?.();
+          }
+        })
+          .margin({ top: 10 })
+      }
     }
     .width(this.layoutState.actionWidth)
   }

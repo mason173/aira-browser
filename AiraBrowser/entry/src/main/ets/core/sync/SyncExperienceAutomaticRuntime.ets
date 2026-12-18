@@ -5,6 +5,7 @@ import {
   AiraSyncSettings,
   isAiraSyncProviderEnabled,
   resolveAiraHuaweiAccountIdentity,
+  resolveAiraPersonalServerConfig,
   resolveAiraSyncDomainRuntimeState
 } from '../../common/models/AiraSyncModels';
 import {
@@ -24,6 +25,7 @@ import {
 } from '../../services/sync/HistorySyncService';
 import { PersonalizationSyncService } from '../../services/sync/PersonalizationSyncService';
 import { SyncService } from '../../services/sync/SyncService';
+import { sharedSyncRecoveryJournal } from '../../services/sync/SyncRecoveryJournal';
 import {
   WebNetworkAvailabilityService,
   WebNetworkAvailabilitySnapshot
@@ -47,6 +49,7 @@ const BOOKMARK_AUTO_SYNC_DELAY_MS: number = 20000;
 const HUAWEI_BOOKMARK_INITIALIZATION_RETRY_DELAYS_MS: number[] = [10000, 30000, 60000, 120000, 300000];
 const BOOKMARK_AUTO_SYNC_FOREGROUND_DELAY_MS: number = 30000;
 const BOOKMARK_NETWORK_RECOVERY_DELAY_MS: number = 1000;
+const INTERRUPTED_SYNC_DELAY_MS: number = 3000;
 const BOOKMARK_PERIODIC_SYNC_STARTUP_DELAY_MS: number = 30000;
 const BOOKMARK_PERIODIC_SYNC_INTERVAL_MS: number = 180000;
 // A periodic run with no local change only needs to discover REMOTE changes. Reading and merging a
@@ -268,6 +271,7 @@ export class SyncExperienceAutomaticRuntime {
   // First moment we started holding automatic sync back for foreground browsing; 0 when not held.
   private automaticBrowsingDeferSinceMs: number = 0;
   private automaticGeneration: number = 0;
+  private recoveryScanStarted: boolean = false;
   private huaweiTransportWarmupTimerId: number = -1;
   private huaweiTransportWarmupScheduled: boolean = false;
   private pendingBookmarkAutomaticRun: boolean = false;
@@ -283,6 +287,7 @@ export class SyncExperienceAutomaticRuntime {
   private bookmarkHasPendingChanges: boolean = false;
   private bookmarkChangeRevision: number = 0;
   private bookmarkConsecutiveFailureCount: number = 0;
+  private bookmarkFailureProviderIdentity: string = '';
   private bookmarkCompletionSequence: number = 0;
   private bookmarkCompletionCoveredRevision: number = -1;
   private bookmarkCompletionProviderIdentity: string = '';
@@ -298,6 +303,7 @@ export class SyncExperienceAutomaticRuntime {
   private personalizationPendingAccountSync: boolean = false;
   private personalizationLastAttemptAt: number = 0;
   private personalizationConsecutiveFailureCount: number = 0;
+  private personalizationAttemptProviderIdentity: string = '';
   private personalizationChangeRevision: number = 0;
   private personalizationCompletionSequence: number = 0;
   private personalizationCompletionCoveredRevision: number = -1;
@@ -311,6 +317,7 @@ export class SyncExperienceAutomaticRuntime {
   private historyPeriodicTimerId: number = -1;
   private historyStartupQuietUntil: number = 0;
   private historyConsecutiveFailureCount: number = 0;
+  private historyFailureProviderIdentity: string = '';
   private historyChangeRevision: number = 0;
   private historyCompletionSequence: number = 0;
   private historyCompletionCoveredRevision: number = -1;
@@ -402,7 +409,12 @@ export class SyncExperienceAutomaticRuntime {
     if (targetResult.ok) {
       const settings = this.syncConfigStore.getSettings();
       const account = resolveAiraHuaweiAccountIdentity(settings.huaweiCloud, settings.huaweiSpace);
-      await this.experienceStateStore.setHistorySelected(true, account.uid);
+      if (target === 'self_hosted' || source === 'self_hosted') {
+        const uid = target === 'self_hosted' ? resolveAiraPersonalServerConfig(settings).instanceId.trim() : account.uid;
+        await this.experienceStateStore.stageHistoryBinding(target, uid);
+      } else {
+        await this.experienceStateStore.setHistorySelected(true, account.uid);
+      }
     }
     return {
       ok: targetResult.ok,
@@ -413,6 +425,12 @@ export class SyncExperienceAutomaticRuntime {
           '未取回的记录仍保留在原同步方式。'
         : targetResult.message
     };
+  }
+
+  async finishHistoryProviderTransition(): Promise<void> {
+    const settings = this.syncConfigStore.getSettings();
+    const identity = this.historySyncService.resolveCurrentIdentity();
+    await this.experienceStateStore.finishHistoryBinding(settings.remoteKind, identity?.accountUid ?? '');
   }
 
   runProviderTransition<T>(operation: () => Promise<T>): Promise<T> {
@@ -671,7 +689,7 @@ export class SyncExperienceAutomaticRuntime {
     }
     this.scheduleBookmarkPeriodicRun(Math.max(
       BOOKMARK_PERIODIC_SYNC_STARTUP_DELAY_MS,
-      this.remainingAutomaticDelay(this.bookmarkAutomaticNotBefore)
+      this.remainingBookmarkDelay()
     ));
   }
 
@@ -879,10 +897,13 @@ export class SyncExperienceAutomaticRuntime {
       return result;
     }
     if (request.kind === 'automatic') {
+      // A timer can fire while a slow request still owns the serial queue. Its
+      // retry deadline only becomes known when that request finishes. Leave
+      // the failed domain to its retry timer and let other domains run now.
       const turn = splitAutomaticDomainTurn({
-        runBookmarks: runBookmarks,
-        runPersonalization: runPersonalization,
-        runHistory: runHistory
+        runBookmarks: runBookmarks && this.remainingBookmarkDelay(true) === 0,
+        runPersonalization: runPersonalization && this.remainingPersonalizationDelay(true) === 0,
+        runHistory: runHistory && this.remainingHistoryDelay(true) === 0
       });
       runBookmarks = turn.current.runBookmarks;
       runPersonalization = turn.current.runPersonalization;
@@ -1093,14 +1114,22 @@ export class SyncExperienceAutomaticRuntime {
       this.stopNetworkRecoveryIfInactive();
       return outcome;
     }
+    if (providerIdentity !== this.resolveDomainProviderIdentity('bookmark')) {
+      return outcome;
+    }
     this.bookmarkHasPendingChanges = true;
+    this.bookmarkCompletionResult = undefined;
     if (outcome.type === 'blocked') {
       this.stopNetworkRecoveryIfInactive();
       return outcome;
     }
-    this.bookmarkConsecutiveFailureCount += 1;
-    this.bookmarkAutomaticNotBefore = 0;
-    if (automatic && this.manualBookmarkCoverageCount <= 0 && this.appForeground &&
+    this.bookmarkConsecutiveFailureCount = providerIdentity === this.bookmarkFailureProviderIdentity
+      ? this.bookmarkConsecutiveFailureCount + 1 : 1;
+    this.bookmarkFailureProviderIdentity = providerIdentity;
+    this.bookmarkAutomaticNotBefore = this.clock.now() + this.resolveBookmarkDelayedRunDelayMs();
+    // A manual backup does not consume automatic edits or resume their timers.
+    const pendingDuringBackup = mode === 'backup' && (this.bookmarkTimerId >= 0 || this.pendingBookmarkAutomaticRun);
+    if ((automatic || pendingDuringBackup) && this.manualBookmarkCoverageCount <= 0 && this.appForeground &&
       this.isBookmarkAutomaticSyncActive()) {
       this.scheduleBookmarkRetryRun();
     }
@@ -1125,9 +1154,13 @@ export class SyncExperienceAutomaticRuntime {
   ): Promise<SyncPersonalizationDomainRunOutcome> {
     const diagnosticStage = AiraSyncJankProbe.beginStage('personalization_domain_scope');
     try {
-    this.personalizationLastAttemptAt = this.clock.now();
     const startRevision = this.personalizationChangeRevision;
     const providerIdentity = this.resolveDomainProviderIdentity('personalization');
+    if (this.personalizationAttemptProviderIdentity !== providerIdentity) {
+      this.personalizationConsecutiveFailureCount = 0;
+    }
+    this.personalizationAttemptProviderIdentity = providerIdentity;
+    this.personalizationLastAttemptAt = this.clock.now();
     const domainStartedAt = Date.now();
     AiraSyncJankProbe.markExtra('personalization_domain_start', `automatic=${automatic ? 1 : 0} reason=${reason}`);
     const outcome = await this.personalizationDomain.syncDomainNow(mode === 'backup');
@@ -1153,12 +1186,21 @@ export class SyncExperienceAutomaticRuntime {
       }
       return outcome;
     }
+    if (providerIdentity !== this.resolveDomainProviderIdentity('personalization')) {
+      return outcome;
+    }
+    this.personalizationCompletionResult = undefined;
     this.personalizationConsecutiveFailureCount += 1;
-    this.personalizationAutomaticNotBefore = 0;
+    this.personalizationAutomaticNotBefore = this.clock.now() + this.resolvePersonalizationRetryDelayMs();
+    // A pre-existing short local-change debounce must not win over this retry.
+    const pendingDuringBackup = mode === 'backup' &&
+      (this.personalizationTimerId >= 0 || this.pendingPersonalizationAutomaticRun);
+    this.cancelPersonalizationTimer();
+    if ((automatic || pendingDuringBackup) && this.manualPersonalizationCoverageCount <= 0 &&
+      this.isPersonalizationAutomaticSyncActive()) {
+      this.schedulePersonalizationIfActive('retry', this.resolvePersonalizationRetryDelayMs());
+    }
     if (automatic) {
-      if (this.manualPersonalizationCoverageCount <= 0 && this.isPersonalizationAutomaticSyncActive()) {
-        this.schedulePersonalizationIfActive('retry', this.resolvePersonalizationRetryDelayMs());
-      }
       hilog.warn(
         DOMAIN,
         TAG,
@@ -1190,24 +1232,40 @@ export class SyncExperienceAutomaticRuntime {
       `ok=${result.ok ? 1 : 0} applied=${result.appliedChangeCount} uploaded=${result.uploadedMutationCount} reason=${reason}`
     );
     if (result.ok) {
+      const idleCheck = reason === 'periodic' && this.historyCompletionProviderIdentity === providerIdentity &&
+        this.historyCompletionCoveredRevision === startRevision &&
+        result.appliedChangeCount === 0 && result.uploadedMutationCount === 0;
       this.historyConsecutiveFailureCount = 0;
       this.historyCompletionSequence += 1;
       this.historyCompletionCoveredRevision = startRevision;
       this.historyCompletionProviderIdentity = providerIdentity;
       this.historyCompletionResult = result;
       this.historyCompletionAt = this.clock.now();
-      if (automatic && this.historyChangeRevision === startRevision) {
+      if (automatic && providerIdentity === this.resolveHistoryProviderIdentity() &&
+        this.manualHistoryCoverageCount <= 0 && this.isHistoryAutomaticSyncActive()) {
+        // A visit can arrive while the previous worker owns the serial queue. A
+        // timer that already fired must not start a second burst immediately.
+        // Keep the revision uncovered and let subsequent edits join this batch.
         this.pendingHistoryAutomaticRun = false;
-        this.cancelHistoryTimer();
-        if (this.manualHistoryCoverageCount <= 0 && this.isHistoryAutomaticSyncActive()) {
-          this.historyAutomaticNotBefore = this.historyCompletionAt + HISTORY_PERIODIC_INTERVAL_MS;
+        if (this.historyChangeRevision !== startRevision) {
+          this.scheduleHistoryIfActive('local_change', HISTORY_LOCAL_CHANGE_DEBOUNCE_MS);
           this.scheduleHistoryPeriodicRun(HISTORY_PERIODIC_INTERVAL_MS);
+        } else {
+          this.cancelHistoryTimer();
+          this.historyAutomaticNotBefore = this.historyCompletionAt + HISTORY_PERIODIC_INTERVAL_MS;
+          this.scheduleHistoryPeriodicRun(idleCheck ? HISTORY_PERIODIC_IDLE_INTERVAL_MS : HISTORY_PERIODIC_INTERVAL_MS);
         }
       }
       this.stopNetworkRecoveryIfInactive();
       return result;
     }
-    this.historyConsecutiveFailureCount += 1;
+    if (providerIdentity !== this.resolveHistoryProviderIdentity()) {
+      return result;
+    }
+    this.historyCompletionResult = undefined;
+    this.historyConsecutiveFailureCount = providerIdentity === this.historyFailureProviderIdentity
+      ? this.historyConsecutiveFailureCount + 1 : 1;
+    this.historyFailureProviderIdentity = providerIdentity;
     // Keep the retry deadline when membership/foreground notifications replace the timer.
     // Clearing it lets frequent state refreshes turn every validation failure into a 5 s loop.
     this.historyAutomaticNotBefore = this.clock.now() + this.resolveHistoryRetryDelayMs();
@@ -1394,9 +1452,15 @@ export class SyncExperienceAutomaticRuntime {
       hilog.warn(DOMAIN, TAG, 'bookmark foreground recovery failed: %{public}s', this.stringifyError(error as Error));
       return;
     }
+    const interruptedBookmark = await this.scheduleInterruptedSync();
     this.startNetworkRecovery();
     if (!this.isBookmarkAutomaticSyncActive()) {
       this.cancelBookmarkTimer();
+      return;
+    }
+    if (interruptedBookmark) {
+      this.bookmarkHasPendingChanges = true;
+      this.scheduleBookmarkAutomaticRun('retry', INTERRUPTED_SYNC_DELAY_MS);
       return;
     }
     if (!await this.hasBookmarkPendingChanges()) {
@@ -1404,6 +1468,46 @@ export class SyncExperienceAutomaticRuntime {
     }
     this.bookmarkHasPendingChanges = true;
     this.scheduleBookmarkForegroundRun();
+  }
+
+  // One lightweight scan per startup. Domains still reopen their own record
+  // on every run, including manual runs and providers enabled later.
+  private async scheduleInterruptedSync(): Promise<boolean> {
+    if (this.recoveryScanStarted || !this.appForeground || this.isRunning() ||
+      this.syncService.getAiraSyncSettings().remoteKind === 'none' ||
+      this.experienceStateStore.getState().suspended) {
+      return false;
+    }
+    this.recoveryScanStarted = true;
+    const generation = this.automaticGeneration;
+    try {
+      const scopes = await sharedSyncRecoveryJournal.pendingScopes();
+      if (scopes.size > 0) {
+        const settings = this.syncService.getAiraSyncSettings();
+        await this.experienceStateStore.initialize(
+          settings.bookmarkSyncEnabled, settings.personalizationSyncEnabled, settings.remoteKind !== 'none'
+        );
+      }
+      if (!this.appForeground || generation !== this.automaticGeneration || this.isRunning() ||
+        this.experienceStateStore.getState().suspended) {
+        this.recoveryScanStarted = false;
+        return false;
+      }
+      const plan = sharedSyncRecoveryJournal.plan(this.syncService.getAiraSyncSettings(), scopes);
+      // If repositories are still loading, markRepositoriesReady will schedule
+      // the foreground run. History keeps its cold-start quiet window.
+      if (plan.personalization && this.personalizationRepositoriesReady) {
+        this.schedulePersonalizationIfActive('retry', INTERRUPTED_SYNC_DELAY_MS);
+      }
+      if (plan.history) {
+        this.scheduleHistoryIfActive('foreground', INTERRUPTED_SYNC_DELAY_MS);
+      }
+      return plan.bookmark;
+    } catch (_error) {
+      this.recoveryScanStarted = false;
+      hilog.warn(DOMAIN, TAG, 'Unable to load pending sync recovery scopes');
+      return false;
+    }
   }
 
   private scheduleBookmarkLocalChangeRun(): void {
@@ -1425,9 +1529,7 @@ export class SyncExperienceAutomaticRuntime {
     if (this.manualBookmarkCoverageCount > 0 && reason !== 'local_change') {
       return;
     }
-    const effectiveDelay = reason === 'local_change'
-      ? delayMs
-      : Math.max(delayMs, this.remainingAutomaticDelay(this.bookmarkAutomaticNotBefore));
+    const effectiveDelay = Math.max(delayMs, this.remainingBookmarkDelay(reason === 'local_change'));
     this.cancelBookmarkTimer();
     this.bookmarkTimerId = this.clock.setTimeout(() => {
       this.bookmarkTimerId = -1;
@@ -1517,7 +1619,7 @@ export class SyncExperienceAutomaticRuntime {
       this.cancelBookmarkPeriodicSync();
       return;
     }
-    const waitMs = this.remainingAutomaticDelay(this.bookmarkAutomaticNotBefore);
+    const waitMs = this.remainingBookmarkDelay();
     if (waitMs > 0) {
       this.scheduleBookmarkPeriodicRun(waitMs);
       return;
@@ -1655,10 +1757,8 @@ export class SyncExperienceAutomaticRuntime {
       reason !== 'local_change' && reason !== 'home_shortcuts') {
       return;
     }
-    const manualDelay = reason === 'local_change' || reason === 'home_shortcuts'
-      ? 0
-      : this.remainingAutomaticDelay(this.personalizationAutomaticNotBefore);
-    const scheduledAt = this.resolvePersonalizationDeadline(reason, Math.max(delayMs, manualDelay));
+    const waitMs = this.remainingPersonalizationDelay(reason === 'local_change' || reason === 'home_shortcuts');
+    const scheduledAt = this.resolvePersonalizationDeadline(reason, Math.max(delayMs, waitMs));
     this.schedulePersonalizationAt(reason, scheduledAt);
   }
 
@@ -1672,7 +1772,7 @@ export class SyncExperienceAutomaticRuntime {
     }
     this.schedulePersonalizationPeriodicRun(Math.max(
       PERSONALIZATION_PERIODIC_SYNC_STARTUP_DELAY_MS,
-      this.remainingAutomaticDelay(this.personalizationAutomaticNotBefore)
+      this.remainingPersonalizationDelay()
     ));
   }
 
@@ -1689,7 +1789,7 @@ export class SyncExperienceAutomaticRuntime {
       this.cancelPersonalizationPeriodicSync();
       return;
     }
-    const waitMs = this.remainingAutomaticDelay(this.personalizationAutomaticNotBefore);
+    const waitMs = this.remainingPersonalizationDelay();
     if (waitMs > 0) {
       this.schedulePersonalizationPeriodicRun(waitMs);
       return;
@@ -1781,9 +1881,7 @@ export class SyncExperienceAutomaticRuntime {
       this.historyStartupQuietUntil,
       this.clock.now()
     );
-    const effectiveDelay = reason === 'local_change' && this.historyConsecutiveFailureCount === 0
-      ? quietDelay
-      : Math.max(quietDelay, this.remainingAutomaticDelay(this.historyAutomaticNotBefore));
+    const effectiveDelay = Math.max(quietDelay, this.remainingHistoryDelay(reason === 'local_change'));
     this.cancelHistoryTimer();
     this.historyTimerId = this.clock.setTimeout(() => {
       this.historyTimerId = -1;
@@ -1801,7 +1899,7 @@ export class SyncExperienceAutomaticRuntime {
     }
     this.scheduleHistoryPeriodicRun(Math.max(
       HISTORY_PERIODIC_STARTUP_DELAY_MS,
-      this.remainingAutomaticDelay(this.historyAutomaticNotBefore)
+      this.remainingHistoryDelay()
     ));
   }
 
@@ -1812,7 +1910,7 @@ export class SyncExperienceAutomaticRuntime {
       if (!this.isHistoryAutomaticSyncActive()) {
         return;
       }
-      const waitMs = this.remainingAutomaticDelay(this.historyAutomaticNotBefore);
+      const waitMs = this.remainingHistoryDelay();
       if (waitMs > 0) {
         this.scheduleHistoryPeriodicRun(waitMs);
         return;
@@ -1865,8 +1963,37 @@ export class SyncExperienceAutomaticRuntime {
     this.historyPeriodicTimerId = -1;
   }
 
-  private remainingAutomaticDelay(notBefore: number): number {
-    return Math.max(0, notBefore - this.clock.now());
+  // Local edits bypass healthy freshness intervals, never a failure deadline.
+  // An old account's failure must not slow down the newly selected provider.
+  private remainingBookmarkDelay(failuresOnly: boolean = false): number {
+    if (this.bookmarkConsecutiveFailureCount > 0 &&
+      this.bookmarkFailureProviderIdentity !== this.resolveDomainProviderIdentity('bookmark')) {
+      this.bookmarkConsecutiveFailureCount = 0;
+      this.bookmarkAutomaticNotBefore = 0;
+    }
+    return failuresOnly && this.bookmarkConsecutiveFailureCount === 0
+      ? 0 : Math.max(0, this.bookmarkAutomaticNotBefore - this.clock.now());
+  }
+
+  private remainingPersonalizationDelay(failuresOnly: boolean = false): number {
+    if ((this.personalizationConsecutiveFailureCount > 0 || this.personalizationLastAttemptAt > 0) &&
+      this.personalizationAttemptProviderIdentity !== this.resolveDomainProviderIdentity('personalization')) {
+      this.personalizationConsecutiveFailureCount = 0;
+      this.personalizationAutomaticNotBefore = 0;
+      this.personalizationLastAttemptAt = 0;
+    }
+    return failuresOnly && this.personalizationConsecutiveFailureCount === 0
+      ? 0 : Math.max(0, this.personalizationAutomaticNotBefore - this.clock.now());
+  }
+
+  private remainingHistoryDelay(failuresOnly: boolean = false): number {
+    if (this.historyConsecutiveFailureCount > 0 &&
+      this.historyFailureProviderIdentity !== this.resolveHistoryProviderIdentity()) {
+      this.historyConsecutiveFailureCount = 0;
+      this.historyAutomaticNotBefore = 0;
+    }
+    return failuresOnly && this.historyConsecutiveFailureCount === 0
+      ? 0 : Math.max(0, this.historyAutomaticNotBefore - this.clock.now());
   }
 
   private stringifyError(error: Error): string {

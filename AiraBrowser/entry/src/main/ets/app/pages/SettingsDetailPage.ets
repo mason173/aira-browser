@@ -1,3 +1,5 @@
+import { canShowNativeWebCheck } from '../../core/settings/NativeWebCheckPolicy';
+import { NativeWebCheckContent } from '../debug/NativeWebCheckContent';
 import { DEFAULT_THEME_PALETTE } from '../../features/theme/palettes/DefaultThemePalette';
 import {
   resolveCenteredDialogControllerWidth,
@@ -210,6 +212,7 @@ struct SettingsDetailPage {
   @State private clearBrowsingDataSelectedItemIds: SettingsBrowsingDataClearItemId[] =
     this.buildDefaultClearBrowsingDataItemIds(this.clearBrowsingDataDialogState);
   @State private alwaysPrivateConfirmationAccepted: boolean = false;
+  @State private nativeWebCheckVisible: boolean = false;
   @State private aboutOverviewState: SettingsAboutOverviewState = {
     appTitle: 'Aira',
     versionTitle: localizeSettingsCopy('当前版本'),
@@ -266,11 +269,19 @@ struct SettingsDetailPage {
     this.refreshState();
   }
 
+  onBackPress(): boolean {
+    if (!this.nativeWebCheckVisible) {
+      return false;
+    }
+    this.nativeWebCheckVisible = false;
+    return true;
+  }
+
   build() {
     Column() {
       ForEach([this.resolvePageRenderKey()], (_renderKey: string) => {
         SettingsHdsScaffold({
-          title: this.state.title,
+          title: this.nativeWebCheckVisible ? $r('app.string.settings_native_web_check') : this.state.title,
           backIconKind: 'back',
           pageBackground: this.themedPageBackground,
           headerButtonBackground: this.resolveHeaderButtonBackground(),
@@ -279,11 +290,19 @@ struct SettingsDetailPage {
           showPrivateIndicator: this.isPrivateContext(),
           scrollers: this.resolveScaffoldScrollers(),
           onBack: () => {
-            this.navigationCoordinator.back();
+            if (!this.onBackPress()) {
+              this.navigationCoordinator.back();
+            }
           }
         }) {
-          if (this.shouldShowAboutOverview()) {
+          if (this.nativeWebCheckVisible && this.canOpenNativeWebCheck()) {
+            NativeWebCheckContent({ textColor: this.themedTextPrimaryColor })
+          } else if (this.shouldShowAboutOverview()) {
             SettingsAboutOverviewContent({
+              showNativeWebCheck: this.canOpenNativeWebCheck(),
+              onNativeWebCheck: () => {
+                this.nativeWebCheckVisible = this.canOpenNativeWebCheck();
+              },
               state: this.aboutOverviewState,
               surfaceBackground: this.themedSurfaceBackground,
               accentColor: this.themedAccentColor,
@@ -390,7 +409,15 @@ struct SettingsDetailPage {
     return this.state.id === 'about' && this.subpage !== 'details';
   }
 
+  private canOpenNativeWebCheck(): boolean {
+    return this.shouldShowAboutOverview() && canShowNativeWebCheck(this.isPrivateContext()) &&
+      sharedPreferencesRepository.getPreferences().general.alwaysUsePrivateMode !== true;
+  }
+
   private resolveScaffoldScrollers(): Scroller[] {
+    if (this.nativeWebCheckVisible) {
+      return [];
+    }
     return this.shouldShowAboutOverview() ? [this.aboutOverviewScroller] : [this.detailScroller];
   }
 

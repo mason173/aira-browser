@@ -103,6 +103,89 @@ async function main() {
     await c.releaseCachedPixelMap(orphan, 'tab', 'duplicate');
     assert.equal(orphan.releases, 1);
   }
+  {
+    const c = new Coordinator({}, { resolveWebViewportSnapshotSize: () => ({ width: 400, height: 800 }) });
+    c.profileBoundaryService.isSessionEphemeral = () => false;
+    c.captureCacheDirectoryStatsInBackground = () => {};
+    const tab = { id: 'tab', url: 'https://example.test', isHome: false };
+    const source = { captureSource: 'visible-tab-surface', captureScope: 'full-surface',
+      transitionFrame: 'captured-surface' };
+    const first = pixelMap(), obsolete = pixelMap(), latest = pixelMap();
+    const published = [], writes = [];
+    let unblock;
+    const gate = new Promise(done => { unblock = done; });
+    c.cacheStore.savePreviewImageWithStats = async image => {
+      writes.push(image);
+      await gate;
+      assert.equal(image.releases, 0, 'encoding keeps its own image lease');
+      return {uri: 'file://' + (image === latest ? 'latest' : 'older'), bytes: 1};
+    };
+    const adopt = image => c.adoptExternalTransitionSnapshot(tab, image, source, () => published.push(image));
+    assert.equal(adopt(first), true);
+    assert.equal(c.getSharedSnapshotState(tab.id).sharedSnapshotPixelMap, first);
+    await new Promise(done => setImmediate(done));
+    assert.equal(writes.length, 1);
+    adopt(obsolete);
+    adopt(latest);
+    assert.equal(first.releases, 0);
+    assert.equal(c.getSharedSnapshotState(tab.id).sharedSnapshotPixelMap, latest);
+    assert.deepEqual(published, []);
+    unblock();
+    await new Promise(done => setImmediate(done));
+    assert.deepEqual(writes, [first, latest]);
+    assert.equal(first.releases, 1);
+    assert.equal(obsolete.releases, 1);
+    assert.deepEqual(published, [latest]);
+    assert.equal(c.getSharedSnapshotState(tab.id).sharedSnapshotImageUri, 'file://latest');
+
+    const order = [];
+    let finish;
+    c.cacheStore.savePreviewImageWithStats = async () => {
+      await new Promise(done => { finish = done; });
+      order.push('saved');
+      return {uri:'file://old'};
+    };
+    c.cacheStore.removePreviewImage = async () => { order.push('removed'); return true; };
+    adopt(pixelMap());
+    await new Promise(done => setImmediate(done));
+    const removed = c.removeTab(tab.id);
+    assert.equal(c.getSharedSnapshotState(tab.id), undefined, 'detach before disk cleanup');
+    finish();
+    await removed;
+    assert.deepEqual(order, ['saved', 'removed']);
+    assert.deepEqual(published, [latest]);
+    assert.equal(c.getSharedSnapshotState(tab.id), undefined);
+    for (const clearAll of [false, true]) {
+      let resume;
+      const removing = new Promise(done => { resume = done; });
+      c.cacheStore.clearAllPreviewImages = c.cacheStore.removePreviewImage = async () => {
+        await removing;
+        order.push('cleanup');
+        return true;
+      };
+      c.cacheStore.savePreviewImageWithStats = async () => {
+        order.push('fresh');
+        return { uri: 'file://new', bytes: 1 };
+      };
+      const cleanup = clearAll ? c.clearAll() : c.removeTab(tab.id);
+      const fresh = pixelMap();
+      adopt(fresh);
+      await new Promise(done => setImmediate(done));
+      assert.notEqual(published.at(-1), fresh, 'new files must not race a pending unlink');
+      resume();
+      await cleanup;
+      await new Promise(done => setImmediate(done));
+      assert.deepEqual(order.slice(-2), ['cleanup','fresh']);
+      assert.equal(published.at(-1), fresh);
+      assert.equal(c.getSharedSnapshotState(tab.id).sharedSnapshotPixelMap, fresh);
+    }
+    c.profileBoundaryService.isSessionEphemeral = () => true;
+    const ephemeral = pixelMap();
+    adopt(ephemeral);
+    await new Promise(done => setImmediate(done));
+    assert.equal(c.previewWrites.size, 0);
+    assert.equal(c.getSharedSnapshotState(tab.id).sharedSnapshotPixelMap, ephemeral);
+  }
   for (const asynchronous of [false, true]) {
     const failing = pixelMap();
     let attempts = 0;

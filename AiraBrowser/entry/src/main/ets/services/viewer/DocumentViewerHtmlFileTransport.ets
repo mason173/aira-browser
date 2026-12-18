@@ -68,8 +68,8 @@ export class DocumentViewerHtmlFileTransport {
 
   private readTicket(url: string): string {
     const trimmed = url.trim();
-    const lower = trimmed.toLowerCase();
-    if (!lower.startsWith(DOCUMENT_VIEWER_HTML_FILE_TRANSPORT_PREFIX)) {
+    if (trimmed.substring(0, DOCUMENT_VIEWER_HTML_FILE_TRANSPORT_PREFIX.length).toLowerCase() !==
+      DOCUMENT_VIEWER_HTML_FILE_TRANSPORT_PREFIX) {
       return '';
     }
     const rest = trimmed.substring(DOCUMENT_VIEWER_HTML_FILE_TRANSPORT_PREFIX.length);

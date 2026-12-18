@@ -17,6 +17,7 @@ import {
   restoreArkWebAppProxyAfterForeground,
   sharedAppCrashDiagnosticsService,
   sharedActivityForegroundSessionCoordinator,
+  sharedAdBlockRepository,
   sharedDownloadRuntimeService,
   sharedBrowserRuntimeMaintenanceCoordinator,
   sharedBrowserFingerprintPrivacyPolicyService,
@@ -877,6 +878,9 @@ export default class EntryAbility extends UIAbility {
   }
 
   private flushPreferences(source: string): void {
+    sharedAdBlockRepository.flushStats().catch((_error: Error): void => {
+      hilog.warn(DOMAIN, TAG, 'Failed to flush protection totals on %{public}s', source);
+    });
     sharedPreferencesRepository.flush()
       .catch((error: Error) => {
         hilog.warn(DOMAIN, TAG, 'Failed to flush preferences on %{public}s: %{public}s', source, JSON.stringify(error));

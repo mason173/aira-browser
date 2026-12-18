@@ -1,4 +1,5 @@
-import { util } from '@kit.ArkTS';
+import { BookmarkFrameReader, BookmarkFrameWriter } from './AiraBookmarkTransferFrames';
+import { AiraSyncCooperativeThrottle } from './AiraSyncWorkThrottleService';
 import {
   AiraBookmarkHistoryDescriptor,
   AiraSyncSnapshot
@@ -13,15 +14,18 @@ import {
  * repository is never handed across the thread boundary.
  */
 
-export interface HuaweiBookmarkProjectionRequest {
+interface HuaweiProjectionHeader {
   storageEpoch: number;
   commitId: string;
   parentCommitIds: string[];
-  snapshot: AiraSyncSnapshot;
   history: AiraBookmarkHistoryDescriptor;
   deviceId: string;
   generatedAt: string;
   updatedAt: number;
+}
+
+export interface HuaweiBookmarkProjectionRequest extends HuaweiProjectionHeader {
+  snapshot: AiraSyncSnapshot;
 }
 
 export interface HuaweiBookmarkBlockWire {
@@ -50,45 +54,57 @@ export interface HuaweiBookmarkProjectionWire {
  * behaviour instead of failing the write.
  */
 export interface HuaweiBookmarkProjectionOffload {
+  // A successful projection includes full validation of the worker's input.
   buildWriteProjection(request: HuaweiBookmarkProjectionRequest): Promise<HuaweiBookmarkProjectionWire>;
-}
-
-function writeUtf8Buffer(value: string): ArrayBuffer {
-  const encoder = util.TextEncoder.create('utf-8');
-  const bytes = encoder.encodeInto(value);
-  const packed = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(packed).set(bytes);
-  return packed;
-}
-
-function readUtf8Buffer(buffer: ArrayBuffer): string {
-  const decoder = util.TextDecoder.create('utf-8');
-  return decoder.decodeToString(new Uint8Array(buffer));
+  validateMaterializedSnapshot(snapshot: AiraSyncSnapshot): Promise<void>;
 }
 
 export class AiraHuaweiSpaceBookmarkTaskpoolTransferCodec {
-  static encodeProjectionRequest(request: HuaweiBookmarkProjectionRequest): ArrayBuffer {
-    return writeUtf8Buffer(JSON.stringify(request));
+  static async encodeProjectionRequest(request: HuaweiBookmarkProjectionRequest,
+    throttle: AiraSyncCooperativeThrottle): Promise<ArrayBuffer> {
+    const writer = new BookmarkFrameWriter();
+    const header: HuaweiProjectionHeader = {
+      storageEpoch: request.storageEpoch, commitId: request.commitId, parentCommitIds: request.parentCommitIds,
+      history: request.history, deviceId: request.deviceId, generatedAt: request.generatedAt, updatedAt: request.updatedAt
+    };
+    writer.header(header);
+    writer.snapshot(request.snapshot);
+    return writer.packCooperatively(throttle);
   }
 
   static decodeProjectionRequest(buffer: ArrayBuffer): HuaweiBookmarkProjectionRequest {
-    const parsed = JSON.parse(readUtf8Buffer(buffer)) as HuaweiBookmarkProjectionRequest;
-    if (parsed === null || parsed.snapshot === undefined || !Array.isArray(parsed.parentCommitIds)) {
+    const reader = new BookmarkFrameReader(buffer);
+    const request = reader.read<HuaweiBookmarkProjectionRequest>();
+    if (!Array.isArray(request.parentCommitIds)) {
       throw new Error('Huawei Bookmark TaskPool projection request is invalid.');
     }
-    return parsed;
+    request.snapshot = reader.snapshot();
+    reader.unpack();
+    return request;
   }
 
   static encodeProjection(projection: HuaweiBookmarkProjectionWire): ArrayBuffer {
-    return writeUtf8Buffer(JSON.stringify(projection));
+    const writer = new BookmarkFrameWriter();
+    const header: HuaweiBookmarkProjectionWire = {
+      commitId: projection.commitId, storageEpoch: projection.storageEpoch, deviceId: projection.deviceId,
+      updatedAt: projection.updatedAt, manifestJson: projection.manifestJson, chunks: [], indexes: []
+    };
+    writer.header(header);
+    writer.list(projection.chunks, 1);
+    writer.list(projection.indexes, 1);
+    return writer.pack();
   }
 
-  static decodeProjection(buffer: ArrayBuffer): HuaweiBookmarkProjectionWire {
-    const parsed = JSON.parse(readUtf8Buffer(buffer)) as HuaweiBookmarkProjectionWire;
-    if (parsed === null || !Array.isArray(parsed.chunks) || !Array.isArray(parsed.indexes) ||
-      typeof parsed.manifestJson !== 'string') {
+  static async decodeProjection(buffer: ArrayBuffer,
+    throttle: AiraSyncCooperativeThrottle): Promise<HuaweiBookmarkProjectionWire> {
+    const reader = new BookmarkFrameReader(buffer);
+    const projection = reader.read<HuaweiBookmarkProjectionWire>();
+    if (typeof projection.manifestJson !== 'string') {
       throw new Error('Huawei Bookmark TaskPool projection result is invalid.');
     }
-    return parsed;
+    reader.list(projection.chunks);
+    reader.list(projection.indexes);
+    await reader.unpackCooperatively(throttle);
+    return projection;
   }
 }

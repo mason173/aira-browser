@@ -1,6 +1,7 @@
 import { webview } from '@kit.ArkWeb';
 import { BrowserSessionPrivacyMode } from '../../common/models/BrowserModels';
 import { BrowserRuntimeLifecyclePort } from '../../services/web/BrowserRuntimeLifecyclePort';
+import { isRestrictedWebDocument } from '../../services/web/WebDocumentInjectionPolicy';
 import { PreferencesRepository } from '../../data/preferences/PreferencesRepository';
 import {
   NovelReaderBookshelfCacheOpenRequest,
@@ -206,6 +207,14 @@ export class NovelReaderSessionCoordinator implements NovelReaderSessionOperatio
     }
     this.reconcileReentryForPageReady(facts);
     const controller = this.resolveController(facts.scope.privacyMode);
+    if (isRestrictedWebDocument(facts.pageUrl) || isRestrictedWebDocument(facts.acceptedNavigationCommitUrl ?? '')) {
+      if (facts.tabId === facts.activeTabId && facts.tabId === facts.scope.tabId) {
+        controller.cancelAutomaticDetection();
+        this.clearCandidateProbe(facts.scope.privacyMode);
+        this.setPageEntry(facts.scope.privacyMode, createHiddenPageEntry());
+      }
+      return;
+    }
     if (!this.isNovelModeEnabled()) {
       this.clearCandidateProbe(facts.scope.privacyMode);
       this.setPageEntry(facts.scope.privacyMode, createHiddenPageEntry());
@@ -216,10 +225,8 @@ export class NovelReaderSessionCoordinator implements NovelReaderSessionOperatio
     }
     if (facts.scope.privacyMode === 'regular' && this.recoveryLoading) {
       const marker = this.recoveryMarker;
-      if (marker !== undefined && (facts.tabId === marker.sourceTabId ||
-        this.normalizeRecoveryUrl(facts.pageUrl) === this.normalizeRecoveryUrl(marker.sourcePageUrl) ||
-        this.normalizeRecoveryAuthority(facts.pageUrl) ===
-          this.normalizeRecoveryAuthority(marker.sourcePageUrl))) {
+      if (marker !== undefined &&
+        this.normalizeRecoveryUrl(facts.pageUrl) === this.normalizeRecoveryUrl(marker.sourcePageUrl)) {
         this.startCandidateProbe('regular', 'recovery', runtimeLifecyclePort, facts);
       }
       return;
@@ -433,15 +440,6 @@ export class NovelReaderSessionCoordinator implements NovelReaderSessionOperatio
     return trimmed.endsWith('/') ? trimmed.substring(0, trimmed.length - 1) : trimmed;
   }
 
-  private normalizeRecoveryAuthority(value: string): string {
-    const normalized = this.normalizeRecoveryUrl(value).toLowerCase();
-    const schemeIndex = normalized.indexOf('://');
-    const authorityStart = schemeIndex >= 0 ? schemeIndex + 3 : 0;
-    const suffixIndex = normalized.indexOf('/', authorityStart);
-    return suffixIndex >= 0 ? normalized.substring(authorityStart, suffixIndex) :
-      normalized.substring(authorityStart);
-  }
-
   private startRecoveryTimeout(): void {
     this.stopRecoveryTimeout();
     this.recoveryTimeoutId = setTimeout((): void => {
@@ -572,6 +570,10 @@ export class NovelReaderSessionCoordinator implements NovelReaderSessionOperatio
   }
 
   private handleExperimentPreferencesChanged(): void {
+    if (!this.isAutomaticTakeoverEnabled()) {
+      this.regularController.cancelAutomaticDetection();
+      this.privateController.cancelAutomaticDetection();
+    }
     if (!this.isNovelModeEnabled()) {
       this.clearCandidateProbe('regular');
       this.clearCandidateProbe('private');

@@ -2,7 +2,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { HuaweiHistoryDatabasePlan } from '../../data/sync/HuaweiHistoryReplicaReader';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { HISTORY_SYNC_MAX_VISITS, HistorySyncMutation, HistorySyncRunResult, HuaweiSpaceHistorySyncState } from '../../common/models/HistorySyncModels';
-import { BrowserDatabase } from '../../data/database/BrowserDatabase';
+import { BrowserDatabase, HistoryCountPruneReport } from '../../data/database/BrowserDatabase';
 import {
   HuaweiSpaceHistoryRemoteStore,
   HuaweiSpaceHistoryWriteResult
@@ -15,6 +15,7 @@ import {
 } from './AiraSyncComputeExecutor';
 import { AiraHistoryTaskpoolTransferCodec, AiraHistoryRemoteWriteProjection } from './AiraHistoryTaskpoolTransferCodec';
 import { AiraSyncJankProbe } from '../../common/debug/AiraSyncJankProbe';
+import { SyncRecoveryTask } from './SyncRecoveryJournal';
 
 const HISTORY_HUAWEI_ENROLLMENT_BATCH_SIZE: number = 500;
 const HISTORY_HUAWEI_MAX_ENROLLMENT_ROUNDS: number = 200;
@@ -75,10 +76,12 @@ export function resolveHuaweiHistoryRemoteReadPlan(
   if (remoteHeadChecksum.trim().length <= 0) {
     return 'cloud';
   }
-  if (!hasLocalWork && (headMatches || localReplicaReady)) {
+  // A complete RDB replica proves the download finished, not that the independent
+  // browser history transaction committed. Only that transaction's checkpoint counts.
+  if (!hasLocalWork && headMatches) {
     return 'skip';
   }
-  if (hasLocalWork && (headMatches || localReplicaReady)) {
+  if (headMatches || localReplicaReady) {
     return 'replica';
   }
   return 'cloud';
@@ -102,12 +105,14 @@ export class HuaweiSpaceHistorySyncRunner {
 
   async run(
     identity: HuaweiSpaceHistorySyncIdentity,
-    clearOutboxAfterSuccess: boolean = true
+    clearOutboxAfterSuccess: boolean = true,
+    task?: SyncRecoveryTask
   ): Promise<HistorySyncRunResult> {
     const runStartedAt = Date.now();
     await this.database.initialize();
     let stageStartedAt = Date.now();
-    let appliedChangeCount = await this.database.pruneHistorySyncProjection(identity.accountUid);
+    const pruneReport: HistoryCountPruneReport = { verifiedBoundary: false };
+    let appliedChangeCount = await this.database.pruneHistorySyncProjection(identity.accountUid, stageStartedAt, pruneReport);
     this.logStage('prune', stageStartedAt, `applied=${appliedChangeCount}`);
     stageStartedAt = Date.now();
     const enrolled = await this.enrollLocalVisits(identity);
@@ -120,27 +125,58 @@ export class HuaweiSpaceHistorySyncRunner {
       await this.database.hasHistorySyncTombstonesSince(identity.accountUid, knownHead.updatedAt);
     let remote: HuaweiSpaceHistorySyncState | undefined = undefined;
     stageStartedAt = Date.now();
-    const peekedChecksum = await remoteStore.peekHeadChecksum();
-    const headMatches = knownChecksum.length > 0 && knownChecksum === peekedChecksum;
-    const hasLocalWork = appliedChangeCount > 0 || hasHuaweiHistoryLocalWork(
+    const peekedChecksum = await remoteStore.peekHeadChecksum(knownChecksum, knownHead.retainedAfter, task);
+    const recoveringWrite = task?.previous?.stage === 'remote_write';
+    const sameCheckpoint = knownChecksum.length > 0 && knownChecksum === peekedChecksum;
+    // A run can be interrupted after pruning the last pending upsert but before
+    // publishing its boundary. Never let an empty outbox hide that change.
+    const retentionUpdatedAt = knownHead.retentionUpdatedAt ?? 0;
+    const retentionPending = retentionUpdatedAt > knownHead.updatedAt && retentionUpdatedAt <= Date.now();
+    const hasLocalWork = appliedChangeCount > 0 || retentionPending || hasHuaweiHistoryLocalWork(
       enrolled,
       hasOutbox,
       hasRecentTombstones,
-      headMatches
+      sameCheckpoint
     );
+    // A device can have a confirmed read without ever publishing. No Blocks
+    // download can repair a nonexistent own slot. Plan its first write against
+    // the complete verified peer replica, preserving any deferred origins.
+    const headMatches = sameCheckpoint && !(hasLocalWork && remoteStore.hasNoLocalPublication);
     let localReplicaReady = false;
-    if (hasLocalWork && headMatches) {
-      if (remoteStore.supportsWorkerReplicaPlan()) {
-        const databaseLite = await this.tryDatabaseReplicaWrite(identity, remoteStore,
-          knownHead.updatedAt, clearOutboxAfterSuccess, appliedChangeCount, runStartedAt);
-        if (databaseLite !== undefined) { return databaseLite; }
+    let requiresFullPlan = (appliedChangeCount > 0 || retentionPending) && !pruneReport.verifiedBoundary;
+    if (!recoveringWrite && hasLocalWork && headMatches) {
+      if (!requiresFullPlan && remoteStore.supportsWorkerReplicaPlan()) {
+        let databaseLite = await this.tryDatabaseReplicaWrite(identity, remoteStore,
+          knownHead.updatedAt, clearOutboxAfterSuccess, appliedChangeCount, runStartedAt, task);
+        if (databaseLite === 'overflow') {
+          // Enrollment or a new visit during the Head request can cross the cap
+          // again. Prune once on the database owner's queue, then recapture IDs
+          // and state together. Never spin under continuous foreground edits.
+          const retryReport: HistoryCountPruneReport = { verifiedBoundary: false };
+          const startedAt = Date.now();
+          const pruned = await this.database.pruneHistorySyncProjection(identity.accountUid, startedAt, retryReport);
+          this.logStage('prune-overflow', startedAt, `applied=${pruned}`);
+          appliedChangeCount += pruned;
+          if (pruned > 0 && retryReport.verifiedBoundary) {
+            databaseLite = await this.tryDatabaseReplicaWrite(identity, remoteStore,
+              knownHead.updatedAt, clearOutboxAfterSuccess, appliedChangeCount, runStartedAt, task);
+          }
+        }
+        if (databaseLite === 'full' || databaseLite === 'overflow') {
+          requiresFullPlan = true;
+          localReplicaReady = true;
+        } else if (databaseLite !== undefined) {
+          return databaseLite;
+        }
       }
-      localReplicaReady = await remoteStore.preparePackedReplicaRows(true);
-    } else if (!(!hasLocalWork && headMatches) && peekedChecksum.length > 0) {
+      localReplicaReady = localReplicaReady || await remoteStore.preparePackedReplicaRows(!requiresFullPlan);
+    } else if (!recoveringWrite && !headMatches && peekedChecksum.length > 0) {
       remote = await remoteStore.tryReadLocalReplicaMatchingHead(peekedChecksum);
       localReplicaReady = remote !== undefined;
     }
-    const plan = resolveHuaweiHistoryRemoteReadPlan(
+    // A terminated write may have staged local rows without completing cloud sync.
+    // Re-read cloud Heads and Blocks, then merge before any attempt to republish.
+    const plan = recoveringWrite ? 'cloud' : resolveHuaweiHistoryRemoteReadPlan(
       hasLocalWork,
       headMatches,
       peekedChecksum,
@@ -154,27 +190,26 @@ export class HuaweiSpaceHistorySyncRunner {
     );
     if (plan === 'skip') {
       this.logStage('read-remote', stageStartedAt, 'source=head-unchanged');
-      if (peekedChecksum.length > 0) {
-        await this.database.writeHuaweiHistoryRemoteHeadChecksum(identity.accountUid, peekedChecksum);
-      }
       this.logStage('run-total', runStartedAt, 'applied=0 uploaded=0 skipped=1');
-      return {
-        ok: true,
-        appliedChangeCount: appliedChangeCount,
-        uploadedMutationCount: 0,
-        message: '历史记录已经是最新。'
-      };
+      return this.success(remoteStore, appliedChangeCount, 0);
+    }
+    // Like the database worker, capture only pending IDs before the first local
+    // snapshot. An edit can arrive during any cooperative read or apply slice.
+    let capturedMutationIds: string[] = [];
+    if (clearOutboxAfterSuccess && hasOutbox) {
+      capturedMutationIds = await this.database.listHistorySyncOutboxMutationIds(identity.accountUid);
     }
     if (plan === 'replica') {
-      this.logStage('read-remote', stageStartedAt, 'source=head-unchanged-replica');
+      this.logStage('read-remote', stageStartedAt, 'source=verified-replica');
       if (headMatches) {
-        const lite = await this.tryLiteReplicaWrite(
+        const lite = requiresFullPlan ? undefined : await this.tryLiteReplicaWrite(
           identity,
           remoteStore,
           knownHead.updatedAt,
-          clearOutboxAfterSuccess,
+          capturedMutationIds,
           appliedChangeCount,
-          runStartedAt
+          runStartedAt,
+          task
         );
         if (lite !== undefined) {
           return lite;
@@ -185,14 +220,15 @@ export class HuaweiSpaceHistorySyncRunner {
             identity,
             remoteStore,
             packedRows,
-            clearOutboxAfterSuccess,
+            capturedMutationIds,
             appliedChangeCount,
-            runStartedAt
+            runStartedAt,
+            task
           );
         }
       }
     } else {
-      remote = await remoteStore.readCloudBlocksAndDecode();
+      remote = await remoteStore.readCloudBlocksAndDecode(task);
       this.logStage('read-remote', stageStartedAt, 'source=cloud');
     }
     stageStartedAt = Date.now();
@@ -200,7 +236,7 @@ export class HuaweiSpaceHistorySyncRunner {
     this.logStage('read-local', stageStartedAt);
     stageStartedAt = Date.now();
     if (remote === undefined) {
-      remote = await remoteStore.readState();
+      remote = await remoteStore.readCloudBlocksAndDecode(task);
       this.logStage('read-remote', stageStartedAt, 'source=cloud');
     }
     if (remote === undefined) {
@@ -208,7 +244,7 @@ export class HuaweiSpaceHistorySyncRunner {
     }
     stageStartedAt = Date.now();
     const initialPlan: AiraHistoryInitialMergePlan =
-      await this.computeExecutor.planHuaweiHistoryInitialMerge(remote, local);
+      await this.computeExecutor.planHuaweiHistoryInitialMerge(remote, local, remoteStore.protectedThrough);
     AiraSyncJankProbe.markExtra(
       'history_merge_yield_stats',
       `${this.computeExecutor.takeCooperativeYieldStats()} remoteVisits=${remote.visits.length}` +
@@ -221,16 +257,19 @@ export class HuaweiSpaceHistorySyncRunner {
     );
     stageStartedAt = Date.now();
     const firstApplied = initialPlan.localApplyRequired
-      ? await this.database.applyHuaweiSpaceHistorySyncState(identity.accountUid, initialPlan.merged)
+      ? await this.database.applyHuaweiSpaceHistorySyncState(identity.accountUid, initialPlan.merged, local.visits)
       : 0;
     appliedChangeCount += firstApplied;
     this.logStage('apply-local', stageStartedAt, `applied=${firstApplied}`);
     const desired = initialPlan.merged;
     const remoteMaintenanceRequired = remoteStore.requiresMaintenance();
-    const remoteWriteRequired = initialPlan.remoteWriteRequired || remoteMaintenanceRequired;
+    const remoteWriteRequired = initialPlan.remoteWriteRequired || remoteMaintenanceRequired || recoveringWrite;
     stageStartedAt = Date.now();
+    if (remoteWriteRequired) {
+      await task?.mark('remote_write');
+    }
     const writeResult: HuaweiSpaceHistoryWriteResult = remoteWriteRequired
-      ? await remoteStore.writeState(desired)
+      ? await remoteStore.writeState(desired, false, recoveringWrite)
       : { state: remote, changedRowCount: 0, localApplyRequired: false };
     this.logStage(
       'write-remote',
@@ -241,7 +280,7 @@ export class HuaweiSpaceHistorySyncRunner {
     const confirmedLocalApplyRequired = remoteWriteRequired && writeResult.localApplyRequired;
     stageStartedAt = Date.now();
     const confirmedApplied = confirmedLocalApplyRequired
-      ? await this.database.applyHuaweiSpaceHistorySyncState(identity.accountUid, confirmedState)
+      ? await this.database.applyHuaweiSpaceHistorySyncState(identity.accountUid, confirmedState, desired.visits)
       : 0;
     appliedChangeCount += confirmedApplied;
     this.logStage('apply-confirmed', stageStartedAt, `applied=${confirmedApplied}`);
@@ -251,20 +290,13 @@ export class HuaweiSpaceHistorySyncRunner {
       : 0;
     appliedChangeCount += pruned;
     this.logStage('prune-final', stageStartedAt, `pruned=${pruned}`);
-    await this.finalizeConfirmedState(identity.accountUid, remoteStore, clearOutboxAfterSuccess);
+    await this.finalizeConfirmedState(identity.accountUid, remoteStore, capturedMutationIds);
     this.logStage(
       'run-total',
       runStartedAt,
       `applied=${appliedChangeCount} uploaded=${writeResult.changedRowCount}`
     );
-    return {
-      ok: true,
-      appliedChangeCount,
-      uploadedMutationCount: writeResult.changedRowCount,
-      message: appliedChangeCount > 0 || writeResult.changedRowCount > 0
-        ? '历史记录已完成华为云空间增量同步。'
-        : '历史记录已经是最新。'
-    };
+    return this.success(remoteStore, appliedChangeCount, writeResult.changedRowCount);
   }
 
 
@@ -282,8 +314,8 @@ export class HuaweiSpaceHistorySyncRunner {
   private async tryDatabaseReplicaWrite(
     identity: HuaweiSpaceHistorySyncIdentity, remoteStore: HuaweiSpaceHistoryRemoteStore,
     knownHeadUpdatedAt: number, clearOutboxAfterSuccess: boolean,
-    appliedChangeCount: number, runStartedAt: number
-  ): Promise<HistorySyncRunResult | undefined> {
+    appliedChangeCount: number, runStartedAt: number, task?: SyncRecoveryTask
+  ): Promise<HistorySyncRunResult | 'full' | 'overflow' | undefined> {
     const startedAt = Date.now();
     // Owners initialize/backfill on their existing serialized path before a worker
     // opens either database. Only database names and scalar hints cross into the
@@ -300,14 +332,9 @@ export class HuaweiSpaceHistorySyncRunner {
     // The Huawei replica Head/Block tables are DISTRIBUTED_CLOUD tables that a worker
     // connection cannot query, so the caller packs those rows (as the lite path does) and
     // the worker reads only the non-distributed local state itself.
-    let rowBuffer: ArrayBuffer | undefined = undefined;
-    try {
-      const replicaReady = await remoteStore.preparePackedReplicaRows(true);
-      rowBuffer = replicaReady ? remoteStore.takePackedReplicaRows() : undefined;
-    } catch (error) {
-      this.reportDatabaseWorkerFallback('prepare-replica', error);
-      return undefined;
-    }
+    // A failed cloud repair cannot be fixed by retrying preparation as a worker fallback.
+    const replicaReady = await remoteStore.preparePackedReplicaRows(true);
+    const rowBuffer = replicaReady ? remoteStore.takePackedReplicaRows() : undefined;
     if (rowBuffer === undefined || rowBuffer.byteLength <= 0) {
       AiraSyncJankProbe.markExtra('history_replica_database_fallback', 'reason=replica-not-packed');
       return undefined;
@@ -315,10 +342,15 @@ export class HuaweiSpaceHistorySyncRunner {
     let plan: HuaweiHistoryDatabasePlan;
     try {
       plan = await this.computeExecutor.planHuaweiHistoryReplicaLiteDatabase(localDatabase, rowBuffer,
-        identity.accountUid, identity.clientId, knownHeadUpdatedAt);
+        identity.accountUid, identity.clientId, knownHeadUpdatedAt, appliedChangeCount);
     } catch (error) {
       this.reportDatabaseWorkerFallback('dispatch', error);
       return undefined;
+    }
+    if (plan.requiresFullPlan === true) {
+      // A second lite attempt against the same window would have the same outcome.
+      AiraSyncJankProbe.markExtra('history_replica_database_fallback', `reason=${plan.errorMessage}`);
+      return plan.errorMessage === 'retention' ? 'overflow' : 'full';
     }
     if (plan.projection === undefined || plan.desiredBuffer === undefined || plan.errorMessage.length > 0) {
       hilog.error(HISTORY_HUAWEI_LOG_DOMAIN, HISTORY_HUAWEI_LOG_TAG,
@@ -330,25 +362,29 @@ export class HuaweiSpaceHistorySyncRunner {
     // Keep upload/confirmation outside the compute fallback. A transport failure must
     // retain pending mutations and must never trigger another full CPU plan in this run.
     const writeStartedAt = Date.now();
+    await task?.mark('remote_write');
     const result = await remoteStore.writePreparedProjectionDeferred(plan.projection, plan.desiredBuffer);
     this.logStage('write-remote', writeStartedAt, `database=1 changed=${result.changedRowCount}`);
-    if (result.localApplyRequired && result.state !== undefined) {
+    if (result.localApplyRequired) {
+      if (result.state === undefined) {
+        throw new Error('华为云空间历史记录确认结果不完整，请稍后重试。');
+      }
       appliedChangeCount += await this.database.applyHuaweiSpaceHistorySyncState(identity.accountUid, result.state);
       appliedChangeCount += await this.database.pruneHistorySyncProjection(identity.accountUid);
     }
-    await this.finalizeConfirmedState(identity.accountUid, remoteStore, clearOutboxAfterSuccess, plan.mutationIds);
+    await this.finalizeConfirmedState(identity.accountUid, remoteStore, clearOutboxAfterSuccess ? plan.mutationIds : []);
     this.logStage('run-total', runStartedAt, `applied=${appliedChangeCount} uploaded=${result.changedRowCount} database=1`);
-    return { ok: true, appliedChangeCount, uploadedMutationCount: result.changedRowCount,
-      message: result.changedRowCount > 0 ? '历史记录已完成华为云空间增量同步。' : '历史记录已经是最新。' };
+    return this.success(remoteStore, appliedChangeCount, result.changedRowCount);
   }
 
   private async tryLiteReplicaWrite(
     identity: HuaweiSpaceHistorySyncIdentity,
     remoteStore: HuaweiSpaceHistoryRemoteStore,
     knownHeadUpdatedAt: number,
-    clearOutboxAfterSuccess: boolean,
+    capturedMutationIds: string[],
     appliedChangeCount: number,
-    runStartedAt: number
+    runStartedAt: number,
+    task?: SyncRecoveryTask
   ): Promise<HistorySyncRunResult | undefined> {
     const rawRows = remoteStore.peekFreshReplicaRows();
     if (rawRows === undefined || rawRows.length <= 0) {
@@ -357,7 +393,11 @@ export class HuaweiSpaceHistorySyncRunner {
     let stageStartedAt = Date.now();
     const local = await this.database.readHuaweiSpaceHistorySyncState(identity.accountUid);
     this.logStage('read-local', stageStartedAt);
-    const outbox = await this.database.listHistorySyncOutbox(identity.accountUid, 32);
+    const outbox = await this.database.listHistorySyncOutbox(identity.accountUid, 33);
+    if (outbox.length > 32) {
+      // Only the database worker checks mutation kinds beyond the ID hint limit.
+      return undefined;
+    }
     if (local.visits.length > HISTORY_SYNC_MAX_VISITS) {
       // Enrollment occurs after pruning and can cross the limit; the lite path does not apply
       // a changed local state. Full merge must persist retention before confirming the outbox.
@@ -381,7 +421,8 @@ export class HuaweiSpaceHistorySyncRunner {
       }
     }
     const codec = new HuaweiSpaceHistorySnapshotCodec(identity.accountUid, identity.clientId);
-    const dirty = codec.collectDirtyBucketIndexes(local, knownHeadUpdatedAt, outboxVisitIds, hasRangeOrClear);
+    const dirty = codec.collectDirtyBucketIndexes(local, knownHeadUpdatedAt, outboxVisitIds,
+      hasRangeOrClear, appliedChangeCount);
     if (dirty === undefined) {
       AiraSyncJankProbe.markExtra(
         'history_replica_lite_skip',
@@ -435,6 +476,7 @@ export class HuaweiSpaceHistorySyncRunner {
       `write=1 apply=0 packed=0 lite=1 dirty=${dirty.length}`
     );
     stageStartedAt = Date.now();
+    await task?.mark('remote_write');
     const writeResult: HuaweiSpaceHistoryWriteResult =
       await remoteStore.writePreparedProjection(projection, local);
     this.logStage(
@@ -442,29 +484,28 @@ export class HuaweiSpaceHistorySyncRunner {
       stageStartedAt,
       `required=1 changed=${writeResult.changedRowCount} packed=0 lite=1`
     );
-    await this.finalizeConfirmedState(identity.accountUid, remoteStore, clearOutboxAfterSuccess);
+    if (writeResult.localApplyRequired) {
+      appliedChangeCount += await this.database.applyHuaweiSpaceHistorySyncState(
+        identity.accountUid, writeResult.state, local.visits);
+      appliedChangeCount += await this.database.pruneHistorySyncProjection(identity.accountUid);
+    }
+    await this.finalizeConfirmedState(identity.accountUid, remoteStore, capturedMutationIds);
     this.logStage(
       'run-total',
       runStartedAt,
       `applied=${appliedChangeCount} uploaded=${writeResult.changedRowCount} lite=1`
     );
-    return {
-      ok: true,
-      appliedChangeCount: appliedChangeCount,
-      uploadedMutationCount: writeResult.changedRowCount,
-      message: writeResult.changedRowCount > 0
-        ? '历史记录已完成华为云空间增量同步。'
-        : '历史记录已经是最新。'
-    };
+    return this.success(remoteStore, appliedChangeCount, writeResult.changedRowCount);
   }
 
   private async runPackedReplica(
     identity: HuaweiSpaceHistorySyncIdentity,
     remoteStore: HuaweiSpaceHistoryRemoteStore,
     packedRows: ArrayBuffer,
-    clearOutboxAfterSuccess: boolean,
+    capturedMutationIds: string[],
     appliedChangeCount: number,
-    runStartedAt: number
+    runStartedAt: number,
+    task?: SyncRecoveryTask
   ): Promise<HistorySyncRunResult> {
     let stageStartedAt = Date.now();
     const local = await this.database.readHuaweiSpaceHistorySyncState(identity.accountUid);
@@ -475,7 +516,8 @@ export class HuaweiSpaceHistorySyncRunner {
         identity.accountUid,
         identity.clientId,
         packedRows,
-        local
+        local,
+        remoteStore.protectedThrough
       );
     this.logStage(
       'plan-merge',
@@ -490,11 +532,14 @@ export class HuaweiSpaceHistorySyncRunner {
       : local;
     stageStartedAt = Date.now();
     const firstApplied = packed.localApplyRequired
-      ? await this.database.applyHuaweiSpaceHistorySyncState(identity.accountUid, desired)
+      ? await this.database.applyHuaweiSpaceHistorySyncState(identity.accountUid, desired, local.visits)
       : 0;
     appliedChangeCount += firstApplied;
     this.logStage('apply-local', stageStartedAt, `applied=${firstApplied}`);
     stageStartedAt = Date.now();
+    if (packed.remoteWriteRequired) {
+      await task?.mark('remote_write');
+    }
     const writeResult: HuaweiSpaceHistoryWriteResult = packed.remoteWriteRequired
       ? await remoteStore.writePreparedProjection(packed.projection, desired)
       : { state: desired, changedRowCount: 0, localApplyRequired: false };
@@ -505,7 +550,7 @@ export class HuaweiSpaceHistorySyncRunner {
     );
     stageStartedAt = Date.now();
     const confirmedApplied = writeResult.localApplyRequired
-      ? await this.database.applyHuaweiSpaceHistorySyncState(identity.accountUid, writeResult.state)
+      ? await this.database.applyHuaweiSpaceHistorySyncState(identity.accountUid, writeResult.state, desired.visits)
       : 0;
     appliedChangeCount += confirmedApplied;
     this.logStage('apply-confirmed', stageStartedAt, `applied=${confirmedApplied}`);
@@ -515,33 +560,38 @@ export class HuaweiSpaceHistorySyncRunner {
       : 0;
     appliedChangeCount += pruned;
     this.logStage('prune-final', stageStartedAt, `pruned=${pruned}`);
-    await this.finalizeConfirmedState(identity.accountUid, remoteStore, clearOutboxAfterSuccess);
+    await this.finalizeConfirmedState(identity.accountUid, remoteStore, capturedMutationIds);
     this.logStage(
       'run-total',
       runStartedAt,
       `applied=${appliedChangeCount} uploaded=${writeResult.changedRowCount}`
     );
+    return this.success(remoteStore, appliedChangeCount, writeResult.changedRowCount);
+  }
+
+  private success(
+    store: HuaweiSpaceHistoryRemoteStore, appliedChangeCount: number, uploadedMutationCount: number
+  ): HistorySyncRunResult {
+    const deferred = store.protectedThrough > 0;
     return {
       ok: true,
-      appliedChangeCount: appliedChangeCount,
-      uploadedMutationCount: writeResult.changedRowCount,
-      message: appliedChangeCount > 0 || writeResult.changedRowCount > 0
-        ? '历史记录已完成华为云空间增量同步。'
-        : '历史记录已经是最新。'
+      appliedChangeCount,
+      uploadedMutationCount,
+      deferredSnapshot: deferred,
+      message: deferred ? '可用的历史记录已同步。旧快照缺少部分数据，稍后会自动复查。' :
+        appliedChangeCount > 0 || uploadedMutationCount > 0
+          ? '历史记录已完成华为云空间增量同步。' : '历史记录已经是最新。'
     };
   }
 
   private async finalizeConfirmedState(
     accountUid: string,
     remoteStore: HuaweiSpaceHistoryRemoteStore,
-    clearOutboxAfterSuccess: boolean,
-    confirmedMutationIds?: string[]
+    confirmedMutationIds: string[]
   ): Promise<void> {
-    if (clearOutboxAfterSuccess) {
+    if (confirmedMutationIds.length > 0) {
       await AiraSyncJankProbe.measure('history_finalize_outbox', async (): Promise<number> => {
-        return confirmedMutationIds === undefined
-          ? this.database.clearHistorySyncOutbox(accountUid)
-          : this.database.deleteHistorySyncOutboxMutations(accountUid, confirmedMutationIds);
+        return this.database.deleteHistorySyncOutboxMutations(accountUid, confirmedMutationIds);
       });
     }
     // The account-scoped durable Head already gates unchanged reads. Keeping a second
