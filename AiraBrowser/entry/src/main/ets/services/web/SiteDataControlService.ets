@@ -16,10 +16,8 @@ import {
   normalizeBrowserSessionPrivacyMode,
   resolveBrowserDataScopeForPrivacyMode
 } from '../../common/models/BrowserModels';
-import {
-  PrivateModeCookieSnapshotRecord,
-  PrivateModeCookieSnapshotRepository
-} from '../../data/browser/PrivateModeCookieSnapshotRepository';
+import { CookieSnapshotRecord } from '../../data/browser/CookieSnapshotStorage';
+import { PrivateModeCookieSnapshotRepository } from '../../data/browser/PrivateModeCookieSnapshotRepository';
 import { RegularSessionCookieSnapshotRepository } from '../../data/browser/RegularSessionCookieSnapshotRepository';
 import { PreferencesRepository } from '../../data/preferences/PreferencesRepository';
 import { sharedBrowserSslDecisionCacheRuntime } from './BrowserSslDecisionCacheRuntime';
@@ -27,6 +25,7 @@ import { resolveAppResourceText } from '../../core/resources/AppResourceText';
 
 const SITE_DATA_LOG_DOMAIN: number = 0x0000;
 const SITE_DATA_LOG_TAG: string = 'SiteDataControl';
+const COOKIE_CHECKPOINT_INTERVAL_MS: number = 2000;
 
 export interface CurrentSiteDataSummary {
   cookieCount: number;
@@ -73,13 +72,7 @@ export interface SiteDataClearResult {
   failureMessages?: string[];
 }
 
-export class ArkWebIncognitoRuntimeClearOptions {
-  preserveCookieSnapshot: boolean;
-
-  constructor(preserveCookieSnapshot: boolean = false) {
-    this.preserveCookieSnapshot = preserveCookieSnapshot;
-  }
-}
+type PrivateCookieSnapshotAction = 'capture' | 'retain' | 'discard';
 
 export interface SiteDataClearDialogState {
   title: ResourceStr;
@@ -166,6 +159,15 @@ class PrivateModeCookiePreservationResultRecord implements PrivateModeCookiePres
 }
 
 export class SiteDataControlService {
+  // ArkWeb's regular jar is shared by all windows. A warm window must never
+  // replay a cookie the user has removed since the first window opened.
+  private static regularRestore?: Promise<number>;
+  private static regularRestoreComplete: boolean = false;
+  private static regularRestoreFailed: boolean = false;
+  private static regularCaptures: Set<Promise<number>> = new Set<Promise<number>>();
+  private static checkpointTimer: number = -1;
+  private static nextCheckpointAt: number = 0;
+  private static checkpointGeneration: number = 0;
   private privacyRuntimeAdapter: BrowserPrivacyRuntimeAdapter = new BrowserPrivacyRuntimeAdapter();
   private preferencesRepository: PreferencesRepository;
   private privateCookieSnapshotRepository?: PrivateModeCookieSnapshotRepository;
@@ -387,18 +389,99 @@ export class SiteDataControlService {
     }
   }
 
-  /**
-   * Copy regular-profile session cookies before the process can die. The engine
-   * drops them on the next start, which signs sites such as GitHub out overnight.
-   */
-  async preserveRegularSessionCookies(): Promise<number> {
+  // Page end and progress 100 often arrive together. Save the first change
+  // immediately and coalesce subsequent redirects into a trailing capture.
+  checkpointRegularCookies(): void {
+    if (!this.regularSessionCookieSnapshotRepository) {
+      return;
+    }
+    const delay = SiteDataControlService.nextCheckpointAt - Date.now();
+    if (delay > 0 && delay <= COOKIE_CHECKPOINT_INTERVAL_MS) {
+      // A logout can remove the last cookie before a trailing timer fires.
+      // Only the live page can confirm it, so check an empty jar immediately.
+      let hasCookies = true;
+      try {
+        hasCookies = webview.WebCookieManager.existCookie(false);
+      } catch (_error) {
+        // The scheduled capture will retry.
+      }
+      if (hasCookies) {
+        if (SiteDataControlService.checkpointTimer === -1) {
+          SiteDataControlService.checkpointTimer = setTimeout(() => {
+            SiteDataControlService.checkpointTimer = -1;
+            this.checkpointRegularCookies();
+          }, delay);
+        }
+        return;
+      }
+      this.cancelRegularCheckpoint();
+    }
+    SiteDataControlService.nextCheckpointAt = Date.now() + COOKIE_CHECKPOINT_INTERVAL_MS;
+    void this.flushEngineCookiesInForeground();
+    this.preserveRegularSessionCookies(true).catch(() => {
+      hilog.warn(SITE_DATA_LOG_DOMAIN, SITE_DATA_LOG_TAG, 'Regular session cookie checkpoint failed.');
+    });
+  }
+
+  private async flushEngineCookiesInForeground(): Promise<void> {
+    try {
+      await webview.WebCookieManager.saveCookieAsync();
+    } catch (_error) {
+      hilog.warn(SITE_DATA_LOG_DOMAIN, SITE_DATA_LOG_TAG, 'ArkWeb cookie checkpoint failed.');
+    }
+  }
+
+  private cancelRegularCheckpoint(): void {
+    SiteDataControlService.checkpointGeneration++;
+    if (SiteDataControlService.checkpointTimer !== -1) {
+      clearTimeout(SiteDataControlService.checkpointTimer);
+      SiteDataControlService.checkpointTimer = -1;
+    }
+    SiteDataControlService.nextCheckpointAt = 0;
+  }
+
+  async preserveRegularSessionCookies(foreground: boolean = false): Promise<number> {
+    const task = this.captureRegularSessionCookies(foreground);
+    SiteDataControlService.regularCaptures.add(task);
+    try {
+      return await task;
+    } finally {
+      SiteDataControlService.regularCaptures.delete(task);
+    }
+  }
+
+  async finishRegularCookieSaves(): Promise<void> {
+    // A final empty read cannot stand in for a valid page/background save that
+    // is still waiting on the engine or an asynchronous Preferences flush.
+    const pending = Array.from(SiteDataControlService.regularCaptures);
+    await Promise.all(pending.map((task: Promise<number>) => task.catch(() => 0)));
+  }
+
+  private async captureRegularSessionCookies(foreground: boolean): Promise<number> {
     const repository = this.regularSessionCookieSnapshotRepository;
     if (repository === undefined) {
       return 0;
     }
+    if (!foreground) {
+      this.cancelRegularCheckpoint();
+    }
+    const generation = SiteDataControlService.checkpointGeneration;
+    const capture = repository.beginCapture();
+    if (SiteDataControlService.regularRestoreFailed) {
+      // A first, unrelated page must not replace a snapshot we failed to read.
+      await this.restoreRegularSessionCookies();
+    } else if (SiteDataControlService.regularRestore !== undefined) {
+      await SiteDataControlService.regularRestore;
+    }
     const now = Date.now();
     const cookies = await webview.WebCookieManager.fetchAllCookies(false);
     if (cookies.length <= 0) {
+      // Only a live page can confirm the last cookie was removed. A foreground
+      // read which finished during teardown is no longer such a confirmation.
+      if (foreground && generation === SiteDataControlService.checkpointGeneration &&
+        !webview.WebCookieManager.existCookie(false)) {
+        return repository.saveSnapshot([], capture, foreground);
+      }
       // Teardown can read the jar before the engine has anything to report. Writing that empty result
       // would discard the cookies the next cold start depends on, while an intentional site-data clear
       // drops the snapshot on its own path.
@@ -409,15 +492,17 @@ export class SiteDataControlService {
       );
       return 0;
     }
-    const sessionCookies: PrivateModeCookieSnapshotRecord[] = [];
+    const sessionCookies: CookieSnapshotRecord[] = [];
     cookies.forEach((cookie: webview.WebHttpCookie) => {
-      const record = this.toPrivateCookieSnapshotRecord(cookie, now);
-      if (record !== undefined && record.isSessionCookie) {
+      if (!cookie.isSessionCookie) {
+        return;
+      }
+      const record = this.toCookieSnapshotRecord(cookie, now);
+      if (record !== undefined) {
         sessionCookies.push(record);
       }
     });
-    await repository.saveSnapshot(sessionCookies);
-    return sessionCookies.length;
+    return repository.saveSnapshot(sessionCookies, capture, foreground);
   }
 
   /**
@@ -426,9 +511,30 @@ export class SiteDataControlService {
    */
   async restoreRegularSessionCookies(): Promise<number> {
     const repository = this.regularSessionCookieSnapshotRepository;
-    if (repository === undefined) {
+    if (repository === undefined || SiteDataControlService.regularRestoreComplete) {
       return 0;
     }
+    if (SiteDataControlService.regularRestore === undefined) {
+      SiteDataControlService.regularRestore = this.restoreRegularSessionCookieSnapshot(repository)
+        .then((count: number) => {
+          SiteDataControlService.regularRestoreComplete = true;
+          SiteDataControlService.regularRestoreFailed = false;
+          return count;
+        })
+        .catch((error: Error) => {
+          SiteDataControlService.regularRestoreFailed = true;
+          throw error;
+        })
+        .finally(() => {
+          SiteDataControlService.regularRestore = undefined;
+        });
+    }
+    return SiteDataControlService.regularRestore;
+  }
+
+  private async restoreRegularSessionCookieSnapshot(
+    repository: RegularSessionCookieSnapshotRepository
+  ): Promise<number> {
     const snapshot = await repository.readSnapshot();
     if (snapshot.cookies.length <= 0) {
       hilog.info(
@@ -439,11 +545,20 @@ export class SiteDataControlService {
       return 0;
     }
     const liveCookies = await webview.WebCookieManager.fetchAllCookies(false);
+    // An explicit clear in another window cancels even a restore already in flight.
+    if (SiteDataControlService.regularRestoreComplete) {
+      return 0;
+    }
+    const present = new Set<string>();
+    liveCookies.forEach((cookie: webview.WebHttpCookie) => {
+      present.add(this.cookieIdentity(cookie));
+    });
     let restoredCookieCount = 0;
     let skippedCookieCount = 0;
     let presentCookieCount = 0;
-    snapshot.cookies.forEach((cookie: PrivateModeCookieSnapshotRecord) => {
-      if (this.regularSessionCookieAlreadyPresent(liveCookies, cookie)) {
+    snapshot.cookies.forEach((cookie: CookieSnapshotRecord) => {
+      const identity = this.cookieIdentity(cookie);
+      if (present.has(identity)) {
         presentCookieCount += 1;
         return;
       }
@@ -453,29 +568,17 @@ export class SiteDataControlService {
         const url = this.buildCookieUrl(cookie);
         const value = this.buildSetCookieValue(cookie);
         webview.WebCookieManager.configCookieSync(url, value, false, cookie.isHttpOnly);
+        present.add(identity);
         restoredCookieCount += 1;
-      } catch (error) {
+      } catch (_error) {
         skippedCookieCount += 1;
-        hilog.warn(
-          SITE_DATA_LOG_DOMAIN,
-          SITE_DATA_LOG_TAG,
-          'Failed to restore the session cookie %{public}s for %{public}s: %{public}s',
-          cookie.name,
-          cookie.domain,
-          JSON.stringify(error)
-        );
       }
     });
     if (restoredCookieCount > 0) {
       try {
         webview.WebCookieManager.saveCookieSync();
-      } catch (error) {
-        hilog.warn(
-          SITE_DATA_LOG_DOMAIN,
-          SITE_DATA_LOG_TAG,
-          'Failed to flush the restored session cookies: %{public}s',
-          JSON.stringify(error)
-        );
+      } catch (_error) {
+        hilog.warn(SITE_DATA_LOG_DOMAIN, SITE_DATA_LOG_TAG, 'Failed to flush the restored session cookies.');
       }
     }
     if (skippedCookieCount > 0) {
@@ -503,15 +606,8 @@ export class SiteDataControlService {
     return restoredCookieCount;
   }
 
-  private regularSessionCookieAlreadyPresent(
-    liveCookies: webview.WebHttpCookie[],
-    cookie: PrivateModeCookieSnapshotRecord
-  ): boolean {
-    return liveCookies.some((live: webview.WebHttpCookie): boolean => {
-      return live.name === cookie.name &&
-        live.domain === cookie.domain &&
-        (live.path.trim().length > 0 ? live.path.trim() : '/') === cookie.path;
-    });
+  private cookieIdentity(cookie: webview.WebHttpCookie | CookieSnapshotRecord): string {
+    return `${cookie.domain}\n${cookie.path.trim() || '/'}\n${cookie.name}`;
   }
 
   buildClearCurrentSiteDataDialogState(
@@ -540,13 +636,16 @@ export class SiteDataControlService {
       return new PrivateModeCookiePreservationResultRecord(false, 0, 0, 0, resolveAppResourceText($r('app.string.site_data_cookie_snapshot_off')));
     }
     try {
+      const revision = repository.snapshotRevision();
       const snapshot = await repository.readSnapshot();
-      if (snapshot.cookies.length <= 0) {
+      // Entering a second private tab must not roll an active session back to its last snapshot.
+      if (snapshot.cookies.length <= 0 || revision !== repository.snapshotRevision() ||
+        webview.WebCookieManager.existCookie(true)) {
         return new PrivateModeCookiePreservationResultRecord(false, 0, 0, 0, resolveAppResourceText($r('app.string.site_data_cookie_nothing_to_restore')));
       }
       let restoredCookieCount = 0;
       let failedCookieCount = 0;
-      snapshot.cookies.forEach((cookie: PrivateModeCookieSnapshotRecord) => {
+      snapshot.cookies.forEach((cookie: CookieSnapshotRecord) => {
         try {
           const url = this.buildCookieUrl(cookie);
           const value = this.buildSetCookieValue(cookie);
@@ -596,27 +695,29 @@ export class SiteDataControlService {
     }
   }
 
-  async clearPrivateSessionData(preserveCookiesOnClose: boolean = false): Promise<SiteDataClearResult> {
-    const options: ArkWebIncognitoRuntimeClearOptions =
-      new ArkWebIncognitoRuntimeClearOptions(preserveCookiesOnClose);
-    return this.clearArkWebIncognitoRuntimeData(options);
+  clearPrivateSessionOnStartup(preserveCookiesOnClose: boolean): Promise<SiteDataClearResult> {
+    // At startup the incognito jar is empty. The previous session already captured its cookies.
+    return this.clearArkWebIncognitoRuntimeData(preserveCookiesOnClose ? 'retain' : 'discard');
   }
 
-  async clearArkWebIncognitoRuntimeData(options: ArkWebIncognitoRuntimeClearOptions): Promise<SiteDataClearResult> {
+  clearPrivateSessionData(preserveCookiesOnClose: boolean = false): Promise<SiteDataClearResult> {
+    return this.clearArkWebIncognitoRuntimeData(preserveCookiesOnClose ? 'capture' : 'discard');
+  }
+
+  private async clearArkWebIncognitoRuntimeData(action: PrivateCookieSnapshotAction): Promise<SiteDataClearResult> {
     try {
       let savedCookieCount = 0;
-      if (options.preserveCookieSnapshot) {
-        savedCookieCount = await this.savePrivateCookieSnapshot();
-      } else {
-        await this.privateCookieSnapshotRepository?.clearSnapshot();
+      try {
+        if (action === 'capture') {
+          savedCookieCount = await this.savePrivateCookieSnapshot(true);
+        }
+      } finally {
+        // A snapshot failure must not prevent incognito teardown.
+        await this.clearIncognitoRuntime(action === 'discard');
       }
-      webview.WebCookieManager.clearAllCookiesSync(true);
-      webview.WebStorage.deleteAllData(true);
-      webview.GeolocationPermissions.deleteAllGeolocation(true);
-      webview.WebCookieManager.saveCookieSync();
       return {
         hasError: false,
-        message: options.preserveCookieSnapshot
+        message: action === 'capture'
           ? resolveAppResourceText($r('app.string.site_data_private_cleared_kept', savedCookieCount))
           : resolveAppResourceText($r('app.string.site_data_private_cleared'))
       };
@@ -625,6 +726,19 @@ export class SiteDataControlService {
         hasError: true,
         message: resolveAppResourceText($r('app.string.site_data_private_clear_failed', JSON.stringify(error)))
       };
+    }
+  }
+
+  private async clearIncognitoRuntime(discardSnapshot: boolean): Promise<void> {
+    try {
+      webview.WebCookieManager.clearAllCookiesSync(true);
+      webview.WebStorage.deleteAllData(true);
+      webview.GeolocationPermissions.deleteAllGeolocation(true);
+      webview.WebCookieManager.saveCookieSync();
+    } finally {
+      if (discardSnapshot) {
+        await (this.privateCookieSnapshotRepository ?? new PrivateModeCookieSnapshotRepository()).clearSnapshot();
+      }
     }
   }
 
@@ -749,7 +863,7 @@ export class SiteDataControlService {
 
     if (plan.clearCookies) {
       try {
-        this.clearAllCookiesForContext(isSessionEphemeral);
+        await this.clearAllCookiesForContext(isSessionEphemeral);
       } catch (error) {
         failureMessages.push(resolveAppResourceText($r('app.string.site_data_failure_cookies', JSON.stringify(error))));
       }
@@ -819,7 +933,7 @@ export class SiteDataControlService {
 
     if (selection.clearCookies) {
       try {
-        this.clearAllCookiesForContext(isSessionEphemeral);
+        await this.clearAllCookiesForContext(isSessionEphemeral);
       } catch (error) {
         failureMessages.push(resolveAppResourceText($r('app.string.site_data_failure_cookies', JSON.stringify(error))));
       }
@@ -1004,14 +1118,23 @@ export class SiteDataControlService {
     return clearedBytes;
   }
 
-  private clearAllCookiesForContext(isSessionEphemeral: boolean): void {
-    if (isSessionEphemeral) {
-      webview.WebCookieManager.clearAllCookiesSync(true);
-    } else {
-      webview.WebCookieManager.clearAllCookiesSync(false);
-      void this.regularSessionCookieSnapshotRepository?.clearSnapshot();
+  private async clearAllCookiesForContext(isSessionEphemeral: boolean): Promise<void> {
+    if (!isSessionEphemeral) {
+      this.cancelRegularCheckpoint();
+      SiteDataControlService.regularRestoreComplete = true;
     }
-    webview.WebCookieManager.saveCookieSync();
+    // Persist ArkWeb's deletion immediately. Always invalidate pending captures
+    // and wait for the matching snapshot deletion, even if the engine flush fails.
+    try {
+      webview.WebCookieManager.clearAllCookiesSync(isSessionEphemeral);
+      webview.WebCookieManager.saveCookieSync();
+    } finally {
+      if (isSessionEphemeral) {
+        await (this.privateCookieSnapshotRepository ?? new PrivateModeCookieSnapshotRepository()).clearSnapshot();
+      } else {
+        await (this.regularSessionCookieSnapshotRepository ?? new RegularSessionCookieSnapshotRepository()).clearSnapshot();
+      }
+    }
   }
 
   private resolveErasureContext(
@@ -1069,26 +1192,30 @@ export class SiteDataControlService {
     return origin.trim().toLowerCase();
   }
 
-  private async savePrivateCookieSnapshot(): Promise<number> {
+  private async savePrivateCookieSnapshot(closing: boolean = false): Promise<number> {
     const repository = this.privateCookieSnapshotRepository;
     if (repository === undefined) {
       return 0;
     }
+    const capture = repository.beginCapture();
     const now = Date.now();
     const cookies = await webview.WebCookieManager.fetchAllCookies(true);
+    // The final private Web can already have been destroyed. A live page can still save a logout.
+    if (closing && cookies.length === 0) {
+      return 0;
+    }
     const snapshotCookies = cookies
-      .map((cookie: webview.WebHttpCookie): PrivateModeCookieSnapshotRecord | undefined => {
-        return this.toPrivateCookieSnapshotRecord(cookie, now);
+      .map((cookie: webview.WebHttpCookie): CookieSnapshotRecord | undefined => {
+        return this.toCookieSnapshotRecord(cookie, now);
       })
-      .filter((cookie: PrivateModeCookieSnapshotRecord | undefined) => cookie !== undefined) as PrivateModeCookieSnapshotRecord[];
-    await repository.saveSnapshot(snapshotCookies);
-    return snapshotCookies.length;
+      .filter((cookie: CookieSnapshotRecord | undefined) => cookie !== undefined) as CookieSnapshotRecord[];
+    return repository.saveSnapshot(snapshotCookies, capture, !closing);
   }
 
-  private toPrivateCookieSnapshotRecord(
+  private toCookieSnapshotRecord(
     cookie: webview.WebHttpCookie,
     updatedAt: number
-  ): PrivateModeCookieSnapshotRecord | undefined {
+  ): CookieSnapshotRecord | undefined {
     const name = cookie.name.trim();
     const domain = cookie.domain.trim();
     if (name.length <= 0 || domain.length <= 0) {
@@ -1108,13 +1235,13 @@ export class SiteDataControlService {
     };
   }
 
-  private buildCookieUrl(cookie: PrivateModeCookieSnapshotRecord): string {
+  private buildCookieUrl(cookie: CookieSnapshotRecord): string {
     const host = cookie.domain.trim().replace(/^\./, '');
     const scheme = cookie.isSecure ? 'https://' : 'http://';
     return `${scheme}${host}${cookie.path.startsWith('/') ? cookie.path : `/${cookie.path}`}`;
   }
 
-  private buildSetCookieValue(cookie: PrivateModeCookieSnapshotRecord): string {
+  private buildSetCookieValue(cookie: CookieSnapshotRecord): string {
     const parts: string[] = [`${cookie.name}=${cookie.value}`];
     const domain = cookie.domain.trim();
     const isHostPrefixCookie = cookie.name.startsWith('__Host-');

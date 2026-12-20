@@ -5,6 +5,10 @@ import {
 } from '../tabs/TabManager';
 import { TabMutationCommitOptions } from './BrowserShellRuntimeContracts';
 import { BrowserPrivateModeLockCoordinator } from '../privacy/BrowserPrivateModeLockCoordinator';
+import {
+  BrowserPrivateProfileCookieLifecycleHost,
+  BrowserPrivateProfileLifecycleCoordinator
+} from './BrowserPrivateProfileLifecycleCoordinator';
 import { BrowserTabTransitionCoordinator } from './BrowserTabTransitionCoordinator';
 import { BrowserBackgroundOpenPromptCoordinator } from './BrowserBackgroundOpenPromptCoordinator';
 import { BrowserBackgroundTabPreviewRuntimeCoordinator } from './BrowserBackgroundTabPreviewRuntimeCoordinator';
@@ -103,6 +107,8 @@ export interface BrowserTabSwitchApplicationSink {
 
 interface BrowserTabSwitchDependencies {
   privateModeLockCoordinator: BrowserPrivateModeLockCoordinator;
+  privateProfileLifecycleCoordinator: BrowserPrivateProfileLifecycleCoordinator;
+  privateProfileCookieLifecycleHost: BrowserPrivateProfileCookieLifecycleHost;
   activeTabShellStateCoordinator: BrowserActiveTabShellStateCoordinator;
   backgroundOpenPromptCoordinator: BrowserBackgroundOpenPromptCoordinator;
   resolveActiveRuntimeSyncCoordinator: () => BrowserActiveRuntimeSyncCoordinator;
@@ -153,6 +159,21 @@ export class BrowserTabSwitchCoordinator {
     return this.dependencies.sink.resolveFacts().tabs.slice();
   }
 
+  async prepareTabAccess(tab: BrowserTabState, canApply?: () => boolean): Promise<boolean> {
+    const allowed = await this.dependencies.privateModeLockCoordinator.ensureUnlocked(
+      tab.privacyMode, tab.dataScope, 'switch_private_tab'
+    );
+    if (!allowed || (canApply !== undefined && !canApply())) {
+      return false;
+    }
+    if (tab.privacyMode === 'private' || tab.dataScope === 'session_ephemeral') {
+      await this.dependencies.privateProfileLifecycleCoordinator.restorePreservedCookiesOnEnterIfNeeded(
+        tab.privacyMode, tab.dataScope, this.dependencies.privateProfileCookieLifecycleHost
+      );
+    }
+    return canApply === undefined || canApply();
+  }
+
   async switchToTab(tabId: string, canApply?: () => boolean): Promise<void> {
     if (canApply !== undefined && !canApply()) {
       return;
@@ -160,11 +181,7 @@ export class BrowserTabSwitchCoordinator {
     this.emitPlatform('cancel_bottom_panel_backdrop_focus');
     const facts = this.dependencies.sink.resolveFacts();
     const targetTab = this.findTabById(facts.tabs, tabId);
-    if (targetTab !== undefined && !await this.dependencies.privateModeLockCoordinator.ensureUnlocked(
-      targetTab.privacyMode,
-      targetTab.dataScope,
-      'switch_private_tab'
-    )) {
+    if (targetTab !== undefined && !await this.prepareTabAccess(targetTab, canApply)) {
       return;
     }
     if (canApply !== undefined && !canApply()) {

@@ -2445,6 +2445,12 @@ export class BrowserTabsOverviewSessionCoordinator {
     if (!this.isTabsOverviewTargetCurrent(generation, targetTab, host)) {
       return;
     }
+    if (targetTab.privacyMode === 'private' || targetTab.dataScope === 'session_ephemeral') {
+      await this.restorePrivateModeCookies(targetTab.privacyMode, targetTab.dataScope);
+      if (!this.isTabsOverviewTargetCurrent(generation, targetTab, host)) {
+        return;
+      }
+    }
     facts = host.readSessionFacts();
     if (this.shouldRestoreActiveWebTabFromHomeOverview(tabId, targetTab, facts)) {
       this.tabSwitchCoordinator.restoreActiveWebTabFromHomeOverview();

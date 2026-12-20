@@ -23,6 +23,7 @@ export interface BrowserPrivateProfileCookieLifecycleRequest extends BrowserPriv
 }
 
 export interface BrowserPrivateProfileCookieLifecycleHost {
+  checkpointRegularCookies: () => void;
   isPreserveCookiesOnCloseEnabled: () => boolean;
   restorePreservedPrivateModeCookies: () => Promise<PrivateModeCookiePreservationResult>;
   savePreservedPrivateModeCookies: () => Promise<PrivateModeCookiePreservationResult>;
@@ -84,28 +85,14 @@ export class BrowserPrivateProfileLifecycleCoordinator {
     host: BrowserPrivateProfileCookieLifecycleHost
   ): void {
     const tab = host.findTabById(tabId);
-    if (!this.shouldSaveCookieSnapshotForTab(
-      tab === undefined ? undefined : {
-        profileId: tab.profileId,
-        privacyMode: tab.privacyMode,
-        dataScope: tab.dataScope,
-        sessionId: tab.id
-      },
-      host.isPreserveCookiesOnCloseEnabled()
-    )) {
+    if (tab === undefined) {
       return;
     }
-    void host.savePreservedPrivateModeCookies().catch((_error: Error): void => {});
-  }
-
-  shouldSaveCookieSnapshotForTab(
-    tab: BrowserPrivateProfileBoundaryInput | undefined,
-    preserveCookiesOnClose: boolean
-  ): boolean {
-    if (!preserveCookiesOnClose || tab === undefined) {
-      return false;
+    if (!this.isSessionEphemeralTabState(tab)) {
+      host.checkpointRegularCookies();
+    } else if (host.isPreserveCookiesOnCloseEnabled()) {
+      void host.savePreservedPrivateModeCookies().catch((_error: Error): void => {});
     }
-    return this.isSessionEphemeralTab(tab);
   }
 
   buildStartupResidualCleanupRequest(
@@ -123,7 +110,7 @@ export class BrowserPrivateProfileLifecycleCoordinator {
     return {
       profileId: profileId,
       // "允许恢复" keeps these tabs, so their card images must survive the same
-      // restart. Cookies, downloads, and site data are still cleared.
+      // restart. Cookie retention has its own independent setting.
       tabIds: preserveRestoredPrivatePreviews ? [] : privateRecords.map((record: TabRecord): string => record.id),
       snapshotPaths: preserveRestoredPrivatePreviews ? [] : this.resolveUniqueSnapshotPathsForRecords(privateRecords),
       preserveCookiesOnClose: preserveCookiesOnClose

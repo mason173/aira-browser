@@ -210,7 +210,7 @@ export class BrowserStartupTabRestoreCoordinator {
           ephemeral,
           records.map((record: TabRecord): string => record.id)
         );
-        return adBlockRuntimeReadiness.then(() => {
+        return adBlockRuntimeReadiness.then(async (): Promise<void> => {
           if (!this.isStartupRestoreCurrent(restoreGeneration)) {
             AiraTabSessionProbe.logStartupStep(
               'run_start',
@@ -221,7 +221,7 @@ export class BrowserStartupTabRestoreCoordinator {
           }
           const currentActiveTabId = this.host.resolveFacts().activeTabId;
           const generalSettings = sharedPreferencesRepository.getPreferences().general;
-          void this.cleanupPrivateStartupResidualState(
+          const privateCleanup = this.cleanupPrivateStartupResidualState(
             records,
             request.profileId,
             this.sessionRestoreService.shouldPersistPrivateTabs(generalSettings.privateTabRestorePolicy)
@@ -243,6 +243,13 @@ export class BrowserStartupTabRestoreCoordinator {
             documentViewerService: this.dependencies.documentViewerService,
             webRecoveryManager: this.dependencies.webRecoveryManager
           });
+          if (!restoreResult.openHomeSurface && generalSettings.privateModePreserveCookiesOnClose) {
+            const active = restoreResult.tabs.find((tab: BrowserTabState) => tab.id === restoreResult.activeTabId);
+            if (active !== undefined && this.dependencies.privateProfileLifecycleCoordinator.isSessionEphemeralTabState(active)) {
+              await this.applyPrivateRestoreAfterCleanup(restoreResult, active, restoreGeneration, privateCleanup);
+              return;
+            }
+          }
           this.applyRestoreResult(restoreResult, restoreGeneration);
         });
       })
@@ -264,6 +271,28 @@ export class BrowserStartupTabRestoreCoordinator {
 
   private isStartupRestoreCurrent(generation: number): boolean {
     return generation === this.startupRestoreGeneration;
+  }
+
+  private async applyPrivateRestoreAfterCleanup(
+    result: BrowserStartupTabRestoreApplicationResult,
+    tab: BrowserTabState,
+    generation: number,
+    cleanup: Promise<void>
+  ): Promise<void> {
+    await cleanup;
+    if (!this.isStartupRestoreCurrent(generation)) {
+      return;
+    }
+    const allowed = await this.dependencies.tabSwitchCoordinator.prepareTabAccess(
+      tab, (): boolean => this.isStartupRestoreCurrent(generation)
+    );
+    if (!this.isStartupRestoreCurrent(generation)) {
+      return;
+    }
+    if (!allowed) {
+      result.openHomeSurface = true;
+    }
+    this.applyRestoreResult(result, generation);
   }
 
   private cleanupSiteClearOnCloseRecords(records: TabRecord[]): void {

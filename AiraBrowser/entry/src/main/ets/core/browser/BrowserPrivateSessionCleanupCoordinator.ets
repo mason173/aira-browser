@@ -1,7 +1,7 @@
 import { BrowserProfileId } from '../../common/models/BrowserModels';
 import { PreferencesRepository } from '../../data/preferences/PreferencesRepository';
 import { DownloadRuntimeService } from '../../services/download/DownloadRuntimeService';
-import { SiteDataControlService } from '../../services/web/SiteDataControlService';
+import { SiteDataClearResult, SiteDataControlService } from '../../services/web/SiteDataControlService';
 import { SitePolicyService } from '../../services/web/SitePolicyService';
 import {
   sharedBrowserHttpsFirstNavigationService
@@ -43,6 +43,7 @@ export interface BrowserPrivateSessionCleanupPlan {
 export interface BrowserPrivateSessionCleanupFacts {
   tabs: BrowserTabState[];
   pendingDownloadPrompt: boolean;
+  hasPrivateTabsInOtherWindows: boolean;
   currentWindowId: string;
 }
 
@@ -75,6 +76,7 @@ export interface BrowserPrivateStartupResidualCleanupRequest {
 }
 
 export class BrowserPrivateSessionCleanupCoordinator {
+  private static startupSiteCleanup?: Promise<SiteDataClearResult>;
   private readonly dependencies: BrowserPrivateSessionCleanupDependencies;
   private readonly shell: BrowserPrivateSessionCleanupShell;
   private profileBoundaryService: BrowserProfileBoundaryService = new BrowserProfileBoundaryService();
@@ -111,13 +113,17 @@ export class BrowserPrivateSessionCleanupCoordinator {
     const cleanupRequest = this.buildCleanupRequest(profileId, tabId);
     const cleanupPlan = this.buildCleanupPlan(cleanupRequest);
     const privateTabIds = cleanupPlan.remainingPrivateTabIds.concat([tabId]);
+    const clearSharedSession = !this.shell.readFacts().hasPrivateTabsInOtherWindows;
     await this.executeCleanupPlan(
       cleanupPlan,
       cleanupRequest,
       privateTabIds,
-      this.dependencies.preferencesRepository.getPreferences().general.privateModePreserveCookiesOnClose
+      this.dependencies.preferencesRepository.getPreferences().general.privateModePreserveCookiesOnClose,
+      clearSharedSession
     );
-    this.clearSessionPermissions(profileId);
+    if (clearSharedSession && cleanupPlan.shouldCleanup) {
+      this.clearSessionPermissions(profileId);
+    }
   }
 
   async runExplicitPrivateModeExitCleanup(
@@ -145,7 +151,12 @@ export class BrowserPrivateSessionCleanupCoordinator {
 
   async runStartupResidualCleanup(request: BrowserPrivateStartupResidualCleanupRequest): Promise<void> {
     this.shell.clearSwipePreviews?.();
-    await this.dependencies.resolveSiteDataControlService().clearPrivateSessionData(request.preserveCookiesOnClose);
+    // Every new window runs startup, but all windows share ArkWeb's incognito cookie and storage context.
+    if (BrowserPrivateSessionCleanupCoordinator.startupSiteCleanup === undefined) {
+      BrowserPrivateSessionCleanupCoordinator.startupSiteCleanup = this.dependencies.resolveSiteDataControlService()
+        .clearPrivateSessionOnStartup(request.preserveCookiesOnClose);
+    }
+    await BrowserPrivateSessionCleanupCoordinator.startupSiteCleanup;
     this.clearPrivateDownloads(request.profileId);
     const previewRemoved = await this.dependencies.resolveTabPreviewCoordinator()
       .removeSessionEphemeralPreviews(request.tabIds);
@@ -158,14 +169,11 @@ export class BrowserPrivateSessionCleanupCoordinator {
     sharedBrowserHttpsFirstNavigationService.clearPrivateSessionExceptions(request.profileId);
   }
 
-  private async clearPrivateSessionRuntimeData(
+  private async clearPrivateWindowData(
     profileId: BrowserProfileId,
     privateTabIds: string[],
-    snapshotPaths: string[],
-    preserveCookiesOnClose: boolean
+    snapshotPaths: string[]
   ): Promise<void> {
-    this.shell.clearSwipePreviews?.();
-    await this.dependencies.resolveSiteDataControlService().clearPrivateSessionData(preserveCookiesOnClose);
     this.clearPrivateDownloads(profileId);
     const previewCleanupRemoved = await this.dependencies.resolveTabPreviewCoordinator()
       .removeSessionEphemeralPreviews(privateTabIds);
@@ -179,7 +187,8 @@ export class BrowserPrivateSessionCleanupCoordinator {
     cleanupPlan: BrowserPrivateSessionCleanupPlan,
     cleanupRequest: BrowserPrivateSessionCleanupRequest,
     privateTabIds: string[],
-    preserveCookiesOnClose: boolean
+    preserveCookiesOnClose: boolean,
+    clearSharedSession: boolean = true
   ): Promise<void> {
     if (!cleanupPlan.shouldCleanup) {
       return;
@@ -206,14 +215,14 @@ export class BrowserPrivateSessionCleanupCoordinator {
     if (cleanupRequest.sitePermissionRelatedOriginCount > 0) {
       this.dependencies.resolveSiteControlsRuntimeCoordinator().clearRelatedOrigins();
     }
-    this.dependencies.resolveSiteControlsRuntimeCoordinator().clearPrivateProtectionSession(cleanupPlan.profileId);
-    sharedBrowserHttpsFirstNavigationService.clearPrivateSessionExceptions(cleanupPlan.profileId);
-    await this.clearPrivateSessionRuntimeData(
-      cleanupPlan.profileId,
-      privateTabIds,
-      cleanupRequest.persistedEphemeralSnapshotPaths,
-      preserveCookiesOnClose
-    );
+    this.shell.clearSwipePreviews?.();
+    // Closing a window's last tab must leave other windows' active private session intact.
+    if (clearSharedSession) {
+      this.dependencies.resolveSiteControlsRuntimeCoordinator().clearPrivateProtectionSession(cleanupPlan.profileId);
+      sharedBrowserHttpsFirstNavigationService.clearPrivateSessionExceptions(cleanupPlan.profileId);
+      await this.dependencies.resolveSiteDataControlService().clearPrivateSessionData(preserveCookiesOnClose);
+    }
+    await this.clearPrivateWindowData(cleanupPlan.profileId, privateTabIds, cleanupRequest.persistedEphemeralSnapshotPaths);
   }
 
   private clearSessionPermissions(profileId: BrowserProfileId): void {

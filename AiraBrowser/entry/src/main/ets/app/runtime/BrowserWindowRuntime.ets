@@ -575,6 +575,12 @@ export class BrowserWindowRuntime {
     return BrowserWindowRuntime.foregroundWindowIds.length > 0;
   }
 
+  static hasPrivateTabsOutside(windowId: string): boolean {
+    const current = BrowserWindowRuntime.resolveWindowId(windowId);
+    return BrowserWindowRuntime.registeredWindowIds.some((id: string): boolean =>
+      id !== current && BrowserWindowRuntime.windowSessions[id]?.hasPrivateTabs() === true);
+  }
+
   static getActiveWindowId(): string {
     return BrowserWindowRuntime.activeWindowId;
   }

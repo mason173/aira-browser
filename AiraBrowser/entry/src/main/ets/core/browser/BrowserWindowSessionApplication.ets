@@ -894,6 +894,7 @@ export interface BrowserWindowSessionLifetimeFacts {
 export class BrowserWindowSessionApplication {
   private readonly windowId: string;
   private readonly tabManager: TabManager;
+  private privateTabsPresent: boolean = false;
   private lifetimeRevision: number = 0;
   private foreground: boolean = false;
   private released: boolean = false;
@@ -933,6 +934,8 @@ export class BrowserWindowSessionApplication {
       (): boolean => !this.released,
       (): BrowserShellPresentationSnapshot | undefined => this.shellPresentationCoordinator.snapshot(),
       (tabs: BrowserTabState[], activeTabId: string, homeNavigation?: BrowserHomeNavigationPresentation): BrowserShellPresentationSnapshot | undefined => {
+        this.privateTabsPresent = tabs.some((tab: BrowserTabState): boolean =>
+          tab.privacyMode === 'private' || tab.dataScope === 'session_ephemeral');
         const activeTab = tabs.find((tab: BrowserTabState): boolean => tab.id === activeTabId);
         this.novelReaderSessionCoordinator.reconcileWindowState(
           activeTab?.privacyMode === 'private' ? 'private' : 'regular',
@@ -968,6 +971,10 @@ export class BrowserWindowSessionApplication {
     shellPresentationBindings.set(this.shellPresentationBinding, this.shellPresentationOperations);
     novelReaderBindings.set(this.novelReaderBinding, this.novelReaderSessionCoordinator);
     articleReadingBindings.set(this.articleReadingBinding, this.articleReadingCoordinator);
+  }
+
+  hasPrivateTabs(): boolean {
+    return !this.released && this.privateTabsPresent;
   }
 
   reconcileLifetime(facts: BrowserWindowSessionLifetimeFacts): void {

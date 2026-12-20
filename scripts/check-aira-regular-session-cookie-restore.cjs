@@ -3,9 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 
-// ArkWeb keeps session cookies (no Expires/Max-Age) in memory, so a site whose sign-in lives in one, such as
-// GitHub's `_gh_sess`, is signed out as soon as the process is gone. The regular-profile snapshot copies those
-// cookies to preferences on the way out and writes them back before the first page loads.
+// On devices where ArkWeb discards session cookies at process exit, the regular-profile
+// snapshot keeps them in Preferences and restores them before the first page loads.
 //
 // The restore used to run before `initializeBrowserAppLaunchReadiness` published the application context, and
 // the snapshot store resolves its preferences through `AppRuntimeContext`. A cold start therefore threw inside
@@ -17,7 +16,7 @@ const repoRoot = path.resolve(__dirname, '..');
 const etsRoot = path.join(repoRoot, 'AiraBrowser/entry/src/main/ets');
 const ability = fs.readFileSync(path.join(etsRoot, 'app/abilities/EntryAbility.ets'), 'utf8');
 const repository = fs.readFileSync(
-  path.join(etsRoot, 'data/browser/RegularSessionCookieSnapshotRepository.ets'), 'utf8');
+  path.join(etsRoot, 'data/browser/CookieSnapshotStorage.ets'), 'utf8');
 const service = fs.readFileSync(path.join(etsRoot, 'services/web/SiteDataControlService.ets'), 'utf8');
 
 function fnBody(source, signature) {
@@ -73,7 +72,7 @@ test('the snapshot store refuses to run before the application context exists', 
 });
 
 test('a written-back cookie keeps the scope and prefix rules the engine accepts', () => {
-  const build = fnBody(service, 'private buildSetCookieValue(cookie: PrivateModeCookieSnapshotRecord): string {');
+  const build = fnBody(service, 'private buildSetCookieValue(cookie: CookieSnapshotRecord): string {');
   assert.ok(
     !build.includes('if (domain.length > 0)'),
     'a host-only cookie must not be widened into a domain cookie by a Domain attribute'
@@ -90,7 +89,7 @@ test('a written-back cookie keeps the scope and prefix rules the engine accepts'
 });
 
 test('one cookie the engine rejects does not abort the rest of the restore', () => {
-  const restore = fnBody(service, 'async restoreRegularSessionCookies(): Promise<number> {');
+  const restore = fnBody(service, 'private async restoreRegularSessionCookieSnapshot(');
   assert.ok(
     /try \{[\s\S]*configCookieSync[\s\S]*\} catch/.test(restore),
     'each cookie must be written inside its own guard, so one rejected value cannot drop every cookie behind it'
@@ -99,7 +98,7 @@ test('one cookie the engine rejects does not abort the rest of the restore', () 
 });
 
 test('an empty cookie jar does not overwrite the snapshot the next cold start needs', () => {
-  const preserve = fnBody(service, 'async preserveRegularSessionCookies(): Promise<number> {');
+  const preserve = fnBody(service, 'private async captureRegularSessionCookies(');
   const emptyCheck = preserve.indexOf('cookies.length <= 0');
   assert.ok(emptyCheck >= 0, 'an unreadable jar at teardown must be recognized');
   assert.ok(
@@ -107,3 +106,5 @@ test('an empty cookie jar does not overwrite the snapshot the next cold start ne
     'the empty-jar check must run before the snapshot is written'
   );
 });
+
+require('./check-aira-cookie-lifecycle.cjs');

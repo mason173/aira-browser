@@ -1598,6 +1598,7 @@ struct BrowserShellPage {
     readFacts: (): BrowserPrivateSessionCleanupFacts => ({
       tabs: this.tabs,
       pendingDownloadPrompt: this.pendingDownloadPrompt !== undefined,
+      hasPrivateTabsInOtherWindows: BrowserWindowRuntime.hasPrivateTabsOutside(this.currentWindowId),
       currentWindowId: this.currentWindowId
     }),
     clearSwipePreviews: (): void => {
@@ -1626,6 +1627,11 @@ struct BrowserShellPage {
       this.browserPrivateSessionCleanupShell
     );
   private browserPrivateProfileCookieLifecycleHost: BrowserPrivateProfileCookieLifecycleHost = {
+    checkpointRegularCookies: (): void => {
+      if (BrowserWindowRuntime.hasForegroundWindows()) {
+        this.siteDataControlService.checkpointRegularCookies();
+      }
+    },
     isPreserveCookiesOnCloseEnabled: (): boolean => {
       return sharedPreferencesRepository.getPreferences().general.privateModePreserveCookiesOnClose;
     },
@@ -2273,6 +2279,8 @@ struct BrowserShellPage {
   private browserTabSwitchCoordinator: BrowserTabSwitchCoordinator =
     new BrowserTabSwitchCoordinator(this.tabManager, {
       privateModeLockCoordinator: this.browserPrivateModeLockCoordinator,
+      privateProfileLifecycleCoordinator: this.browserPrivateProfileLifecycleCoordinator,
+      privateProfileCookieLifecycleHost: this.browserPrivateProfileCookieLifecycleHost,
       activeTabShellStateCoordinator: this.browserActiveTabShellStateCoordinator,
       backgroundOpenPromptCoordinator: this.browserBackgroundOpenPromptCoordinator,
       resolveActiveRuntimeSyncCoordinator: (): BrowserActiveRuntimeSyncCoordinator =>

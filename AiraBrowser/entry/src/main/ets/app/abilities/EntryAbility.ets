@@ -433,7 +433,7 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageDestroy(): void {
     AiraTabSessionProbe.logLifecycle('window-stage-destroy', this.currentWindowId);
-    this.flushPersistentCookies('window-stage-destroy');
+    void this.flushPersistentCookies('window-stage-destroy');
     this.windowStageLifecycleGeneration += 1;
     this.browserLargeScreenWindowFactsRequestRevision += 1;
     this.browserWindowDisplayViewportCoordinator.unbind();
@@ -547,7 +547,7 @@ export default class EntryAbility extends UIAbility {
 
   onBackground(): void {
     AiraTabSessionProbe.logLifecycle('ability-background', this.currentWindowId);
-    this.flushPersistentCookies('ability-background');
+    void this.flushPersistentCookies('ability-background');
     this.appInForeground = false;
     this.currentWindowId = BrowserWindowRuntime.resolveWindowIdFromStorage(this.pageStorage);
     AiraNavForensicsProbe.markBackground('entry-ability', this.currentWindowId);
@@ -620,9 +620,9 @@ export default class EntryAbility extends UIAbility {
     );
   }
 
-  onDestroy(): void {
+  onDestroy(): Promise<void> {
     AiraTabSessionProbe.logLifecycle('ability-destroy', this.currentWindowId);
-    this.flushPersistentCookies('ability-destroy');
+    const savedCookies = this.flushPersistentCookies('ability-destroy');
     this.disconnectContinuationEligibility();
     this.resolveContentReadyWaiters();
     this.browserExternalShareIngressCoordinator.destroy();
@@ -637,6 +637,7 @@ export default class EntryAbility extends UIAbility {
       this.permissionSessionAcquired = false;
     }
     hilog.info(DOMAIN, TAG, 'Ability onDestroy');
+    return savedCookies.then(() => this.siteDataControlService.finishRegularCookieSaves());
   }
 
   onContinue(wantParam: Record<string, Object>): AbilityConstant.OnContinueResult {
@@ -887,24 +888,19 @@ export default class EntryAbility extends UIAbility {
       });
   }
 
-  private flushPersistentCookies(source: string): void {
+  private flushPersistentCookies(source: string): Promise<void> {
     const persisted = this.siteDataControlService.persistMemoryCookies();
     if (persisted) {
       hilog.info(DOMAIN, TAG, 'Flushed web cookies on %{public}s', source);
     } else {
       hilog.warn(DOMAIN, TAG, 'Failed to flush web cookies on %{public}s', source);
     }
-    void this.preserveRegularSessionCookies(source);
-  }
-
-  private preserveRegularSessionCookies(source: string): void {
-    this.siteDataControlService.preserveRegularSessionCookies()
+    return this.siteDataControlService.preserveRegularSessionCookies()
       .then((savedCount: number) => {
         hilog.info(DOMAIN, TAG, 'Preserved %{public}d regular session cookies on %{public}s', savedCount, source);
       })
-      .catch((error: Error) => {
-        hilog.warn(DOMAIN, TAG, 'Failed to preserve regular session cookies on %{public}s: %{public}s',
-          source, JSON.stringify(error));
+      .catch(() => {
+        hilog.warn(DOMAIN, TAG, 'Failed to preserve regular session cookies on %{public}s', source);
       });
   }
 
@@ -913,8 +909,8 @@ export default class EntryAbility extends UIAbility {
       .then((restoredCount: number) => {
         hilog.info(DOMAIN, TAG, 'Restored %{public}d regular session cookies', restoredCount);
       })
-      .catch((error: Error) => {
-        hilog.warn(DOMAIN, TAG, 'Failed to restore regular session cookies: %{public}s', JSON.stringify(error));
+      .catch(() => {
+        hilog.warn(DOMAIN, TAG, 'Failed to restore regular session cookies.');
       });
   }
 
