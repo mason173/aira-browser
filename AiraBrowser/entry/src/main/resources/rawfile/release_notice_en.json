@@ -1,12 +1,13 @@
 {
   "enabled": true,
-  "noticeId": "aira-4.9.14-1000606",
-  "title": "Aira 4.9.14 update",
-  "updatedAt": "2026-12-16",
-  "summary": "This update improves the layout of search suggestions and window dragging on desktop.",
+  "noticeId": "aira-4.9.15-1000608",
+  "title": "Aira 4.9.15 update",
+  "updatedAt": "2026-12-18",
+  "summary": "Pages scroll more smoothly, especially while Aira syncs your data.",
   "items": [
-    "On phones, search suggestions have more space above and on both sides, with less space between rows.",
-    "In desktop mode, maximized windows follow the pointer more closely when you drag down from an empty area of the tab bar."
+    "Sign-in and verification work more reliably on some websites.",
+    "You can use the media sniffer and video takeover independently. Tap “Deep scan” to find more media on a page.",
+    "If a sync is interrupted, Aira picks up pending changes the next time it syncs."
   ],
   "actionLabel": "View changelog"
 }

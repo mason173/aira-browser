@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.9.15 (1000608)
+
+2026-12-18
+
+Pages scroll more smoothly, especially while Aira syncs your data.
+
+- Sign-in and verification work more reliably on some websites.
+- You can use the media sniffer and video takeover independently. Tap “Deep scan” to find more media on a page.
+- If a sync is interrupted, Aira picks up pending changes the next time it syncs.
+
 ## 4.9.14 (1000606)
 
 2026-12-16

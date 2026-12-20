@@ -1,5 +1,5 @@
-export const APP_PREVIEW_VERSION_NAME: string = '4.9.14';
-export const APP_PREVIEW_VERSION_CODE: number = 1000606;
+export const APP_PREVIEW_VERSION_NAME: string = '4.9.15';
+export const APP_PREVIEW_VERSION_CODE: number = 1000608;
 export const APP_BUNDLE_NAME: string = 'org.aira.browser';
 export const APP_ICP_FILING_NUMBER: string = '浙ICP备2026038543号-2A';
 export const APP_ICP_FILING_QUERY_URL: string = 'https://beian.miit.gov.cn/';
