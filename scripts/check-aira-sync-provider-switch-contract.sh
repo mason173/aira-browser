@@ -129,8 +129,8 @@ if [ "${failures}" -eq 0 ]; then
     'mergeSnapshots[\s\S]*preserveUnselectedSection\(id, localSection, remoteSection, intent\)[\s\S]*preserveUnselectedSection[\s\S]*intent: PersonalizationSyncMergeIntent = '\''ordinary'\''[\s\S]*mergeConcurrentSection\(id, localContent, remoteContent, intent\)' \
     "unselected Personalization collections must retain Provider-switch live-preservation intent"
   require_pattern "${PERSONALIZATION_SERVICE_REL}" \
-    'const mergeIntent: PersonalizationSyncMergeIntent = options\.targetRemoteKind !== undefined &&[\s\S]*settings\.remoteKind !== '\''none'\'' && settings\.remoteKind !== activeProvider[\s\S]*\? '\''provider-switch'\''[\s\S]*: '\''ordinary'\''' \
-    "Personalization must reserve conservative merge for established cross-Provider switches"
+    "const switching = options\.targetRemoteKind !== undefined && settings\.remoteKind !== 'none'[\s\S]*settings\.remoteKind !== activeProvider[\s\S]*activeProvider === 'webdav' && options\.targetMergeIntent === 'provider-switch'[\s\S]*personalization\.providerSwitchPending === true[\s\S]*switching \|\| deferred \? 'provider-switch' : 'ordinary'" \
+    "Personalization must only protect established switches, including deferred merges and WebDAV replacements"
   require_pattern "${PERSONALIZATION_SERVICE_REL}" \
     'mergeRemoteHeads\(localBaseSnapshot, remoteState, config, mergeIntent\)[\s\S]*novelBookshelfSyncModule\.sync\([\s\S]*'\''active'\'',[\s\S]*mergeIntent' \
     "Personalization and its Novel companion must receive the same Provider-switch intent"
@@ -141,7 +141,7 @@ if [ "${failures}" -eq 0 ]; then
     'mergeConcurrentSection[\s\S]*intent: PersonalizationSyncMergeIntent = '\''ordinary'\''[\s\S]*return this\.mergeHomeShortcutsSection\(localSection, remoteSection, intent\)[\s\S]*return this\.mergeSearchSection\(localSection, remoteSection, intent\)' \
     "Personalization collection merges must receive explicit merge intent"
   require_pattern "${PERSONALIZATION_COLLECTION_REL}" \
-    'PersonalizationSyncCollectionMergeIntent = '\''ordinary'\'' \| '\''provider-switch'\''[\s\S]*const preservesLive = intent === '\''provider-switch'\'' && liveUpdatedAt > 0' \
+    'PersonalizationSyncCollectionMergeIntent = '\''ordinary'\'' \| '\''provider-switch'\''[\s\S]*const preservesLive = intent === '\''provider-switch'\'' && \(localItem !== undefined \|\| remoteItem !== undefined\)' \
     "Personalization collections must preserve a live value against an opposing switch tombstone"
   require_pattern "${NOVEL_MODULE_REL}" \
     'mergeIntent: NovelBookshelfSyncMergeIntent = '\''ordinary'\''[\s\S]*mergeRemoteHeads\([\s\S]*mergeIntent[\s\S]*mergeService\.merge\(aggregate\.snapshot, headSnapshots\[index\], intent\)' \

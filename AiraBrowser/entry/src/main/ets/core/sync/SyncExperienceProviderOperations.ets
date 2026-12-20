@@ -5,6 +5,7 @@ import {
 import { EntitlementDecision } from '../../common/models/MembershipModels';
 import {
   AiraBookmarkMergeSyncResult,
+  AiraDeferredSyncDomains,
   AiraBookmarkSyncFailure,
   AiraSyncProviderKind,
   AiraSyncRemoteKind,
@@ -18,16 +19,14 @@ import { MembershipFeature } from '../../features/membership/MembershipFeature';
 import { AiraBookmarkTargetMergeIntent, SyncService } from '../../services/sync/SyncService';
 import { PersonalizationSyncService } from '../../services/sync/PersonalizationSyncService';
 import { SyncExperienceProviderActivation } from './SyncExperienceProviderActivation';
-import { SyncActivationResult } from './SyncActivationModels';
+import { SyncActivationResult, SyncActivationWebdavSaveParams } from './SyncActivationModels';
 import { SyncExperienceAutomaticRuntime } from './SyncExperienceAutomaticRuntime';
-import { SyncRemoteStatusCoordinator } from './SyncRemoteStatusCoordinator';
 import { AIRA_DISTRIBUTION_CAPABILITY_OWNER } from '../../common/config/AiraDistributionCapabilityOwner';
 
 export type SyncExperienceProviderOutcomeType =
   | 'no-action'
   | 'configuration-required'
   | 'membership-required'
-  | 'provider-selection-confirmation-required'
   | 'provider-selected'
   | 'provider-selection-blocked'
   | 'additional-backup-enabled'
@@ -71,11 +70,7 @@ export interface SyncWebdavActivationOutcome {
   membershipDecision?: EntitlementDecision;
 }
 
-export interface SyncWebdavConfigurationParams {
-  endpoint: string;
-  username: string;
-  password: string;
-}
+export type SyncWebdavConfigurationParams = SyncActivationWebdavSaveParams;
 
 export class SyncExperienceProviderOperations {
   private syncService: SyncService;
@@ -83,22 +78,19 @@ export class SyncExperienceProviderOperations {
   private membershipFeature: MembershipFeature;
   private activation: SyncExperienceProviderActivation;
   private automaticRuntime: SyncExperienceAutomaticRuntime;
-  private remoteStatusCoordinator: SyncRemoteStatusCoordinator;
 
   constructor(
     syncService: SyncService,
     personalizationSyncService: PersonalizationSyncService,
     membershipFeature: MembershipFeature,
     activation: SyncExperienceProviderActivation,
-    automaticRuntime: SyncExperienceAutomaticRuntime,
-    remoteStatusCoordinator: SyncRemoteStatusCoordinator
+    automaticRuntime: SyncExperienceAutomaticRuntime
   ) {
     this.syncService = syncService;
     this.personalizationSyncService = personalizationSyncService;
     this.membershipFeature = membershipFeature;
     this.activation = activation;
     this.automaticRuntime = automaticRuntime;
-    this.remoteStatusCoordinator = remoteStatusCoordinator;
   }
 
   signInHuaweiAccount(): Promise<SyncActivationResult> {
@@ -129,66 +121,21 @@ export class SyncExperienceProviderOperations {
     });
   }
 
-  requestProviderSelection(remoteKind: AiraSyncProviderKind): Promise<SyncExperienceProviderOutcome> {
-    return this.runProviderTransition(async (): Promise<SyncExperienceProviderOutcome> => {
-      return this.requestProviderSelectionWithinTransition(remoteKind);
-    });
-  }
-
-  private async requestProviderSelectionWithinTransition(
-    remoteKind: AiraSyncProviderKind
-  ): Promise<SyncExperienceProviderOutcome> {
-    try {
-      const distributionOutcome = this.checkDistributionAccess(remoteKind, '选择同步方式');
-      if (distributionOutcome !== undefined) {
-        return distributionOutcome;
-      }
-      await this.syncService.initializeAiraSyncSettings();
-      let settings = this.syncService.getAiraSyncSettings();
-      if (settings.remoteKind === remoteKind) {
-        if (remoteKind === 'huawei_space') {
-          await this.syncService.checkHuaweiSpaceCapability();
-        }
-        return this.outcome('no-action', remoteKind, '当前设备已使用此同步方式。');
-      }
-      if (!this.isProviderConfigured(settings, remoteKind)) {
-        if (remoteKind === 'webdav' || remoteKind === 'self_hosted') {
-          return this.outcome('configuration-required', remoteKind, '请先完成同步方式配置。');
-        }
-        const activation = remoteKind === 'huawei_space'
-          ? await this.activation.signInHuaweiSpaceAccountOnly()
-          : await this.activation.signInHuaweiAccountOnly();
-        if (activation.type === 'failed') {
-          return this.activationFailure(remoteKind, activation);
-        }
-        settings = this.syncService.getAiraSyncSettings();
-      }
-      const accessOutcome = await this.checkProviderAccess(remoteKind, '选择同步方式');
-      if (accessOutcome !== undefined) {
-        return accessOutcome;
-      }
-      return this.outcome(
-        'provider-selection-confirmation-required',
-        remoteKind,
-        '会先合并已开启且目标支持的同步内容，完成后只修改当前设备的同步方式。'
-      );
-    } catch (error) {
-      return this.failure(remoteKind, '选择同步方式', error as Error);
-    }
-  }
-
   async selectProvider(
     remoteKind: AiraSyncProviderKind,
-    domains?: SyncExperienceProviderDomains
+    domains?: SyncExperienceProviderDomains,
+    expectedSource?: AiraSyncRemoteKind
   ): Promise<SyncExperienceProviderOutcome> {
     return this.runProviderTransition(async (): Promise<SyncExperienceProviderOutcome> => {
-      return this.selectProviderWithinTransition(remoteKind, domains);
+      return this.selectProviderWithinTransition(remoteKind, domains, expectedSource);
     });
   }
 
   private async selectProviderWithinTransition(
     remoteKind: AiraSyncProviderKind,
-    domains?: SyncExperienceProviderDomains
+    domains?: SyncExperienceProviderDomains,
+    expectedSource?: AiraSyncRemoteKind,
+    replacingWebdav: boolean = false
   ): Promise<SyncExperienceProviderOutcome> {
     let bookmarkSyncStarted = false;
     let bookmarkSyncCompleted = false;
@@ -198,9 +145,34 @@ export class SyncExperienceProviderOperations {
         return distributionOutcome;
       }
       await this.syncService.initializeAiraSyncSettings();
-      const settings = this.syncService.getAiraSyncSettings();
+      let settings = this.syncService.getAiraSyncSettings();
+      if (settings.remoteKind === remoteKind && !replacingWebdav) {
+        return this.outcome('no-action', remoteKind, '当前设备已使用此同步方式。');
+      }
+      if (expectedSource !== undefined && settings.remoteKind !== expectedSource) {
+        return this.outcome('provider-selection-blocked', remoteKind, '同步方式已经变化，请重新确认。');
+      }
+      if (!this.isProviderConfigured(settings, remoteKind) && expectedSource !== undefined &&
+        (remoteKind === 'huawei_space' || remoteKind === 'aira_cloud')) {
+        const activation = remoteKind === 'huawei_space'
+          ? await this.activation.signInHuaweiSpaceAccountOnly()
+          : await this.activation.signInHuaweiAccountOnly();
+        if (activation.type === 'failed') {
+          return this.activationFailure(remoteKind, activation);
+        }
+        settings = this.syncService.getAiraSyncSettings();
+        if (settings.remoteKind !== expectedSource) {
+          return this.outcome('provider-selection-blocked', remoteKind, '同步方式已经变化，请重新确认。');
+        }
+      }
       if (!this.isProviderConfigured(settings, remoteKind)) {
         return this.outcome('configuration-required', remoteKind, '请先完成同步方式配置。');
+      }
+      const selection = await this.automaticRuntime.loadProviderTransitionSelection(settings);
+      if (remoteKind === 'webdav' && settings.remoteKind !== 'none' && !settings.bookmarkSyncEnabled &&
+        !settings.personalizationSyncEnabled && selection.historySelected &&
+        !selection.bookmarkSelected && !selection.personalizationSelected) {
+        return this.outcome('provider-selection-blocked', remoteKind, 'WebDAV 不同步历史记录，请至少选择书签、主页收藏、小说书架或一项常用设置。');
       }
       const accessOutcome = await this.checkProviderAccess(remoteKind, '选择同步方式');
       if (accessOutcome !== undefined) {
@@ -221,8 +193,10 @@ export class SyncExperienceProviderOperations {
       const defersHuaweiBookmarkUpload = settings.bookmarkSyncEnabled === true &&
         settings.remoteKind === 'aira_cloud' &&
         remoteKind === 'huawei_space' && shouldSyncBookmarks;
+      const mergeIntent = replacingWebdav ? 'provider-switch'
+        : this.resolveBookmarkTargetMergeIntent(settings.remoteKind, remoteKind);
       if (shouldSyncPersonalization) {
-        const result = await this.personalizationSyncService.syncToProvider(remoteKind);
+        const result = await this.personalizationSyncService.syncToProvider(remoteKind, mergeIntent);
         if (!result.ok) {
           throw new Error(result.message);
         }
@@ -230,10 +204,7 @@ export class SyncExperienceProviderOperations {
       }
       if (shouldSyncBookmarks && !defersHuaweiBookmarkUpload) {
         bookmarkSyncStarted = true;
-        bookmarkResult = await this.syncService.syncBookmarksToProvider(
-          remoteKind,
-          this.resolveBookmarkTargetMergeIntent(settings.remoteKind, remoteKind)
-        );
+        bookmarkResult = await this.syncService.syncBookmarksToProvider(remoteKind, mergeIntent);
         if (bookmarkResult.blocked || bookmarkResult.conflictCount > 0) {
           return this.outcome('provider-selection-blocked', remoteKind, bookmarkResult.summary, bookmarkResult);
         }
@@ -254,21 +225,46 @@ export class SyncExperienceProviderOperations {
       }
       if (defersHuaweiBookmarkUpload) {
         await this.syncService.selectActiveProviderWithPendingBookmarkSync(remoteKind, 'aira_cloud');
-        this.automaticRuntime.schedulePendingBookmarkSync();
       } else {
-        await this.syncService.selectActiveProvider(remoteKind);
+        const deferred: AiraDeferredSyncDomains | undefined = selection.suspended &&
+          mergeIntent === 'provider-switch' ? {
+            bookmarks: selection.bookmarkSelected && !shouldSyncBookmarks,
+            personalization: selection.personalizationSelected && !shouldSyncPersonalization
+          } : undefined;
+        await this.syncService.selectActiveProvider(remoteKind, deferred);
       }
-      if (finishHistoryBinding) {
-        await this.automaticRuntime.finishHistoryProviderTransition();
-      }
-      if (remoteKind === 'webdav') {
-        await this.automaticRuntime.clearHistorySelectionForWebdav();
-      }
-      this.automaticRuntime.notifyHistoryProviderChanged();
-      if (remoteKind === 'aira_cloud') {
-        await this.membershipFeature.recordUsage(AIRA_FEATURE_CLOUD_SYNC);
-      }
+      // The active provider is durable now. Scheduling and account-state
+      // reconciliation can resume from the persisted selection on the next load.
       const messages: string[] = [];
+      let statusPending = false;
+      try {
+        if (defersHuaweiBookmarkUpload) {
+          this.automaticRuntime.schedulePendingBookmarkSync();
+        }
+        if (finishHistoryBinding) {
+          await this.automaticRuntime.finishHistoryProviderTransition();
+        }
+        if (remoteKind === 'webdav') {
+          await this.automaticRuntime.clearHistorySelectionForWebdav();
+        }
+      } catch (_error) {
+        statusPending = true;
+      }
+      try {
+        this.automaticRuntime.notifyHistoryProviderChanged();
+      } catch (_error) {
+        statusPending = true;
+      }
+      if (statusPending) {
+        messages.push('同步方式已更改，请重新打开同步页面确认状态。');
+      }
+      if (remoteKind === 'aira_cloud') {
+        try {
+          await this.membershipFeature.recordUsage(AIRA_FEATURE_CLOUD_SYNC);
+        } catch (_error) {
+          // Usage accounting does not change the committed provider.
+        }
+      }
       if (bookmarkResult !== undefined && bookmarkResult.summary.length > 0) {
         messages.push(bookmarkResult.summary);
       }
@@ -445,14 +441,13 @@ export class SyncExperienceProviderOperations {
   ): Promise<SyncWebdavActivationOutcome> {
     await this.syncService.initializeAiraSyncSettings();
     const previousSettings = this.syncService.getAiraSyncSettings();
-    const activeWebdav = role === 'active' && this.isActiveWebdav(previousSettings);
-    const additionalBackupWebdav = role === 'additional_backup' &&
-      (previousSettings.additionalBackupRemoteKinds ?? []).indexOf('webdav') >= 0;
+    const activeWebdav = previousSettings.remoteKind === 'webdav';
+    const hasWebdavBackup = (previousSettings.additionalBackupRemoteKinds ?? []).indexOf('webdav') >= 0;
     const sourceChanged = this.hasWebdavSourceChanged(previousSettings.webdav, params);
     const credentialsChanged = previousSettings.webdav.password !== params.password;
-    const replacesActiveWebdav = activeWebdav && sourceChanged;
-    const updatesActiveCredentials = activeWebdav && !sourceChanged && credentialsChanged;
-    const reconfiguresAdditionalBackup = additionalBackupWebdav && (sourceChanged || credentialsChanged);
+    if (activeWebdav && role === 'additional_backup') {
+      return { type: 'failed', title: 'WebDAV', message: '当前同步方式已经是 WebDAV，无需再设额外备份。' };
+    }
     if (role === 'active') {
       const decision = await this.membershipFeature.canUse(AIRA_FEATURE_WEBDAV_SYNC, {
         dataScope: 'profile_persistent',
@@ -467,97 +462,57 @@ export class SyncExperienceProviderOperations {
         };
       }
     }
-    if (replacesActiveWebdav || updatesActiveCredentials || reconfiguresAdditionalBackup) {
-      try {
-        await this.syncService.testAiraWebdavConnectionForConfig(
-          params.endpoint,
-          params.username,
-          params.password
-        );
-      } catch (_error) {
-        return {
-          type: 'failed',
-          title: 'WebDAV 连接失败',
-          message: '无法连接新的 WebDAV 服务商，请检查地址、账号密码和网络后再试。'
-        };
-      }
-    }
-    const result = await this.activation.saveWebdavConfig({
-      endpoint: params.endpoint,
-      username: params.username,
-      password: params.password
-    });
-    if (updatesActiveCredentials && result.type === 'saved') {
-      await this.remoteStatusCoordinator.readAndCache('webdav').catch((_error: Error): void => {
-      });
-      return {
-        type: 'activation-completed',
-        title: 'WebDAV 凭据已更新',
-        message: '新的账号凭据已验证并保存，同步方式没有改变。'
-      };
-    }
-    if (activeWebdav && !replacesActiveWebdav && result.type === 'saved') {
+    if (activeWebdav && !sourceChanged && !credentialsChanged) {
       return {
         type: 'activation-completed',
         title: 'WebDAV 配置未更改',
         message: '当前 WebDAV 服务商和账号配置仍在使用。'
       };
     }
-    if (replacesActiveWebdav && result.type === 'saved') {
-      const transition = await this.selectProviderWithinTransition('webdav');
-      const outcome = this.toWebdavActiveOutcome(transition);
-      if (outcome.type === 'activation-completed') {
-        await this.remoteStatusCoordinator.readAndCache('webdav').catch((_error: Error): void => {
-        });
-        return {
-          type: 'activation-completed',
-          title: 'WebDAV 服务商已更换',
-          message: '书签、主页收藏、小说书架和已开启的常用设置已经在新的 WebDAV 服务商完成准备。'
-        };
-      }
-      const restored = await this.restorePreviousWebdav(previousSettings);
-      if (!restored) {
-        return {
-          type: 'failed',
-          title: '更换服务商未完成',
-          message: '新服务商没有完成同步准备，请重新打开 WebDAV 设置确认当前配置。'
-        };
-      }
+    // A suspended setup has no domain merge to detect an unreachable target.
+    try {
+      await this.syncService.testAiraWebdavConnectionForConfig(params.endpoint, params.username, params.password);
+    } catch (_error) {
       return {
-        type: outcome.type,
-        title: '服务商未更改',
-        message: `${outcome.message} 当前仍继续使用原来的 WebDAV 服务商。`,
-        membershipDecision: outcome.membershipDecision
+        type: 'failed',
+        title: 'WebDAV 连接失败',
+        message: '无法连接新的 WebDAV 服务商，请检查地址、账号密码和网络后再试。'
       };
     }
-    if (reconfiguresAdditionalBackup && result.type === 'saved') {
-      const outcome = await this.handleWebdavActivationResultWithinTransition(role, result);
-      if (outcome.type === 'additional-backup-enabled') {
-        return outcome;
+    if ((activeWebdav && !sourceChanged) ||
+      (configureOnly && role === 'active' && !activeWebdav && !hasWebdavBackup)) {
+      const result = await this.activation.saveWebdavConfig(params);
+      if (result.type !== 'saved') {
+        return { type: 'failed', title: result.title, message: result.message };
       }
-      const restored = await this.restorePreviousWebdav(previousSettings);
-      if (!restored) {
-        return {
-          type: 'failed',
-          title: '额外备份位置未更新',
-          message: '新的 WebDAV 备份位置没有完成初始化，请重新打开设置确认当前配置。'
-        };
+      if (!activeWebdav) {
+        return { type: 'configuration-saved', title: result.title, message: result.message };
       }
       return {
-        type: outcome.type,
-        title: '额外备份位置未更改',
-        message: `${outcome.message} 当前仍继续使用原来的 WebDAV 额外备份位置。`,
-        membershipDecision: outcome.membershipDecision
+        type: 'activation-completed',
+        title: 'WebDAV 凭据已更新',
+        message: '新的账号凭据已验证并保存，同步方式没有改变。'
       };
     }
-    if (configureOnly && role === 'active' && result.type === 'saved') {
-      return {
-        type: 'configuration-saved',
-        title: result.title,
-        message: result.message
-      };
+    // A primary and a backup share one WebDAV address. Do not publish the
+    // candidate to either role until the target merge or backup has succeeded.
+    try {
+      return await this.syncService.runWithWebdavCandidate<SyncWebdavActivationOutcome>(
+        params.endpoint, params.username, params.password, async (): Promise<SyncWebdavActivationOutcome> => {
+          if (activeWebdav) {
+            const transition = await this.selectProviderWithinTransition('webdav', undefined, 'webdav', true);
+            const outcome = this.toWebdavActiveOutcome(transition);
+            if (outcome.type === 'activation-completed') {
+              outcome.title = 'WebDAV 服务商已更换';
+            }
+            return outcome;
+          }
+          return this.handleWebdavActivationResultWithinTransition(role);
+        }
+      );
+    } catch (error) {
+      return { type: 'failed', title: 'WebDAV', message: this.stringifyError(error as Error) };
     }
-    return this.handleWebdavActivationResultWithinTransition(role, result);
   }
 
   deactivateWebdav(): Promise<SyncWebdavActivationOutcome> {
@@ -597,36 +552,26 @@ export class SyncExperienceProviderOperations {
   }
 
   private async handleWebdavActivationResultWithinTransition(
-    role: SyncWebdavTargetRole,
-    result: SyncActivationResult
+    role: SyncWebdavTargetRole
   ): Promise<SyncWebdavActivationOutcome> {
-    if (result.type !== 'saved') {
-      return {
-        type: 'failed',
-        title: result.title,
-        message: result.message
-      };
-    }
     if (role === 'additional_backup') {
       return this.toWebdavAdditionalBackupOutcome(
         await this.setAdditionalBackupEnabledWithinTransition('webdav', true)
       );
     }
-    const outcome = this.toWebdavActiveOutcome(
+    if (this.syncService.getAiraSyncSettings().remoteKind !== 'none') {
+      return this.toWebdavActiveOutcome(await this.selectProviderWithinTransition('webdav'));
+    }
+    return this.toWebdavActiveOutcome(
       await this.activateBookmarkDomainWithProviderWithinTransition('webdav')
     );
-    if (outcome.type === 'activation-completed') {
-      await this.remoteStatusCoordinator.readAndCache('webdav').catch((_error: Error): void => {
-      });
-    }
-    return outcome;
   }
 
   private toWebdavActiveOutcome(outcome: SyncExperienceProviderOutcome): SyncWebdavActivationOutcome {
     if (outcome.type === 'bookmark-domain-enabled' || outcome.type === 'provider-selected' || outcome.type === 'no-action') {
       return {
         type: 'activation-completed',
-        title: 'WebDAV 书签同步已开启',
+        title: outcome.type === 'provider-selected' ? 'WebDAV 同步已开启' : 'WebDAV 书签同步已开启',
         message: outcome.message
       };
     }
@@ -658,33 +603,12 @@ export class SyncExperienceProviderOperations {
     };
   }
 
-  private isActiveWebdav(settings: AiraSyncSettings): boolean {
-    return settings.remoteKind === 'webdav';
-  }
-
   private hasWebdavSourceChanged(
     current: AiraSyncWebdavConfig,
     candidate: SyncWebdavConfigurationParams
   ): boolean {
     return this.normalizeEndpoint(current.endpoint) !== this.normalizeEndpoint(candidate.endpoint) ||
       current.username.trim() !== candidate.username.trim();
-  }
-
-  private async restorePreviousWebdav(settings: AiraSyncSettings): Promise<boolean> {
-    try {
-      const previous = settings.webdav;
-      await this.syncService.saveAiraWebdavConfig(
-        previous.endpoint,
-        previous.username,
-        previous.password
-      );
-      if (previous.remoteStatusCache !== null) {
-        await this.syncService.saveAiraRemoteStatusCacheForKind('webdav', previous.remoteStatusCache);
-      }
-      return true;
-    } catch (_error) {
-      return false;
-    }
   }
 
   private normalizeEndpoint(endpoint: string): string {

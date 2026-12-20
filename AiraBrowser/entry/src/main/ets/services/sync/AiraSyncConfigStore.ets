@@ -8,6 +8,7 @@ import {
   AiraBookmarkSyncFailureStage,
   AiraBookmarkHistoryDescriptor,
   AiraBookmarkSyncRemoteObservation,
+  AiraDeferredSyncDomains,
   AiraSyncDomainRuntimeState,
   AiraSyncBaselineRecord,
   AiraSyncDomainId,
@@ -19,6 +20,7 @@ import {
   AiraSyncRemoteStatusCache,
   AiraSyncSettings,
   AiraSyncSnapshot,
+  AiraSyncWebdavConfig,
   buildAiraHuaweiSpaceRemoteStatusProviderKey,
   buildAiraPersonalServerRemoteStatusProviderKey,
   buildAiraWebdavRemoteStatusProviderKey,
@@ -99,6 +101,13 @@ export interface AiraSyncConfigStorageAdapter {
   writeBaseline(record: AiraSyncBaselineRecord): Promise<void>;
 }
 
+interface WebdavCandidate {
+  config: AiraSyncWebdavConfig;
+  state: AiraSyncProviderRuntimeState;
+}
+
+type WebdavMutation = 'unrelated' | 'stage' | 'commit';
+
 export class AiraSyncConfigStore {
   private storageAdapter: AiraSyncConfigStorageAdapter;
   private cachedSettings: AiraSyncSettings = createDefaultAiraSyncSettings();
@@ -106,12 +115,27 @@ export class AiraSyncConfigStore {
   private initializationPromise?: Promise<AiraSyncSettings>;
   private initialized: boolean = false;
   private mutationTail: Promise<void> = Promise.resolve();
+  private webdavCandidate?: WebdavCandidate;
 
   constructor(storageAdapter: AiraSyncConfigStorageAdapter) {
     this.storageAdapter = storageAdapter;
   }
 
   getSettings(): AiraSyncSettings {
+    const candidate = this.webdavCandidate;
+    if (candidate === undefined) {
+      return this.cachedSettings;
+    }
+    // Overlay only the candidate's fields on the latest durable settings. A
+    // pending edit or another provider's update can arrive during the probe.
+    const view = this.normalizeSettings(this.cachedSettings);
+    view.webdav = candidate.config;
+    view.providerStates = view.providerStates.map((state: AiraSyncProviderRuntimeState): AiraSyncProviderRuntimeState =>
+      state.remoteKind === 'webdav' ? candidate.state : state);
+    return view;
+  }
+
+  getCommittedSettings(): AiraSyncSettings {
     return this.cachedSettings;
   }
 
@@ -170,26 +194,94 @@ export class AiraSyncConfigStore {
       pendingBookmarkProviderSwitchFrom: settings.pendingBookmarkProviderSwitchFrom ??
         this.cachedSettings.pendingBookmarkProviderSwitchFrom ?? 'none'
     });
-    await this.storageAdapter.writeSettings(normalized);
+    try {
+      await this.storageAdapter.writeSettings(normalized);
+    } catch (error) {
+      // putSync can update the preferences cache before flush fails. Restore
+      // the last committed selection before another write can flush it.
+      await this.storageAdapter.writeSettings(this.cachedSettings);
+      throw error as Error;
+    }
     this.cachedSettings = normalized;
     this.initialized = true;
     return normalized;
   }
 
-  private mutateSettings(
-    updater: (settings: AiraSyncSettings) => AiraSyncSettings
-  ): Promise<AiraSyncSettings> {
-    const mutation = this.mutationTail.then(async (): Promise<AiraSyncSettings> => {
+  private enqueueMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const mutation = this.mutationTail.then(async (): Promise<T> => {
       await this.initializeForMutation();
-      const current = this.cachedSettings;
-      const next = updater(current);
-      return next === current ? current : this.saveSettingsUnlocked(next);
+      return operation();
     });
     this.mutationTail = mutation.then(
       (): void => {},
       (): void => {}
     );
     return mutation;
+  }
+
+  private mutateSettings(
+    updater: (settings: AiraSyncSettings) => AiraSyncSettings,
+    webdav: WebdavMutation = 'unrelated'
+  ): Promise<AiraSyncSettings> {
+    return this.enqueueMutation<AiraSyncSettings>(async (): Promise<AiraSyncSettings> => {
+      const candidate = webdav === 'unrelated' ? undefined : this.webdavCandidate;
+      const current = candidate === undefined ? this.cachedSettings : this.getSettings();
+      const next = updater(current);
+      if (next === current) {
+        return current;
+      }
+      if (candidate === undefined) {
+        return this.saveSettingsUnlocked(next);
+      }
+      if (webdav === 'stage') {
+        candidate.config = next.webdav;
+        candidate.state = this.resolveProviderRuntimeStateForSettings(next, 'webdav');
+        return this.getSettings();
+      }
+      const saved = await this.saveSettingsUnlocked(next);
+      this.webdavCandidate = undefined;
+      return saved;
+    });
+  }
+
+  // The caller serializes provider transitions. Never hold the mutation queue
+  // over prepare(): it writes progress and selects the primary or backup itself.
+  async runWithWebdavCandidate<T>(
+    endpoint: string,
+    username: string,
+    password: string,
+    prepare: () => Promise<T>
+  ): Promise<T> {
+    const candidate = await this.enqueueMutation<WebdavCandidate>(async (): Promise<WebdavCandidate> => {
+      if (this.webdavCandidate !== undefined) {
+        throw new Error('WebDAV 配置正在验证，请稍后再试。');
+      }
+      if (!endpoint.trim() || !username.trim() || !password) {
+        throw new Error('请填写 WebDAV 地址、用户名和密码。');
+      }
+      const sameSource = this.buildWebdavProviderId(endpoint, username) === this.resolveProviderId('webdav');
+      const initial = sameSource ? this.cachedSettings : this.defaultSettings;
+      const pending: WebdavCandidate = {
+        config: {
+          endpoint: endpoint.trim(),
+          username: username.trim(),
+          password: password,
+          remoteStatusCache: initial.webdav.remoteStatusCache
+        },
+        state: this.resolveProviderRuntimeStateForSettings(initial, 'webdav')
+      };
+      this.webdavCandidate = pending;
+      return pending;
+    });
+    try {
+      return await prepare();
+    } finally {
+      await this.enqueueMutation<void>(async (): Promise<void> => {
+        if (this.webdavCandidate === candidate) {
+          this.webdavCandidate = undefined;
+        }
+      });
+    }
   }
 
   async markBookmarkSyncPending(changedAt: number = Date.now()): Promise<AiraSyncSettings> {
@@ -402,12 +494,17 @@ export class AiraSyncConfigStore {
         return settings;
       }
       const previousHuaweiState = this.resolveProviderRuntimeStateForSettings(settings, 'huawei_space');
+      const reset = createAiraSyncDomainRuntimeState();
+      if (previousHuaweiState.bookmark.providerSwitchPending === true) {
+        reset.providerIdentity = previousHuaweiState.bookmark.providerIdentity;
+        reset.providerSwitchPending = true;
+      }
       const providerStates = (settings.providerStates ?? []).filter((state: AiraSyncProviderRuntimeState): boolean => {
         return state.remoteKind !== 'huawei_space';
       });
       providerStates.push({
         remoteKind: 'huawei_space',
-        bookmark: activeHuaweiBookmark ? createAiraSyncDomainRuntimeState() : previousHuaweiState.bookmark,
+        bookmark: activeHuaweiBookmark ? reset : previousHuaweiState.bookmark,
         personalization: previousHuaweiState.personalization,
         bookmarkBackup: huaweiBookmarkBackup
           ? createAiraSyncDomainRuntimeState()
@@ -507,7 +604,7 @@ export class AiraSyncConfigStore {
       pendingBookmarkSyncAt: settings.pendingBookmarkSyncAt,
       pendingBookmarkProviderSwitchFrom: settings.pendingBookmarkProviderSwitchFrom
       };
-    });
+    }, remoteKind === 'webdav' && enabled ? 'commit' : 'unrelated');
   }
 
   async saveProviderRuntimeState(
@@ -534,7 +631,7 @@ export class AiraSyncConfigStore {
         failure,
         now
       );
-    });
+    }, remoteKind === 'webdav' ? 'stage' : 'unrelated');
   }
 
   async saveBookmarkSyncCompletion(
@@ -566,7 +663,7 @@ export class AiraSyncConfigStore {
         checkedAt: now
       };
       return this.buildSettingsWithRemoteStatusCache(runtimeSettings, remoteKind, cache, now);
-    });
+    }, remoteKind === 'webdav' ? 'stage' : 'unrelated');
   }
 
   saveBookmarkBlockedState(
@@ -586,8 +683,11 @@ export class AiraSyncConfigStore {
     );
   }
 
-  async setActiveRemoteKind(remoteKind: AiraSyncRemoteKind): Promise<AiraSyncSettings> {
-    return this.setActiveRemoteKindInternal(remoteKind, undefined, 'none');
+  async setActiveRemoteKind(
+    remoteKind: AiraSyncRemoteKind,
+    deferred?: AiraDeferredSyncDomains
+  ): Promise<AiraSyncSettings> {
+    return this.setActiveRemoteKindInternal(remoteKind, undefined, 'none', deferred);
   }
 
   async setActiveRemoteKindWithPendingBookmarkSync(
@@ -605,7 +705,8 @@ export class AiraSyncConfigStore {
   private setActiveRemoteKindInternal(
     remoteKind: AiraSyncRemoteKind,
     pendingBookmarkSyncAt?: number,
-    providerSwitchFrom: AiraSyncRemoteKind = 'none'
+    providerSwitchFrom: AiraSyncRemoteKind = 'none',
+    deferred?: AiraDeferredSyncDomains
   ): Promise<AiraSyncSettings> {
     return this.mutateSettings((settings: AiraSyncSettings): AiraSyncSettings => {
       if (remoteKind !== 'aira_cloud' && remoteKind !== 'webdav' && remoteKind !== 'huawei_space' &&
@@ -642,6 +743,9 @@ export class AiraSyncConfigStore {
           ? providerSwitchFrom
           : 'none'
       };
+      if (deferred?.bookmarks || deferred?.personalization) {
+        nextSettings.providerStates = this.normalizeProviderStates(settings.providerStates, nextSettings, deferred);
+      }
       if (pendingBookmarkSyncAt === undefined || remoteKind !== 'huawei_space') {
         return nextSettings;
       }
@@ -657,7 +761,7 @@ export class AiraSyncConfigStore {
         undefined,
         now
       );
-    });
+    }, remoteKind === 'webdav' && pendingBookmarkSyncAt === undefined ? 'commit' : 'unrelated');
   }
 
   async deactivateCurrentSync(): Promise<AiraSyncSettings> {
@@ -726,6 +830,9 @@ export class AiraSyncConfigStore {
     password: string
   ): Promise<AiraSyncSettings> {
     return this.mutateSettings((settings: AiraSyncSettings): AiraSyncSettings => {
+      if (this.webdavCandidate !== undefined) {
+        throw new Error('WebDAV 配置正在验证，请稍后再试。');
+      }
       const normalizedEndpoint = endpoint.trim();
       const resolvedRootPath = AIRA_SYNC_DEFAULT_ROOT;
       const webdavCache = settings.webdav.remoteStatusCache !== null &&
@@ -1036,13 +1143,13 @@ export class AiraSyncConfigStore {
     remoteKind: AiraSyncProviderKind,
     domain: AiraSyncRuntimeDomainId
   ): string {
-    return this.buildProviderRuntimeIdentity(this.cachedSettings, remoteKind, domain);
+    return this.buildProviderRuntimeIdentity(this.getSettings(), remoteKind, domain);
   }
 
   // A provider transition may intentionally target a different provider. Compare the captured
   // selection and the target separately so a late worker result cannot cross accounts.
   isPersonalizationTargetCurrent(settings: AiraSyncSettings, target: AiraSyncProviderKind): boolean {
-    const current = this.cachedSettings;
+    const current = this.getSettings();
     if (settings.remoteKind !== current.remoteKind || settings.sourceId !== current.sourceId ||
       settings.personalizationSyncEnabled !== current.personalizationSyncEnabled ||
       resolveAiraHuaweiAccountIdentity(settings.huaweiCloud, settings.huaweiSpace).uid !==
@@ -1083,8 +1190,11 @@ export class AiraSyncConfigStore {
     cache: AiraSyncRemoteStatusCache
   ): Promise<AiraSyncSettings> {
     return this.mutateSettings((settings: AiraSyncSettings): AiraSyncSettings => {
+      if (remoteKind === 'webdav' && cache.providerKey !== this.buildRemoteStatusProviderKey(settings, remoteKind)) {
+        return settings;
+      }
       return this.buildSettingsWithRemoteStatusCache(settings, remoteKind, cache, Date.now());
-    });
+    }, remoteKind === 'webdav' ? 'stage' : 'unrelated');
   }
 
   private buildSettingsWithProviderRuntimeState(
@@ -1120,6 +1230,9 @@ export class AiraSyncConfigStore {
       failureDetail: health === 'healthy' ? '' : (failure?.safeDetail.trim() ?? ''),
       blocked: health === 'healthy' ? false : (blocked ?? previousDomain.blocked)
     };
+    if (!successful && previousDomain.providerSwitchPending === true) {
+      nextDomain.providerSwitchPending = true;
+    }
     states.push({
       remoteKind: remoteKind,
       bookmark: domain === 'bookmark' ? nextDomain : previous.bookmark,
@@ -1244,17 +1357,13 @@ export class AiraSyncConfigStore {
       settings.additionalBackupIntervalDays
     );
     const additionalBackupEnabled = additionalBackupRemoteKinds.length > 0 && settings.additionalBackupEnabled === true;
-    return {
+    const normalized: AiraSyncSettings = {
       sourceId: sourceId,
       bookmarkGenerationInitializedAt: this.normalizeTimestamp(settings.bookmarkGenerationInitializedAt),
       remoteKind: remoteKind,
       bookmarkSyncEnabled: bookmarkSyncEnabled,
       personalizationSyncEnabled: personalizationSyncEnabled,
-      providerStates: this.normalizeProviderStates(
-        settings.providerStates,
-        huaweiIdentity.uid,
-        huaweiSpaceDatabaseName
-      ),
+      providerStates: [],
       additionalBackupEnabled: additionalBackupEnabled,
       additionalBackupRemoteKinds: additionalBackupRemoteKinds,
       additionalBackupIntervalDays: additionalBackupIntervalDays,
@@ -1298,6 +1407,8 @@ export class AiraSyncConfigStore {
         : 0,
       pendingBookmarkProviderSwitchFrom: this.normalizePendingBookmarkProviderSwitchFrom(settings)
     };
+    normalized.providerStates = this.normalizeProviderStates(settings.providerStates, normalized);
+    return normalized;
   }
 
   private normalizePendingBookmarkProviderSwitchFrom(settings: AiraSyncSettings): AiraSyncRemoteKind {
@@ -1359,8 +1470,8 @@ export class AiraSyncConfigStore {
 
   private normalizeProviderStates(
     values: AiraSyncProviderRuntimeState[] | undefined,
-    huaweiSpaceUid: string,
-    huaweiSpaceDatabaseName: string
+    settings: AiraSyncSettings,
+    deferred?: AiraDeferredSyncDomains
   ): AiraSyncProviderRuntimeState[] {
     const kinds: AiraSyncProviderKind[] = ['huawei_space', 'webdav', 'aira_cloud', 'self_hosted'];
     return kinds.map((remoteKind: AiraSyncProviderKind): AiraSyncProviderRuntimeState => {
@@ -1369,8 +1480,10 @@ export class AiraSyncConfigStore {
         : undefined;
       const normalized: AiraSyncProviderRuntimeState = {
         remoteKind: remoteKind,
-        bookmark: this.normalizeDomainRuntimeState(value?.bookmark),
-        personalization: this.normalizeDomainRuntimeState(value?.personalization),
+        bookmark: this.normalizePrimaryDomain(value?.bookmark, settings, remoteKind, 'bookmark',
+          settings.remoteKind === remoteKind && deferred?.bookmarks === true),
+        personalization: this.normalizePrimaryDomain(value?.personalization, settings, remoteKind, 'personalization',
+          settings.remoteKind === remoteKind && deferred?.personalization === true),
         bookmarkBackup: this.normalizeDomainRuntimeState(value?.bookmarkBackup),
         personalizationBackup: this.normalizeDomainRuntimeState(value?.personalizationBackup)
       };
@@ -1379,11 +1492,7 @@ export class AiraSyncConfigStore {
       }
       normalized.bookmark = this.retainDomainRuntimeStateForIdentity(
         normalized.bookmark,
-        this.buildHuaweiSpaceRuntimeIdentity(
-          huaweiSpaceUid,
-          huaweiSpaceDatabaseName,
-          'bookmark'
-        )
+        this.buildProviderRuntimeIdentity(settings, remoteKind, 'bookmark')
       );
       // Reopen only known transient failures retained for this identity. Never infer
       // retryability from a stage code shared with quota, conflict and validation failures.
@@ -1398,14 +1507,33 @@ export class AiraSyncConfigStore {
       }
       normalized.bookmarkBackup = this.retainDomainRuntimeStateForIdentity(
         normalized.bookmarkBackup,
-        this.buildHuaweiSpaceRuntimeIdentity(
-          huaweiSpaceUid,
-          huaweiSpaceDatabaseName,
-          'bookmark_backup'
-        )
+        this.buildProviderRuntimeIdentity(settings, remoteKind, 'bookmark_backup')
       );
       return normalized;
     });
+  }
+
+  // A paused switch has no successful revision yet. Bind the first merge to
+  // the target identity, not to a provider label that can later be reconfigured.
+  private normalizePrimaryDomain(
+    value: AiraSyncDomainRuntimeState | undefined,
+    settings: AiraSyncSettings,
+    remoteKind: AiraSyncProviderKind,
+    domain: 'bookmark' | 'personalization',
+    deferred: boolean
+  ): AiraSyncDomainRuntimeState {
+    const state = this.normalizeDomainRuntimeState(value);
+    if (!deferred && value?.providerSwitchPending !== true) {
+      return state;
+    }
+    const identity = this.buildProviderRuntimeIdentity(settings, remoteKind, domain);
+    if (!deferred && state.providerIdentity !== identity) {
+      return state;
+    }
+    const pending = this.retainDomainRuntimeStateForIdentity(state, identity);
+    pending.providerIdentity = identity;
+    pending.providerSwitchPending = true;
+    return pending;
   }
 
   private retainDomainRuntimeStateForIdentity(
@@ -1644,7 +1772,7 @@ export class AiraSyncConfigStore {
   }
 
   private resolveProviderId(remoteKind: AiraSyncRemoteKind): string {
-    return this.resolveProviderIdForSettings(this.cachedSettings, remoteKind);
+    return this.resolveProviderIdForSettings(this.getSettings(), remoteKind);
   }
 
   private resolveProviderIdForSettings(settings: AiraSyncSettings, remoteKind: AiraSyncRemoteKind): string {

@@ -18,7 +18,7 @@ const discovery = { ok: true, product: 'aira-personal-server', instanceId: 'test
 const response = (status, body, redirects = 0) => ({ responseCode: status, result: body,
   connectionExtraInfo: { redirectCount: redirects } });
 
-function pair(responses) {
+function pair(responses, activeInstanceId = '') {
   class Request {
     async request(url) {
       const next = responses.shift();
@@ -37,7 +37,7 @@ function pair(responses) {
   const exports = {};
   vm.runInNewContext(code, { exports, require: key => dependencies[key] ?? {},
     $r: (key, ...args) => strings.get(key).replace(/%(\d+)\$[ds]/g, (_, index) => String(args[index - 1])) });
-  return exports.AIRA_PERSONAL_SERVER_INSTANCE_SERVICE.pair('http://sync.example/base', '123', 'phone');
+  return exports.AIRA_PERSONAL_SERVER_INSTANCE_SERVICE.pair('http://sync.example/base', '123', 'phone', 'Aira HarmonyOS', activeInstanceId);
 }
 
 test('reports the specific path for discovery and pairing failures', async () => {
@@ -60,4 +60,10 @@ test('distinguishes followed redirects and loops while accepting valid redirecte
     ok: true, instanceId: 'test', token: 'test-token', deviceId: 'phone', credentialId: 'test-credential'
   }))]);
   assert.equal(paired.config.credentialId, 'test-credential');
+});
+
+test('an active server cannot be silently replaced and a refused switch does not spend a pairing code', async () => {
+  const responses = [response(200, JSON.stringify(discovery)), response(500, '')];
+  await assert.rejects(pair(responses, 'another-instance'), /Disconnect/);
+  assert.equal(responses.length, 1);
 });

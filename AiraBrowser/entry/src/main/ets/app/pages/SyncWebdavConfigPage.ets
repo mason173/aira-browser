@@ -551,7 +551,7 @@ struct SyncWebdavConfigPage {
       password: this.password
     };
     if (this.activateExperienceAfterSave && this.syncTargetRole === 'active') {
-      this.updateSyncFloatingStep(localizeSettingsCopy('正在开启同步'), localizeSettingsCopy('正在保存配置并开启书签和全部常用设置'), 72);
+      this.updateSyncFloatingStep(localizeSettingsCopy('正在开启同步'), $r('app.string.settings_sync_changing_detail'), 72);
       sharedSyncExperienceCoordinator.configureWebdavAndActivate(configuration)
         .then((outcome: SyncExperienceActionOutcome) => {
           this.renderExperienceActivationOutcome(outcome);

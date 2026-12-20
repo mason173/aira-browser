@@ -4,50 +4,10 @@
 // Execute the production Provider operation and History transition with controlled
 // transport results. No Huawei account, device, or production endpoint is used.
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
 const { test } = require('node:test');
-const ts = require('./lib/deveco-typescript.cjs');
-const root = path.resolve(__dirname, '../AiraBrowser/entry/src/main/ets');
-const modules = new Map();
-
-function load(relativePath) {
-  if (modules.has(relativePath)) return modules.get(relativePath);
-  const filename = path.join(root, relativePath);
-  const module = { exports: {} };
-  const code = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-    fileName: filename
-  }).outputText;
-  vm.runInNewContext(code, {
-    module, exports: module.exports, Error,
-    require(name) {
-      if (name === '@kit.PerformanceAnalysisKit') {
-        return { hilog: { warn() {} } };
-      }
-      if (name.endsWith('/AiraDistributionCapabilityOwner')) {
-        return { AIRA_DISTRIBUTION_CAPABILITY_OWNER: { isAvailable: () => true } };
-      }
-      if (name.endsWith('/HistorySyncService')) {
-        return {
-          resolveHistorySyncProviderKind: (provider) =>
-            ['aira_cloud', 'huawei_space', 'self_hosted'].includes(provider) ? provider : undefined
-        };
-      }
-      if (name.endsWith('/AiraSyncModels') || name.endsWith('/MembershipFeatureKeys')) {
-        return load(path.relative(root, path.resolve(path.dirname(filename), `${name}.ets`)));
-      }
-      // All other dependencies are outside this orchestration test's execution path.
-      return new Proxy({}, { get(_target, key) { throw new Error(`Unexpected dependency: ${name}.${String(key)}`); } });
-    }
-  }, { filename });
-  modules.set(relativePath, module.exports);
-  return module.exports;
-}
-
-const { SyncExperienceAutomaticRuntime } = load('core/sync/SyncExperienceAutomaticRuntime.ets');
-const { SyncExperienceProviderOperations } = load('core/sync/SyncExperienceProviderOperations.ets');
+const { load } = require('./lib/sync-scenario-loader.cjs');
+const { SyncExperienceAutomaticRuntime } = load('core/sync/SyncExperienceAutomaticRuntime');
+const { SyncExperienceProviderOperations } = load('core/sync/SyncExperienceProviderOperations');
 const sourceError = '华为云空间历史记录同步不可用，请确认系统云空间同步已开启。';
 
 function result(ok, message) {
@@ -55,7 +15,7 @@ function result(ok, message) {
 }
 
 function scenario({ source = 'huawei_space', target = 'aira_cloud', sourceFails = true,
-  sourceThrows = false, targetFails = false, historySelected = true } = {}) {
+  sourceThrows = false, targetFails = false, historySelected = true, suspended = false } = {}) {
   const calls = [];
   const settings = {
     remoteKind: source, bookmarkSyncEnabled: true, personalizationSyncEnabled: true,
@@ -71,7 +31,8 @@ function scenario({ source = 'huawei_space', target = 'aira_cloud', sourceFails 
   let bound = false;
   const runtime = Object.create(SyncExperienceAutomaticRuntime.prototype);
   runtime.experienceStateStore = {
-    getState: () => ({ historySelected }),
+    initialize: async () => ({ historySelected, suspended }),
+    getState: () => ({ historySelected, suspended }),
     async stageHistoryBinding(provider, accountUid) {
       assert.equal(provider, target);
       assert.equal(accountUid, target === 'self_hosted' ? 'private-instance' : 'same-account');
@@ -132,7 +93,7 @@ function scenario({ source = 'huawei_space', target = 'aira_cloud', sourceFails 
   };
   const operations = new SyncExperienceProviderOperations(syncService, {
     async syncToProvider() { calls.push('personalization'); return result(true, '个性化已同步'); }
-  }, { async canUse() { return { allowed: true }; }, async recordUsage() {} }, {}, runtime, {});
+  }, { async canUse() { return { allowed: true }; }, async recordUsage() {} }, {}, runtime);
   return { calls, settings, local, oldRemote, targetRemote, isBound: () => bound,
     run: () => operations.selectProvider(target) };
 }
@@ -211,3 +172,14 @@ for (const [source, target] of [['huawei_space', 'self_hosted'], ['self_hosted',
     assert.equal(failed.isBound(), false);
   });
 }
+
+test('a suspended switch prepares only the history binding without exchanging visits', async () => {
+  for (const target of ['self_hosted', 'aira_cloud']) {
+    const s = scenario({ suspended: true, target });
+    s.settings.bookmarkSyncEnabled = s.settings.personalizationSyncEnabled = false;
+    assert.equal((await s.run()).type, 'provider-selected');
+    assert.equal(s.calls.some(call => call.includes('_transition')), false);
+    assert.equal(s.calls.includes('commit'), true);
+    if (target === 'self_hosted') assert.deepEqual(s.calls, ['stage', 'commit', 'bind', 'notify']);
+  }
+});

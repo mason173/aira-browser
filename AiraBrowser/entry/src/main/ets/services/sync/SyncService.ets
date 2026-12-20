@@ -13,6 +13,7 @@ import {
   AiraSyncBookmarkFolderEntity,
   AiraSyncBookmarkItemEntity,
   AiraSyncBookmarkOrder,
+  AiraDeferredSyncDomains,
   AiraSyncProviderKind,
   AIRA_BOOKMARK_TOMBSTONE_RETENTION_MS,
   AiraSyncRemoteKind,
@@ -285,6 +286,15 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     return this.requireSyncConfigStore().saveWebdavConfig(endpoint, username, password);
   }
 
+  runWithWebdavCandidate<T>(
+    endpoint: string,
+    username: string,
+    password: string,
+    prepare: () => Promise<T>
+  ): Promise<T> {
+    return this.requireSyncConfigStore().runWithWebdavCandidate(endpoint, username, password, prepare);
+  }
+
   async testAiraWebdavConnectionForConfig(
     endpoint: string,
     username: string,
@@ -378,8 +388,11 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     await store.checkCapability();
   }
 
-  selectActiveProvider(remoteKind: AiraSyncRemoteKind): Promise<AiraSyncSettings> {
-    return this.requireSyncConfigStore().setActiveRemoteKind(remoteKind);
+  selectActiveProvider(
+    remoteKind: AiraSyncRemoteKind,
+    deferred?: AiraDeferredSyncDomains
+  ): Promise<AiraSyncSettings> {
+    return this.requireSyncConfigStore().setActiveRemoteKind(remoteKind, deferred);
   }
 
   selectActiveProviderWithPendingBookmarkSync(
@@ -1694,6 +1707,10 @@ export class SyncService implements AiraCloudBookmarkV4BootstrapDomain {
     activeProvider: AiraSyncProviderKind
   ): AiraBookmarkTargetMergeIntent {
     if (isAiraBookmarkProviderTransition(settings.remoteKind, activeProvider)) {
+      return 'provider-switch';
+    }
+    if (settings.remoteKind === activeProvider &&
+      resolveAiraSyncProviderRuntimeState(settings, activeProvider).bookmark.providerSwitchPending === true) {
       return 'provider-switch';
     }
     const providerSwitchFrom = settings.pendingBookmarkProviderSwitchFrom ?? 'none';

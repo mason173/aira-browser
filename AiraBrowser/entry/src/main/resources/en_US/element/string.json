@@ -2594,11 +2594,11 @@
     },
     {
       "name": "settings_sync_change_to_huawei_cross_device",
-      "value": "This will change to Huawei Cloud Space. Bookmark and history syncing with your computer will turn off, so they can no longer sync on the computer. Existing data will not be deleted. Continue?"
+      "value": "Switch to Huawei Cloud Space? Enabled bookmarks and history will continue syncing across devices with the same Huawei ID. Sync with computers will stop."
     },
     {
       "name": "settings_sync_change_to_webdav_cross_device",
-      "value": "This will change to WebDAV sync. Bookmark and history syncing with your computer will turn off, so they can no longer sync on the computer. Existing data will not be deleted. Continue?"
+      "value": "Switch to WebDAV? Bookmark sync will stay on if enabled. History sync and sync with computers will stop. Existing data will be kept."
     },
     {
       "name": "settings_sync_change_to_self_host",
@@ -3347,6 +3347,22 @@
     {
       "name": "settings_sync_provider_configure_first",
       "value": "Finish setting up the sync method first."
+    },
+    {
+      "name": "settings_sync_self_host_cleanup_pending",
+      "value": "Disconnected. History sync status has not been updated yet. Reopen sync settings to check it."
+    },
+    {
+      "name": "settings_sync_self_host_switch_instance",
+      "value": "Another personal server is active. Disconnect it before pairing with a different server."
+    },
+    {
+      "name": "settings_sync_switch_stale",
+      "value": "Your sync method has changed. Please confirm your selection again."
+    },
+    {
+      "name": "settings_sync_switch_status_pending",
+      "value": "Sync method changed. Reopen sync settings to check the status."
     },
     {
       "name": "settings_sync_provider_already_using",

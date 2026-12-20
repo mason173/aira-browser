@@ -2594,11 +2594,11 @@
     },
     {
       "name": "settings_sync_change_to_huawei_cross_device",
-      "value": "将改为“华为云空间”。切换后，与电脑互联中的书签和历史记录同步会关闭，无法继续在电脑端同步；现有数据不会删除。确定要切换吗？"
+      "value": "切换到华为云空间后，已开启的书签和历史记录会继续在同一华为账号的设备间同步，电脑端将停止同步。确定要切换吗？"
     },
     {
       "name": "settings_sync_change_to_webdav_cross_device",
-      "value": "将改为“WebDAV 同步”。切换后，与电脑互联中的书签和历史记录同步会关闭，无法继续在电脑端同步；现有数据不会删除。确定要切换吗？"
+      "value": "切换到 WebDAV 后，已开启的书签会继续同步。历史记录同步和电脑端同步将关闭，现有数据会保留。确定要切换吗？"
     },
     {
       "name": "settings_sync_change_to_self_host",
@@ -3347,6 +3347,22 @@
     {
       "name": "settings_sync_provider_configure_first",
       "value": "请先完成同步方式配置。"
+    },
+    {
+      "name": "settings_sync_self_host_cleanup_pending",
+      "value": "已断开连接。历史记录的同步状态尚未更新，请重新打开同步页面确认。"
+    },
+    {
+      "name": "settings_sync_self_host_switch_instance",
+      "value": "当前正在使用另一台自建服务器。请先断开原服务器，再与新服务器配对。"
+    },
+    {
+      "name": "settings_sync_switch_stale",
+      "value": "同步方式已经变化，请重新确认。"
+    },
+    {
+      "name": "settings_sync_switch_status_pending",
+      "value": "同步方式已更改，请重新打开同步页面确认状态。"
     },
     {
       "name": "settings_sync_provider_already_using",

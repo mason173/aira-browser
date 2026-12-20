@@ -7,6 +7,7 @@ import {
 } from '../../common/constants/MembershipFeatureKeys';
 import {
   AiraAdditionalBackupIntervalDays,
+  AiraPersonalServerConfig,
   AiraBookmarkConflictResolution,
   AiraBookmarkMergeSyncResult,
   AiraBookmarkSyncFailure,
@@ -86,7 +87,7 @@ import { SyncWebdavProviderRole } from './SyncWebdavConfigViewModel';
 import { SyncFailurePresentationService } from './SyncFailurePresentationService';
 import { HUAWEI_SPACE_UNAVAILABLE_MESSAGE } from '../../services/sync/HuaweiCloudSyncErrorMessageService';
 import { WebNetworkAvailabilityService } from '../../services/web/WebNetworkAvailabilityService';
-import { canSyncCrossDeviceContentProvider } from './CrossDeviceLinkViewModel';
+import { AIRA_PERSONAL_SERVER_INSTANCE_SERVICE } from '../../services/sync/AiraPersonalServerInstanceService';
 
 export type SyncExperienceActionOutcomeType =
   | 'completed'
@@ -105,7 +106,7 @@ export interface SyncExperienceActionOutcome {
   messageLines?: ResourceStr[];
   remoteKind?: AiraSyncProviderKind;
   membershipDecision?: EntitlementDecision;
-  enableDefaultContent?: boolean;
+  activateAfterConfiguration?: boolean;
   requiresBookmarkResolution?: boolean;
   bookmarkFailure?: AiraBookmarkSyncFailure;
   bookmarkDiagnostics?: string;
@@ -193,6 +194,8 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
   private membershipFeature: MembershipFeature;
   private huaweiSpaceBookmarkUpgradeStore: HuaweiSpaceBookmarkUpgradeStore;
   private huaweiSpaceBookmarkUpgradePreparationPromise?: Promise<void>;
+  private pendingGoalTarget?: AiraSyncProviderKind;
+  private pendingGoalConfirmed: boolean = false;
   private pendingGoalChangePromise?: Promise<SyncExperienceActionOutcome>;
   private viewModel: SyncExperienceViewModel = new SyncExperienceViewModel();
   private additionalBackupViewModel: SyncAdditionalBackupViewModel = new SyncAdditionalBackupViewModel();
@@ -234,7 +237,7 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
     await this.completeHuaweiSpaceBookmarkUpgradeIfNeeded(
       this.syncService.getAiraSyncSettings().remoteKind
     );
-    const settings = this.syncService.getAiraSyncSettings();
+    const settings = this.syncConfigStore.getCommittedSettings();
     const activeProvider = settings.remoteKind;
     const values = await Promise.all([
       this.personalizationConfigStore.initialize(),
@@ -382,6 +385,20 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
     confirmed: boolean = false,
     firstActivationItems?: SyncFirstActivationItemsState
   ): Promise<SyncExperienceActionOutcome> {
+    if (this.pendingGoalChangePromise !== undefined) {
+      if (this.pendingGoalTarget === remoteKind && this.pendingGoalConfirmed === confirmed &&
+        firstActivationItems === undefined) {
+        return this.pendingGoalChangePromise;
+      }
+      const busy: SyncExperienceActionOutcome = {
+        type: 'blocked',
+        title: $r('app.string.settings_sync_changing'),
+        message: $r('app.string.settings_sync_changing_detail')
+      };
+      return Promise.resolve(busy);
+    }
+    this.pendingGoalTarget = remoteKind;
+    this.pendingGoalConfirmed = confirmed;
     const operation = this.executeGoalChange(remoteKind, confirmed, firstActivationItems);
     return this.trackGoalChange(operation);
   }
@@ -393,11 +410,11 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
   ): Promise<SyncExperienceActionOutcome> {
     try {
       const context = await this.loadContext();
-      let providerSwitchMessage = '';
       const hasNoActiveProvider = context.activeProvider === 'none';
+      const hasSnapshotDomain = context.settings.bookmarkSyncEnabled === true ||
+        context.settings.personalizationSyncEnabled === true;
       const needsInitialDomainActivation = hasNoActiveProvider ||
-        (context.settings.bookmarkSyncEnabled !== true && context.settings.personalizationSyncEnabled !== true &&
-          !context.experienceState.suspended);
+        (!hasSnapshotDomain && !context.experienceState.historySelected && !context.experienceState.suspended);
       if (needsInitialDomainActivation && firstActivationItems !== undefined) {
         await this.persistFirstActivationItems(firstActivationItems);
       }
@@ -410,35 +427,13 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
           message: $r('app.string.settings_sync_choose_content_required')
         };
       }
-      if (needsInitialDomainActivation && remoteKind === 'webdav' &&
+      if (remoteKind === 'webdav' && !hasSnapshotDomain &&
         !firstActivationSelection.bookmarkSelected && !firstActivationSelection.personalizationSelected) {
         return {
           type: 'blocked',
           title: $r('app.string.settings_sync_choose_webdav_required_title'),
           message: $r('app.string.settings_sync_choose_webdav_required')
         };
-      }
-      if (remoteKind === 'webdav' && context.settings.webdav.endpoint.trim().length <= 0) {
-        return {
-          type: 'configuration-required',
-          title: $r('app.string.settings_sync_configure_webdav'),
-          message: $r('app.string.settings_sync_configure_webdav_message'),
-          remoteKind: 'webdav',
-          enableDefaultContent: needsInitialDomainActivation
-        };
-      }
-      if (remoteKind === 'self_hosted') {
-        const selfHosted = resolveAiraPersonalServerConfig(context.settings);
-        if (selfHosted.baseUrl.trim().length <= 0 || selfHosted.instanceId.trim().length <= 0 ||
-          selfHosted.credentialId.trim().length <= 0 || selfHosted.deviceToken.trim().length <= 0) {
-          return {
-            type: 'configuration-required',
-            title: $r('app.string.settings_sync_connect_self_host'),
-            message: $r('app.string.settings_sync_connect_self_host_message'),
-            remoteKind: 'self_hosted',
-            enableDefaultContent: needsInitialDomainActivation
-          };
-        }
       }
       if (!hasNoActiveProvider && context.activeProvider !== remoteKind && !confirmed) {
         return {
@@ -451,15 +446,40 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
           remoteKind: remoteKind
         };
       }
-      const requestOutcome = await this.providerOperations.requestProviderSelection(remoteKind);
-      const requestResult = this.mapProviderSelectionRequestOutcome(requestOutcome);
-      if (requestResult !== undefined) {
-        if (requestResult.type === 'configuration-required') {
-          requestResult.enableDefaultContent = needsInitialDomainActivation;
-        }
-        return requestResult;
+      if (remoteKind === 'webdav' && context.settings.webdav.endpoint.trim().length <= 0) {
+        return {
+          type: 'configuration-required',
+          title: $r('app.string.settings_sync_configure_webdav'),
+          message: $r('app.string.settings_sync_configure_webdav_message'),
+          remoteKind: 'webdav',
+          activateAfterConfiguration: true
+        };
       }
-      if (requestOutcome.type === 'no-action' && !needsInitialDomainActivation) {
+      if (remoteKind === 'self_hosted') {
+        const selfHosted = resolveAiraPersonalServerConfig(context.settings);
+        if (selfHosted.baseUrl.trim().length <= 0 || selfHosted.instanceId.trim().length <= 0 ||
+          selfHosted.credentialId.trim().length <= 0 || selfHosted.deviceToken.trim().length <= 0) {
+          return {
+            type: 'configuration-required',
+            title: $r('app.string.settings_sync_connect_self_host'),
+            message: $r('app.string.settings_sync_connect_self_host_message'),
+            remoteKind: 'self_hosted',
+            activateAfterConfiguration: true
+          };
+        }
+      }
+      // One serialized operation rechecks the source, signs in if needed,
+      // prepares the selected domains and publishes the new provider.
+      const selection = await this.providerOperations.selectProvider(
+        remoteKind,
+        hasNoActiveProvider ? { bookmarks: false, personalization: false, history: false } : undefined,
+        context.activeProvider
+      );
+      const selectionFailure = this.mapProviderSelectionCompletionOutcome(selection);
+      if (selectionFailure !== undefined) {
+        return selectionFailure;
+      }
+      if (selection.type === 'no-action' && !needsInitialDomainActivation) {
         return {
           type: 'completed',
           title: $r('app.string.settings_sync_method_unchanged'),
@@ -467,18 +487,7 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
           remoteKind: remoteKind
         };
       }
-      if (hasNoActiveProvider && needsInitialDomainActivation) {
-        return this.activateFirstSelection(remoteKind, firstActivationSelection);
-      }
-      if (requestOutcome.type === 'provider-selection-confirmation-required') {
-        const switchOutcome = await this.providerOperations.selectProvider(remoteKind);
-        const switchResult = this.mapProviderSelectionCompletionOutcome(switchOutcome);
-        if (switchResult !== undefined) {
-          return switchResult;
-        }
-        providerSwitchMessage = switchOutcome.message;
-        await this.reconcileCrossDeviceContentProvider(remoteKind);
-      }
+      const providerSwitchMessage = selection.type === 'provider-selected' ? selection.message : '';
       const switchLines = providerSwitchMessage.length > 0
         ? this.syncFailurePresentationService.localizeProviderMessageLines(providerSwitchMessage)
         : [];
@@ -496,9 +505,8 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
         }
         return activationOutcome;
       }
-      if (!this.isHuaweiBookmarkInitializationPending(this.syncService.getAiraSyncSettings())) {
-        await this.refreshBookmarkRemoteStatus(remoteKind);
-      }
+      // The bookmark domain persisted the confirmed summary. A deferred Huawei
+      // handoff will publish it when the pending merge finishes.
       return this.withMessageLines({
         type: 'completed',
         title: $r('app.string.settings_sync_method_changed'),
@@ -539,6 +547,7 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
   private clearPendingGoalChange(operation: Promise<SyncExperienceActionOutcome>): void {
     if (this.pendingGoalChangePromise === operation) {
       this.pendingGoalChangePromise = undefined;
+      this.pendingGoalTarget = undefined;
     }
   }
 
@@ -578,11 +587,49 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
         title: $r('app.string.settings_sync_configure_webdav'),
         message: $r('app.string.settings_sync_configure_webdav_message'),
         remoteKind: 'webdav',
-        enableDefaultContent: true
+        activateAfterConfiguration: true
       };
     } catch (error) {
       return this.failure($r('app.string.settings_sync_webdav_not_started'), this.normalizeError(error), 'webdav');
     }
+  }
+
+  pairPersonalServer(
+    baseUrl: string,
+    pairingCode: string,
+    deviceName: string
+  ): Promise<AiraPersonalServerConfig> {
+    return this.automaticRuntime.runProviderTransition(async (): Promise<AiraPersonalServerConfig> => {
+      const settings = await this.syncConfigStore.initialize();
+      const activeInstance = settings.remoteKind === 'self_hosted'
+        ? resolveAiraPersonalServerConfig(settings).instanceId : '';
+      const result = await AIRA_PERSONAL_SERVER_INSTANCE_SERVICE.pair(
+        baseUrl, pairingCode, settings.sourceId, deviceName, activeInstance
+      );
+      const config = result.config;
+      const saved = await this.syncConfigStore.savePersonalServerConfig(
+        config.baseUrl, config.instanceId, config.protocolVersion,
+        config.credentialId, config.deviceToken, config.deviceName
+      );
+      return resolveAiraPersonalServerConfig(saved);
+    });
+  }
+
+  disconnectPersonalServer(): Promise<ResourceStr | undefined> {
+    return this.automaticRuntime.runProviderTransition(async (): Promise<ResourceStr | undefined> => {
+      const settings = await this.syncConfigStore.initialize();
+      await this.syncConfigStore.clearPersonalServerConfig();
+      if (settings.remoteKind === 'self_hosted') {
+        try {
+          this.automaticRuntime.cancelBookmarkAutomaticSync();
+          this.automaticRuntime.cancelPersonalizationAutomaticSync();
+          await this.reconcileHistoryAccountLifecycle();
+        } catch (_error) {
+          return $r('app.string.settings_sync_self_host_cleanup_pending');
+        }
+      }
+      return undefined;
+    });
   }
 
   async configureWebdavAndActivate(
@@ -592,6 +639,14 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
       const configurationOutcome = await this.providerOperations.saveWebdavConfiguration('active', params, true);
       if (configurationOutcome.type === 'configuration-saved') {
         return await this.completeConfiguredGoal('webdav');
+      }
+      if (configurationOutcome.type === 'activation-completed') {
+        return {
+          type: 'completed',
+          title: configurationOutcome.title,
+          message: configurationOutcome.message,
+          remoteKind: 'webdav'
+        };
       }
       if (configurationOutcome.membershipDecision !== undefined) {
         return {
@@ -614,7 +669,7 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
   }
 
   readWebdavConfigurationState(): SyncExperienceWebdavConfigurationState {
-    return this.buildWebdavConfigurationState(this.syncConfigStore.getSettings());
+    return this.buildWebdavConfigurationState(this.syncConfigStore.getCommittedSettings());
   }
 
   async loadWebdavConfigurationState(): Promise<SyncExperienceWebdavConfigurationState> {
@@ -657,7 +712,7 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
   }
 
   readAdvancedState(isPrivateSession: boolean = false): SyncExperienceAdvancedState {
-    return this.buildAdvancedState(this.syncConfigStore.getSettings(), undefined, isPrivateSession);
+    return this.buildAdvancedState(this.syncConfigStore.getCommittedSettings(), undefined, isPrivateSession);
   }
 
   async loadAdvancedState(isPrivateSession: boolean = false): Promise<SyncExperienceAdvancedState> {
@@ -667,7 +722,7 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
     }
     const enabledKinds = this.advancedViewModel.resolveEnabledRemoteKinds(settings);
     const overview = await this.advancedOperations.loadStatusOverview(enabledKinds);
-    return this.buildAdvancedState(this.syncConfigStore.getSettings(), overview, false);
+    return this.buildAdvancedState(this.syncConfigStore.getCommittedSettings(), overview, false);
   }
 
   async readAdvancedRemoteSummary(
@@ -706,11 +761,7 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
   async selectAdvancedProvider(
     remoteKind: AiraSyncRemoteKind
   ): Promise<SyncExperienceProviderSelectionPresentation> {
-    const presentation = await this.advancedOperations.selectProvider(remoteKind);
-    if (presentation.type === 'selected') {
-      await this.reconcileCrossDeviceContentProvider(remoteKind);
-    }
-    return presentation;
+    return this.advancedOperations.selectProvider(remoteKind);
   }
 
   async setMasterEnabled(enabled: boolean): Promise<SyncExperienceActionOutcome> {
@@ -880,36 +931,18 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
     return $r('app.string.settings_sync_history_kept_remote');
   }
 
-  private async reconcileCrossDeviceContentProvider(remoteKind: AiraSyncRemoteKind): Promise<void> {
-    if (remoteKind === 'none' || canSyncCrossDeviceContentProvider(remoteKind)) {
-      return;
-    }
-    const settings = this.syncService.getAiraSyncSettings();
-    const state = this.experienceStateStore.getState();
-    if (settings.bookmarkSyncEnabled === true) {
-      const outcome = await this.providerOperations.setBookmarkDomainEnabled(false);
-      if (outcome.type !== 'bookmark-domain-disabled') {
-        throw new Error(outcome.message);
-      }
-    }
-    if (state.bookmarkSelected || settings.bookmarkSyncEnabled === true) {
-      await this.experienceStateStore.setBookmarkSelected(false);
-    }
-    if (state.historySelected) {
-      await this.experienceStateStore.setHistorySelected(false);
-      this.automaticRuntime.cancelHistoryAutomaticSync();
-    }
-  }
-
   private willDisableCrossDeviceContent(
     context: SyncExperienceContext,
     remoteKind: AiraSyncProviderKind
   ): boolean {
-    if (canSyncCrossDeviceContentProvider(remoteKind)) {
-      return false;
+    // Desktop availability is projected by CrossDeviceLinkViewModel. It must
+    // never disable mobile bookmark sync or Huawei-to-Huawei history.
+    if (remoteKind === 'webdav' && context.experienceState.historySelected) {
+      return true;
     }
-    return context.settings.bookmarkSyncEnabled === true || context.experienceState.bookmarkSelected ||
-      context.experienceState.historySelected;
+    return (context.activeProvider === 'aira_cloud' || context.activeProvider === 'self_hosted') &&
+      (remoteKind === 'webdav' || remoteKind === 'huawei_space') &&
+      (context.settings.bookmarkSyncEnabled === true || context.experienceState.historySelected);
   }
 
   private resolveGoalChangeConfirmMessage(
@@ -1600,15 +1633,6 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
     selection: SyncExperiencePersistedState
   ): Promise<SyncExperienceActionOutcome> {
     try {
-      const providerSelection = await this.providerOperations.selectProvider(remoteKind, {
-        bookmarks: false,
-        personalization: false,
-        history: false
-      });
-      const providerSelectionFailure = this.mapProviderSelectionCompletionOutcome(providerSelection);
-      if (providerSelectionFailure !== undefined) {
-        return providerSelectionFailure;
-      }
       const failures: ResourceStr[] = [];
       let bookmarkBlockedOutcome: SyncExperienceProviderOutcome | undefined = undefined;
       let completedDomainCount = 0;
@@ -2062,57 +2086,22 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
     };
   }
 
-  private mapProviderSelectionRequestOutcome(outcome: SyncExperienceProviderOutcome): SyncExperienceActionOutcome | undefined {
+  private mapProviderSelectionCompletionOutcome(
+    outcome: SyncExperienceProviderOutcome
+  ): SyncExperienceActionOutcome | undefined {
+    if (outcome.type === 'provider-selected' || outcome.type === 'no-action') {
+      return undefined;
+    }
     if (outcome.type === 'configuration-required') {
       return {
         type: 'configuration-required',
         title: outcome.title,
         message: this.syncFailurePresentationService.localizeKnownProviderMessage(outcome.message),
-        remoteKind: outcome.remoteKind
-      };
-    }
-    if (outcome.type === 'membership-required') {
-      return {
-        type: 'membership-required',
-        title: outcome.title,
-        message: outcome.message,
         remoteKind: outcome.remoteKind,
-        membershipDecision: outcome.membershipDecision
+        activateAfterConfiguration: true
       };
     }
-    if (outcome.type === 'provider-selection-blocked') {
-      return {
-        type: 'blocked',
-        title: outcome.title,
-        message: this.syncFailurePresentationService.localizeKnownProviderMessage(outcome.message),
-        remoteKind: outcome.remoteKind,
-        requiresBookmarkResolution: this.requiresBookmarkResolution(outcome)
-      };
-    }
-    if (outcome.type === 'failed') {
-      if (outcome.bookmarkFailure !== undefined) {
-        return {
-          type: 'failed',
-          title: outcome.title,
-          message: this.buildProviderBookmarkFailureMessage(outcome, '书签同步'),
-          remoteKind: outcome.remoteKind
-        };
-      }
-      return {
-        type: 'failed',
-        title: outcome.title,
-        message: this.syncFailurePresentationService.localizeKnownProviderMessage(outcome.message),
-        remoteKind: outcome.remoteKind
-      };
-    }
-    return undefined;
-  }
-
-  private mapProviderSelectionCompletionOutcome(outcome: SyncExperienceProviderOutcome): SyncExperienceActionOutcome | undefined {
-    if (outcome.type === 'provider-selected') {
-      return undefined;
-    }
-    return this.mapProviderSelectionRequestOutcome(outcome) ?? this.mapProviderSelectionFailure(outcome);
+    return this.mapProviderSelectionFailure(outcome);
   }
 
   private mapProviderSelectionFailure(outcome: SyncExperienceProviderOutcome): SyncExperienceActionOutcome {

@@ -360,6 +360,11 @@ fi
 node "${HISTORY_PROVIDER_TRANSITION_TEST}"
 node "${SYNC_RESPONSIVENESS_TEST}"
 node --test "${REPO_ROOT}/scripts/check-aira-huawei-bookmark-read-responsiveness.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-provider-switch-matrix.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-sync-goal-changes.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-webdav-candidate.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-personal-server-pairing-errors.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-personal-server-config-page.cjs" \
   "${REPO_ROOT}/scripts/check-aira-sync-recovery.cjs" \
   "${REPO_ROOT}/scripts/check-aira-bookmark-interruption.cjs" \
   "${REPO_ROOT}/scripts/check-aira-history-apply-responsiveness.cjs" \

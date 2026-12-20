@@ -99,3 +99,19 @@ deadlines when they leave the serialized queue. A periodic or foreground request
 a slow operation has failed and established its next retry time. The failed domain waits for its
 retry timer while independent domains continue. Automatic backoff belongs to the provider identity.
 Explicit manual runs remain available, and a late failure cannot delay another account.
+
+## Switching providers while paused, 2026-12-18
+
+The HarmonyOS client applies the established switch rule in all twelve directions between Aira Cloud, Huawei
+Space, WebDAV and Personal Server. Replacing the endpoint or user of the active WebDAV store also changes
+its identity. A password update for the same store keeps its existing lineage.
+
+While paused, the client saves the destination and the pending switch for each selected snapshot domain
+together. It defers content exchange until sync resumes. A domain retains its switch policy across restarts,
+failed attempts and backup writes. Its first successful primary merge consumes that policy independently.
+The Aira Cloud legacy bootstrap waits for a pending bookmark switch. Subsequent ordinary merges propagate
+explicit deletions as usual. The existing Aira Cloud to Huawei Space background bookmark handoff stays in use.
+
+An edited WebDAV primary or backup uses a temporary configuration during preparation. The previous address
+and role stay durable until the new role and configuration can be saved together. If a later domain fails,
+the client keeps the old active provider. Completed writes and local merges in other domains remain in place.

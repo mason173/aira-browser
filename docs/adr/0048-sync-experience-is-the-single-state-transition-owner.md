@@ -114,3 +114,14 @@ The complete operation, including remote validation, local recovery-point creati
 baseline/state persistence, and any Bookmark Domain disablement, stays inside that barrier. The bootstrap may gate only
 automatic Bookmark work while user action is pending; it does not create a peer transition queue or disable History,
 Personalization, WebDAV, Huawei Space, Personal Server, tabs, or browsing.
+
+Amended 2026-12-18. The main and advanced selectors, WebDAV edits, and Personal Server pairing and
+disconnection share the Automatic Runtime execution queue with sync runs. The main selector confirms
+an established switch before opening configuration. Completing setup resumes the requested choice with
+the device's selected content. Concurrent matching requests share one operation and a competing request
+cannot replace it. A failure to refresh bindings or record usage after the provider is saved leaves the
+new selection in effect.
+
+Desktop linking eligibility does not determine phone selections. Huawei Space keeps phone bookmarks
+and history. WebDAV keeps phone bookmarks but cannot carry history, so a history-only switch requires
+the user to select supported content first.

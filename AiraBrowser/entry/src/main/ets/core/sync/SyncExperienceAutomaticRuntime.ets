@@ -12,7 +12,7 @@ import {
   BrowserPreferencesChangeOrigin,
   PreferencesRepository
 } from '../../data/preferences/PreferencesRepository';
-import { SyncExperienceStateStore } from '../../data/sync/SyncExperienceStateStore';
+import { SyncExperiencePersistedState, SyncExperienceStateStore } from '../../data/sync/SyncExperienceStateStore';
 import { MembershipFeature } from '../../features/membership/MembershipFeature';
 import {
   HistorySyncRunResult
@@ -369,11 +369,18 @@ export class SyncExperienceAutomaticRuntime {
     return this.enqueueSerializedOperation((): Promise<HistorySyncRunResult> => this.historySyncService.runNow());
   }
 
+  loadProviderTransitionSelection(settings: AiraSyncSettings): Promise<SyncExperiencePersistedState> {
+    return this.experienceStateStore.initialize(
+      settings.bookmarkSyncEnabled, settings.personalizationSyncEnabled, settings.remoteKind !== 'none'
+    );
+  }
+
   async runHistoryProviderTransitionWithinCurrentOperation(
     provider: AiraSyncProviderKind,
     currentProvider: AiraSyncRemoteKind
   ): Promise<HistorySyncRunResult | undefined> {
-    if (this.experienceStateStore.getState().historySelected !== true) {
+    const selection = this.experienceStateStore.getState();
+    if (selection.historySelected !== true) {
       return undefined;
     }
     const target = resolveHistorySyncProviderKind(provider);
@@ -383,6 +390,14 @@ export class SyncExperienceAutomaticRuntime {
     const source = resolveHistorySyncProviderKind(currentProvider);
     if (source === target) {
       return undefined;
+    }
+    // A paused device may change the selected destination, but must not
+    // exchange visits with either provider until the user resumes sync.
+    if (selection.suspended) {
+      if (target === 'self_hosted' || source === 'self_hosted') {
+        await this.stageHistoryTarget(target);
+      }
+      return { ok: true, appliedChangeCount: 0, uploadedMutationCount: 0, message: '' };
     }
     let sourceResult: HistorySyncRunResult | undefined = undefined;
     if (source !== undefined) {
@@ -407,12 +422,11 @@ export class SyncExperienceAutomaticRuntime {
     }
     const targetResult = await this.historySyncService.runForProvider(target, 'target_transition');
     if (targetResult.ok) {
-      const settings = this.syncConfigStore.getSettings();
-      const account = resolveAiraHuaweiAccountIdentity(settings.huaweiCloud, settings.huaweiSpace);
       if (target === 'self_hosted' || source === 'self_hosted') {
-        const uid = target === 'self_hosted' ? resolveAiraPersonalServerConfig(settings).instanceId.trim() : account.uid;
-        await this.experienceStateStore.stageHistoryBinding(target, uid);
+        await this.stageHistoryTarget(target);
       } else {
+        const settings = this.syncConfigStore.getSettings();
+        const account = resolveAiraHuaweiAccountIdentity(settings.huaweiCloud, settings.huaweiSpace);
         await this.experienceStateStore.setHistorySelected(true, account.uid);
       }
     }
@@ -425,6 +439,14 @@ export class SyncExperienceAutomaticRuntime {
           '未取回的记录仍保留在原同步方式。'
         : targetResult.message
     };
+  }
+
+  private async stageHistoryTarget(target: AiraSyncProviderKind): Promise<void> {
+    const settings = this.syncConfigStore.getSettings();
+    const uid = target === 'self_hosted'
+      ? resolveAiraPersonalServerConfig(settings).instanceId.trim()
+      : resolveAiraHuaweiAccountIdentity(settings.huaweiCloud, settings.huaweiSpace).uid;
+    await this.experienceStateStore.stageHistoryBinding(target, uid);
   }
 
   async finishHistoryProviderTransition(): Promise<void> {

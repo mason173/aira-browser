@@ -79,10 +79,6 @@ export class SyncExperienceAdvancedOperations {
       throw new Error('请先选择同步来源。');
     }
     const outcome = await this.providerOperations.selectProvider(remoteKind);
-    if (outcome.type === 'provider-selected') {
-      await this.readRemoteSummary(remoteKind).catch((_error: Error): void => {
-      });
-    }
     return this.presentProviderSelection(outcome);
   }
 
@@ -191,7 +187,7 @@ export class SyncExperienceAdvancedOperations {
         message: outcome.message
       };
     }
-    if (outcome.type === 'provider-selected') {
+    if (outcome.type === 'provider-selected' || outcome.type === 'no-action') {
       return {
         type: 'selected',
         providerLabel: outcome.providerLabel,

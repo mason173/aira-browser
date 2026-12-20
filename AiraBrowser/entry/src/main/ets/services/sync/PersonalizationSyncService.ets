@@ -20,7 +20,8 @@ import {
 import {
   AiraSyncProviderKind,
   AiraSyncSettings,
-  resolveAiraHuaweiAccountIdentity
+  resolveAiraHuaweiAccountIdentity,
+  resolveAiraSyncProviderRuntimeState
 } from '../../common/models/AiraSyncModels';
 import { MembershipFeature } from '../../features/membership/MembershipFeature';
 import { PersonalizationSyncConfigStore } from '../../data/sync/PersonalizationSyncConfigStore';
@@ -64,6 +65,7 @@ interface PersonalizationBackupProgress {
 export interface PersonalizationSyncOptions {
   allowWithoutActiveSync?: boolean;
   targetRemoteKind?: AiraSyncProviderKind;
+  targetMergeIntent?: PersonalizationSyncMergeIntent;
   skipBackupWrites?: boolean;
   forceBackupWrites?: boolean;
 }
@@ -246,10 +248,14 @@ export class PersonalizationSyncService {
     return this.novelBookshelfSyncModule.setSelection(enabled);
   }
 
-  async syncToProvider(remoteKind: AiraSyncProviderKind): Promise<PersonalizationSyncRunResult> {
+  async syncToProvider(
+    remoteKind: AiraSyncProviderKind,
+    targetMergeIntent?: PersonalizationSyncMergeIntent
+  ): Promise<PersonalizationSyncRunResult> {
     const result = await this.syncNow({
       allowWithoutActiveSync: true,
       targetRemoteKind: remoteKind,
+      targetMergeIntent: targetMergeIntent,
       skipBackupWrites: true
     });
     if (!result.ok) {
@@ -329,10 +335,12 @@ export class PersonalizationSyncService {
     await this.assertProviderEligible(activeProvider);
     const assertCurrent = (): void => this.assertCurrentTarget(settings, activeProvider);
     assertCurrent();
-    const mergeIntent: PersonalizationSyncMergeIntent = options.targetRemoteKind !== undefined &&
-      settings.remoteKind !== 'none' && settings.remoteKind !== activeProvider
-      ? 'provider-switch'
-      : 'ordinary';
+    const switching = options.targetRemoteKind !== undefined && settings.remoteKind !== 'none' &&
+      (settings.remoteKind !== activeProvider ||
+        (activeProvider === 'webdav' && options.targetMergeIntent === 'provider-switch'));
+    const deferred = settings.remoteKind === activeProvider &&
+      resolveAiraSyncProviderRuntimeState(settings, activeProvider).personalization.providerSwitchPending === true;
+    const mergeIntent: PersonalizationSyncMergeIntent = switching || deferred ? 'provider-switch' : 'ordinary';
     let config = this.configStore.getConfig();
     const deviceId = this.buildDeviceId(settings);
     const remoteStore = this.remoteStoreFactory(activeProvider, settings);

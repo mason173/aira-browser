@@ -501,7 +501,7 @@ if [ "${failures}" -eq 0 ]; then
   require_pattern "${PROVIDER_REL}" \
     "clearHistorySelectionForWebdav" \
     "selecting WebDAV must invoke the History clear owner"
-  if ! sed -n "/deactivateCurrentSync()/,/requestProviderSelection(/p" \
+  if ! sed -n "/deactivateCurrentSync()/,/async selectProvider(/p" \
     "${REPO_ROOT}/${PROVIDER_REL}" | grep -Eq "cancelHistoryAutomaticSync"; then
     fail "deactivating the Primary Provider must cancel History automatic work"
   fi

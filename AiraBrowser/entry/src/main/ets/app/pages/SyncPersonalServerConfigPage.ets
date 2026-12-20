@@ -23,12 +23,9 @@ import {
 import {
   AiraPersonalServerConfig,
   AiraSyncSettings,
+  createDefaultAiraPersonalServerConfig,
   resolveAiraPersonalServerConfig
 } from '../../common/models/AiraSyncModels';
-import {
-  AIRA_PERSONAL_SERVER_INSTANCE_SERVICE,
-  AiraPersonalServerPairingResult
-} from '../../services/sync/AiraPersonalServerInstanceService';
 import { SyncExperienceActionOutcome } from '../../core/sync/SyncExperienceCoordinator';
 import { SyncSettingsRefreshSignal } from '../../core/sync/SyncSettingsRefreshSignal';
 import { resolveAppResourceText } from '../../core/resources/AppResourceText';
@@ -223,22 +220,16 @@ struct SyncPersonalServerConfigPage {
   }
 
   private async pairAndPersist(): Promise<void> {
+    let paired = false;
     try {
-      const settings = await sharedAiraSyncConfigStore.initialize();
-      const result: AiraPersonalServerPairingResult = await AIRA_PERSONAL_SERVER_INSTANCE_SERVICE.pair(
+      const config = await sharedSyncExperienceCoordinator.pairPersonalServer(
         this.baseUrl,
         this.pairingCode,
-        settings.sourceId,
         this.deviceName
       );
-      await sharedAiraSyncConfigStore.savePersonalServerConfig(
-        result.config.baseUrl,
-        result.config.instanceId,
-        result.config.protocolVersion,
-        result.config.credentialId,
-        result.config.deviceToken,
-        result.config.deviceName
-      );
+      paired = true;
+      this.pairingCode = '';
+      this.applyConfig(config);
       if (this.activateExperienceAfterPair) {
         const outcome: SyncExperienceActionOutcome =
           await sharedSyncExperienceCoordinator.completeConfiguredGoal('self_hosted');
@@ -252,13 +243,8 @@ struct SyncPersonalServerConfigPage {
           });
           return;
         }
+        this.statusText = resolveAppResourceText($r('app.string.settings_sync_self_host_status_connected_sync'));
       }
-      this.pairingCode = '';
-      this.applyConfig(result.config);
-      this.statusText = this.activateExperienceAfterPair
-        ? resolveAppResourceText($r('app.string.settings_sync_self_host_status_connected_sync'))
-        : resolveAppResourceText($r('app.string.settings_sync_self_host_status_connected'));
-      this.refreshSignal.bump();
       showCenteredAlertDialog({
         title: $r('app.string.settings_sync_self_host_connected_title'),
         message: this.activateExperienceAfterPair
@@ -271,13 +257,21 @@ struct SyncPersonalServerConfigPage {
         }
       });
     } catch (error) {
-      this.statusText = this.stringifyError(error as Error);
+      const message = this.stringifyError(error as Error);
+      this.statusText = paired
+        ? resolveAppResourceText($r('app.string.settings_sync_self_host_status_sync_incomplete'))
+        : message;
       showCenteredAlertDialog({
-        title: $r('app.string.settings_sync_self_host_connect_failed_title'),
-        message: this.statusText,
+        title: paired ? $r('app.string.settings_sync_open_incomplete')
+          : $r('app.string.settings_sync_self_host_connect_failed_title'),
+        message: message,
         autoCancel: true,
         secondaryButton: { value: $r('app.string.settings_sync_self_host_got_it'), action: () => {} }
       });
+    } finally {
+      if (paired) {
+        this.refreshSignal.bump();
+      }
     }
   }
 
@@ -309,10 +303,19 @@ struct SyncPersonalServerConfigPage {
       return;
     }
     this.isBusy = true;
-    void sharedAiraSyncConfigStore.clearPersonalServerConfig()
-      .then((): void => {
-        this.applyConfig(AIRA_PERSONAL_SERVER_INSTANCE_SERVICE.clearConfig());
+    void sharedSyncExperienceCoordinator.disconnectPersonalServer()
+      .then((warning: ResourceStr | undefined): void => {
+        this.pairingCode = '';
+        this.applyConfig(createDefaultAiraPersonalServerConfig());
         this.refreshSignal.bump();
+        if (warning !== undefined) {
+          showCenteredAlertDialog({
+            title: $r('app.string.settings_sync_self_host_status_disconnected'),
+            message: warning,
+            autoCancel: true,
+            secondaryButton: { value: $r('app.string.settings_sync_self_host_got_it'), action: () => {} }
+          });
+        }
       })
       .catch((error: Error): void => {
         showCenteredAlertDialog({

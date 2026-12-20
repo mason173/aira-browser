@@ -149,9 +149,14 @@ export class AiraPersonalServerInstanceService {
     baseUrl: string,
     pairingCode: string,
     deviceId: string,
-    deviceName: string = 'Aira HarmonyOS'
+    deviceName: string = 'Aira HarmonyOS',
+    activeInstanceId: string = ''
   ): Promise<AiraPersonalServerPairingResult> {
     const discovery = await this.discover(baseUrl);
+    if (activeInstanceId.length > 0 && discovery.instanceId !== activeInstanceId) {
+      // Refuse before exchanging the single-use code or changing the active identity.
+      throw new Error(resolveAppResourceText($r('app.string.settings_sync_self_host_switch_instance')));
+    }
     const request: PersonalServerPairingRequest = {
       code: pairingCode.trim(),
       deviceId: deviceId.trim(),

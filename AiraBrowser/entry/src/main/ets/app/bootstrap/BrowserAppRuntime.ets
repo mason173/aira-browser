@@ -651,8 +651,7 @@ const sharedSyncExperienceProviderOperations: SyncExperienceProviderOperations =
     sharedPersonalizationSyncService,
     sharedMembershipFeature,
     sharedSyncExperienceProviderActivation,
-    sharedSyncExperienceAutomaticRuntime,
-    sharedSyncRemoteStatusCoordinator
+    sharedSyncExperienceAutomaticRuntime
   );
 const sharedSyncExperienceAdvancedOperations: SyncExperienceAdvancedOperations =
   new SyncExperienceAdvancedOperations(

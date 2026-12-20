@@ -1,7 +1,8 @@
 import { AiraMembershipState } from '../../common/models/MembershipModels';
 import {
   AiraSyncProviderRuntimeState,
-  AiraSyncSettings
+  AiraSyncSettings,
+  resolveAiraSyncProviderRuntimeState
 } from '../../common/models/AiraSyncModels';
 import {
   AIRA_CLOUD_BOOKMARK_V4_CUTOVER_ID,
@@ -30,7 +31,8 @@ export class AiraCloudBookmarkV4BootstrapPolicyService {
     if (uid.length === 0 || membership.userId.trim() !== uid) {
       return this.decision(false, uid, 'account_mismatch');
     }
-    if (settings.pendingBookmarkProviderSwitchFrom !== 'none') {
+    if (settings.pendingBookmarkProviderSwitchFrom !== 'none' ||
+      resolveAiraSyncProviderRuntimeState(settings, 'aira_cloud').bookmark.providerSwitchPending === true) {
       return this.decision(false, uid, 'provider_switch_in_progress');
     }
     if ((settings.bookmarkGenerationInitializedAt ?? 0) <= 0) {

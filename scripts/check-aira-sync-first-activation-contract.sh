@@ -95,7 +95,7 @@ if [ "${failures}" -eq 0 ]; then
     'async requestFirstActivationWebdavConfiguration\([[:space:]]*firstActivationItems: SyncFirstActivationItemsState[[:space:]]*\)' \
     "Sync Experience must expose one owner entry point for first-activation WebDAV configuration"
   require_pattern "${COORDINATOR_REL}" \
-    'requestFirstActivationWebdavConfiguration[\s\S]*await this\.persistFirstActivationItems\(firstActivationItems\);[\s\S]*enableDefaultContent: true' \
+    'requestFirstActivationWebdavConfiguration[\s\S]*await this\.persistFirstActivationItems\(firstActivationItems\);[\s\S]*activateAfterConfiguration: true' \
     "Sync Experience must persist selected content before requesting an activating WebDAV configuration"
   require_pattern "${COORDINATOR_REL}" \
     'async load\(\): Promise<SyncExperienceViewState> \{[[:space:]]*await this\.awaitPendingGoalChange\(\);' \

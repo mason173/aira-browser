@@ -44,7 +44,7 @@ export class PersonalizationSyncCollectionMergeService {
       const localUpdatedAt = localItem === undefined ? 0 : this.normalizeTimestamp(resolveUpdatedAt(localItem));
       const remoteUpdatedAt = remoteItem === undefined ? 0 : this.normalizeTimestamp(resolveUpdatedAt(remoteItem));
       const liveUpdatedAt = Math.max(localUpdatedAt, remoteUpdatedAt);
-      const preservesLive = intent === 'provider-switch' && liveUpdatedAt > 0;
+      const preservesLive = intent === 'provider-switch' && (localItem !== undefined || remoteItem !== undefined);
       if (deletedAt > 0 && deletedAt >= liveUpdatedAt && !preservesLive) {
         tombstones.push({ id: id, deletedAt: deletedAt });
         return;

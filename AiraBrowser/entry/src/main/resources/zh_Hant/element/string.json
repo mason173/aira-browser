@@ -2594,11 +2594,11 @@
     },
     {
       "name": "settings_sync_change_to_huawei_cross_device",
-      "value": "將改為“華為雲空間”。切換後，與電腦互聯中的書籤和歷史記錄同步會關閉，無法繼續在電腦端同步；現有資料不會刪除。確定要切換嗎？"
+      "value": "切換到華為雲空間後，已開啟的書籤和歷史記錄會繼續在同一華為帳號的裝置間同步，電腦端將停止同步。確定要切換嗎？"
     },
     {
       "name": "settings_sync_change_to_webdav_cross_device",
-      "value": "將改為“WebDAV 同步”。切換後，與電腦互聯中的書籤和歷史記錄同步會關閉，無法繼續在電腦端同步；現有資料不會刪除。確定要切換嗎？"
+      "value": "切換到 WebDAV 後，已開啟的書籤會繼續同步。歷史記錄同步和電腦端同步將關閉，現有資料會保留。確定要切換嗎？"
     },
     {
       "name": "settings_sync_change_to_self_host",
@@ -3347,6 +3347,22 @@
     {
       "name": "settings_sync_provider_configure_first",
       "value": "請先完成同步方式配置。"
+    },
+    {
+      "name": "settings_sync_self_host_cleanup_pending",
+      "value": "已中斷連線。歷史記錄的同步狀態尚未更新，請重新開啟同步頁面確認。"
+    },
+    {
+      "name": "settings_sync_self_host_switch_instance",
+      "value": "目前正在使用另一台自建伺服器。請先中斷原伺服器的連線，再與新伺服器配對。"
+    },
+    {
+      "name": "settings_sync_switch_stale",
+      "value": "同步方式已經變更，請重新確認。"
+    },
+    {
+      "name": "settings_sync_switch_status_pending",
+      "value": "同步方式已變更，請重新開啟同步頁面確認狀態。"
     },
     {
       "name": "settings_sync_provider_already_using",

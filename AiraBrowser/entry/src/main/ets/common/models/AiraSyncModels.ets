@@ -210,6 +210,10 @@ export interface AiraSyncRemoteStore {
 export type AiraSyncRemoteKind = 'none' | 'webdav' | 'aira_cloud' | 'huawei_space' | 'self_hosted';
 export type AiraSyncProviderKind = 'webdav' | 'aira_cloud' | 'huawei_space' | 'self_hosted';
 export type AiraSyncDomainId = 'bookmarks' | 'personalization';
+export interface AiraDeferredSyncDomains {
+  bookmarks: boolean;
+  personalization: boolean;
+}
 export type AiraSyncRuntimeDomainId =
   | 'bookmark'
   | 'personalization'
@@ -234,6 +238,7 @@ export interface AiraBookmarkSyncFailure {
 }
 export interface AiraSyncDomainRuntimeState {
   providerIdentity: string;
+  providerSwitchPending?: boolean;
   health: AiraSyncProviderHealth;
   lastAttemptAt: number;
   lastSuccessAt: number;

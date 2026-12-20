@@ -523,6 +523,15 @@ export class SyncFailurePresentationService {
     if (message === '请先完成同步方式配置。') {
       return $r('app.string.settings_sync_provider_configure_first');
     }
+    if (message === 'WebDAV 不同步历史记录，请至少选择书签、主页收藏、小说书架或一项常用设置。') {
+      return $r('app.string.settings_sync_choose_webdav_required');
+    }
+    if (message === '同步方式已经变化，请重新确认。') {
+      return $r('app.string.settings_sync_switch_stale');
+    }
+    if (message === '同步方式已更改，请重新打开同步页面确认状态。') {
+      return $r('app.string.settings_sync_switch_status_pending');
+    }
     if (message === '当前设备已使用此同步方式。') {
       return $r('app.string.settings_sync_provider_already_using');
     }

@@ -561,14 +561,14 @@ export struct SyncExperienceHost {
         this.navigationCoordinator.openSyncWebdavConfig(
           this.buildBoundary('sync_experience_goal'),
           'active',
-          outcome.enableDefaultContent === true
+          outcome.activateAfterConfiguration === true
         );
         return;
       }
       if (outcome.remoteKind === 'self_hosted') {
         this.navigationCoordinator.openSyncPersonalServerConfig(
           this.buildBoundary('sync_experience_goal'),
-          outcome.enableDefaultContent === true
+          outcome.activateAfterConfiguration === true
         );
         return;
       }
