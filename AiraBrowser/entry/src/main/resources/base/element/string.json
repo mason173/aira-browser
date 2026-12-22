@@ -14549,12 +14549,68 @@
       "value": "图片临时文件"
     },
     {
+      "name": "settings_cache_cleanup_system",
+      "value": "系统统计"
+    },
+    {
+      "name": "settings_cache_cleanup_engine",
+      "value": "网页"
+    },
+    {
+      "name": "settings_cache_cleanup_app",
+      "value": "Aira"
+    },
+    {
+      "name": "settings_cache_cleanup_other",
+      "value": "其他"
+    },
+    {
+      "name": "settings_cache_cleanup_included",
+      "value": "其中网页资源占 %1$s"
+    },
+    {
+      "name": "settings_cache_cleanup_previews",
+      "value": "标签页预览"
+    },
+    {
+      "name": "settings_cache_cleanup_snapshots",
+      "value": "标签页恢复文件"
+    },
+    {
+      "name": "settings_cache_cleanup_icons",
+      "value": "网站图标"
+    },
+    {
+      "name": "settings_cache_cleanup_platform_images",
+      "value": "系统图片组件缓存"
+    },
+    {
+      "name": "settings_cache_cleanup_unclassified",
+      "value": "未分类缓存"
+    },
+    {
+      "name": "settings_cache_cleanup_scope",
+      "value": "总量按系统统计。各项大小为估算值，部分缓存由系统管理。清理时会保留正在使用的文件和标签页恢复所需的内容。"
+    },
+    {
+      "name": "settings_cache_cleanup_complete",
+      "value": "已清理可释放的缓存，系统统计可能稍后更新。"
+    },
+    {
+      "name": "settings_cache_cleanup_comparison",
+      "value": "清理前 %1$s，当前 %2$s"
+    },
+    {
+      "name": "settings_cache_cleanup_web_unavailable",
+      "value": "为保护登录状态，已跳过网页缓存。请先在普通标签页打开网页再重试。"
+    },
+    {
       "name": "settings_cache_cleanup_details",
       "value": "缓存明细"
     },
     {
       "name": "settings_cache_cleanup_web",
-      "value": "网页缓存"
+      "value": "网页内核缓存"
     },
     {
       "name": "settings_cache_cleanup_web_unknown",

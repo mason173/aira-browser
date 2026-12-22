@@ -14549,12 +14549,68 @@
       "value": "圖片暫存檔"
     },
     {
+      "name": "settings_cache_cleanup_system",
+      "value": "系統統計"
+    },
+    {
+      "name": "settings_cache_cleanup_engine",
+      "value": "網頁"
+    },
+    {
+      "name": "settings_cache_cleanup_app",
+      "value": "Aira"
+    },
+    {
+      "name": "settings_cache_cleanup_other",
+      "value": "其他"
+    },
+    {
+      "name": "settings_cache_cleanup_included",
+      "value": "其中網頁資源佔 %1$s"
+    },
+    {
+      "name": "settings_cache_cleanup_previews",
+      "value": "分頁預覽"
+    },
+    {
+      "name": "settings_cache_cleanup_snapshots",
+      "value": "分頁還原檔案"
+    },
+    {
+      "name": "settings_cache_cleanup_icons",
+      "value": "網站圖示"
+    },
+    {
+      "name": "settings_cache_cleanup_platform_images",
+      "value": "系統圖片元件快取"
+    },
+    {
+      "name": "settings_cache_cleanup_unclassified",
+      "value": "未分類快取"
+    },
+    {
+      "name": "settings_cache_cleanup_scope",
+      "value": "總量依系統統計。各項大小為估算值，部分快取由系統管理。清理時會保留使用中的檔案和還原分頁所需的內容。"
+    },
+    {
+      "name": "settings_cache_cleanup_complete",
+      "value": "已清理可釋放的快取，系統統計可能稍後更新。"
+    },
+    {
+      "name": "settings_cache_cleanup_comparison",
+      "value": "清理前 %1$s，目前 %2$s"
+    },
+    {
+      "name": "settings_cache_cleanup_web_unavailable",
+      "value": "為保護登入狀態，已略過網頁快取。請先在一般分頁開啟網頁再重試。"
+    },
+    {
       "name": "settings_cache_cleanup_details",
       "value": "快取明細"
     },
     {
       "name": "settings_cache_cleanup_web",
-      "value": "網頁快取"
+      "value": "網頁核心快取"
     },
     {
       "name": "settings_cache_cleanup_web_unknown",

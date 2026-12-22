@@ -14,7 +14,8 @@ function missing() { return Object.assign(new Error('Missing file'), { code: 139
 function fixture() {
   const files = new Map(), dirs = new Set(), handles = new Map(), timers = [];
   const context = { cacheDir: '/cache' };
-  const facts = { dismiss: undefined, gallery: async () => ['/gallery/photo'], engine: 0 };
+  const facts = { dismiss: undefined, gallery: async () => ['/gallery/photo'], engine: 0,
+    deviceInfo: { sdkApiVersion: 26 }, storage: {}, measurements: 0 };
   const bytes = new Uint8Array(MiB);
   bytes.set([0x89, 0x50, 0x4e, 0x47]);
   function add(p, size, time = Date.now()) {
@@ -30,6 +31,7 @@ function fixture() {
       return [...files.keys()].filter(f => path.dirname(f) === p).map(f => path.basename(f));
     },
     stat: async p => { if (!files.has(p)) throw missing(); return files.get(p); },
+    lstat: async p => { if (!files.has(p)) throw missing(); return files.get(p); },
     open: async p => { const fd = Symbol(); add(p, 0); handles.set(fd, p); return { fd }; },
     close: async f => handles.delete(f.fd),
     write: async (fd, data, opts) => {
@@ -41,6 +43,11 @@ function fixture() {
     rename: async (a, b) => { const file = files.get(a); if (!file) throw missing(); files.set(b, file); files.delete(a); }
   };
   const libraries = {
+    '@kit.BasicServicesKit': {deviceInfo: facts.deviceInfo},
+    BrowserCacheStorageStats: {
+      readBrowserCacheStorageStats: async () => { facts.measurements++; return {...facts.storage}; },
+      readSystemCacheBytes: async () => facts.storage.systemBytes
+    },
     '@kit.CoreFileKit': { fileIo, fileUri: { getUriFromPath: p => 'file://' + p } },
     '@kit.ArkTS': { util: { generateRandomUUID: require('node:crypto').randomUUID } },
     '@kit.NetworkKit': { http: { RequestMethod: { GET: 1 }, HttpDataType: { ARRAY_BUFFER: 1 } } },
@@ -88,7 +95,8 @@ function fixture() {
     vm.runInNewContext(code.get(name), { exports, ArrayBuffer, Uint8Array, $r: key => key,
       setTimeout: (fn, ms) => { timers.push({fn, ms}); return timers.length; },
       require: id => {
-        if (['BrowserImageFileCache','SiteDataControlService'].includes(path.basename(id))) return load(path.basename(id));
+        if (['BrowserImageFileCache','SiteDataControlService','BrowserCacheBudget','BrowserWebResourceCache']
+          .includes(path.basename(id))) return load(path.basename(id));
         return libraries[id] ?? libraries[path.basename(id)] ?? {};
       }
     });
@@ -296,15 +304,98 @@ test('private boundaries never inspect or clear regular data and ignore outstand
   const regular = screen.open({}, next => { state = next; });
   await Promise.resolve();
   const ongoing = requests;
+  const measurements = f.facts.measurements;
   for (const boundary of [{privacyMode:'private', dataScope:'profile_persistent'}, {dataScope:'session_ephemeral'}]) {
     await screen.open(boundary, next => { state = next; });
     await screen.clear();
     assert.equal(state.phase, 'private');
     assert.equal(state.usage, undefined);
     assert.equal(requests, ongoing);
+    assert.equal(f.facts.measurements, measurements);
     assert.equal(f.facts.engine, 0);
   }
   release();
   await regular;
   assert.equal(state.phase, 'private');
+});
+
+test('system usage includes the Web resource subset once and leaves unidentified bytes unassigned', async () => {
+  const f = fixture(), {CacheCleanupCoordinator} = f.load('CacheCleanupCoordinator');
+  f.facts.storage = {systemBytes: 3072*MiB, webBytes: 2600*MiB, webResourceBytes: 100*MiB,
+    previewBytes: 5*MiB, snapshotBytes: 10*MiB, iconBytes: 2*MiB, platformImageBytes: 40*MiB};
+  f.add('/cache/reader-mode-images/legacy.png', MiB);
+  let state, prunes = 0;
+  const screen = new CacheCleanupCoordinator({}, async () => {
+    prunes++;
+    f.facts.storage.systemBytes -= 109*MiB;
+    f.facts.storage.snapshotBytes -= 8*MiB;
+    f.facts.storage.webBytes -= 100*MiB;
+    f.facts.storage.webResourceBytes = 0;
+  });
+  await screen.open({}, next => { state = next; });
+  assert.equal(state.storage.systemBytes, 3072*MiB);
+  assert.equal(state.otherBytes, (3072-2600-5-10-2-40-1)*MiB);
+  assert.equal(prunes, 0);
+  f.facts.storage.systemBytes += MiB; // Changed while the page was open.
+  await Promise.all([screen.clear(), screen.clear()]);
+  assert.equal(prunes, 1);
+  assert.equal(state.beforeBytes, 3073*MiB);
+  assert.equal(state.storage.systemBytes, (3073-109)*MiB);
+  assert.equal(state.storage.snapshotBytes, 2*MiB);
+  assert.equal(state.result.hasError, false);
+});
+
+test('incomplete and inconsistent measurements cannot imply zero usage or negative other bytes', async () => {
+  const f = fixture(), {CacheCleanupCoordinator} = f.load('CacheCleanupCoordinator');
+  const screen = new CacheCleanupCoordinator({}, async () => { throw Error('busy'); });
+  let state;
+  f.facts.storage = {webBytes: 100*MiB};
+  await screen.open({}, next => { state = next; });
+  assert.equal(state.storage.systemBytes, undefined);
+  assert.equal(state.otherBytes, undefined);
+  f.facts.storage = {systemBytes: MiB, webBytes: 100*MiB, previewBytes: 0, snapshotBytes: 0,
+    iconBytes: 0, platformImageBytes: 0};
+  await screen.clear();
+  assert.equal(state.otherBytes, undefined);
+  assert.equal(state.result.hasError, true);
+  assert.equal(f.facts.engine, 1);
+});
+
+test('on older systems clearing cached resources never falls back to sweeping a directory with cookies', async () => {
+  const f = fixture();
+  f.facts.deviceInfo.sdkApiVersion = 22;
+  const runtime = f.load('BrowserWebResourceCache');
+  const calls = [];
+  runtime.rememberRegularWebController({removeCache: rom => calls.push(rom)}, true);
+  await f.read(10, 1);
+  const screen = new (f.load('CacheCleanupCoordinator').CacheCleanupCoordinator)({});
+  let state;
+  await screen.open({}, next => { state = next; });
+  await screen.clear();
+  assert.equal(state.result.webCacheUnavailable, true);
+  assert.equal(state.usage.reader.bytes, 0);
+  assert.equal(f.facts.engine, 0);
+  assert.deepEqual(calls, []);
+  const controller = {removeCache: rom => calls.push(rom)};
+  runtime.rememberRegularWebController(controller, false);
+  await screen.clear();
+  assert.equal(state.result.hasError, false);
+  assert.deepEqual(calls, [true]);
+  assert.equal(f.facts.engine, 0);
+});
+
+test('a legacy cookie file or unreadable metadata on API 26 blocks a global clear during upgrades', async () => {
+  const f = fixture(), runtime = f.load('BrowserWebResourceCache');
+  const calls = [];
+  const controller = { removeCache: disk => calls.push(disk) };
+  runtime.rememberRegularWebController(controller, false);
+  f.add('/cache/web/Cookies', 8192);
+  await f.clear();
+  assert.equal(f.facts.engine, 0);
+  assert.deepEqual(calls, [true]);
+  assert.equal(f.files.has('/cache/web/Cookies'), true);
+  f.fileIo.lstat = async () => { throw Object.assign(Error('permission denied'), {code: 13900012}); };
+  await f.clear();
+  assert.equal(f.facts.engine, 0);
+  assert.deepEqual(calls, [true, true]);
 });

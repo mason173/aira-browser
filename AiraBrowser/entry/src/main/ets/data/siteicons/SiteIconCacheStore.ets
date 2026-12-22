@@ -1,3 +1,4 @@
+import { sharedBrowsingActivitySignal } from '../../common/activity/BrowsingActivitySignal';
 import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
@@ -525,7 +526,7 @@ export class SiteIconCacheStore {
 
   private async listPruneCandidates(dir: string): Promise<SiteIconCachePruneCandidate[]> {
     const candidates: SiteIconCachePruneCandidate[] = [];
-    const indexedPaths: string[] = [];
+    const indexedPaths: Set<string> = new Set();
     await this.appendDatabasePruneCandidates(dir, candidates, indexedPaths);
     let fileNames: string[] = [];
     try {
@@ -535,12 +536,15 @@ export class SiteIconCacheStore {
     }
 
     for (let index = 0; index < fileNames.length; index += 1) {
+      if (index > 0 && index % 64 === 0) {
+        await this.yieldDuringMaintenance();
+      }
       const fileName = fileNames[index];
       if (!this.isCacheImageFileName(fileName)) {
         continue;
       }
       const path = `${dir}/${fileName}`;
-      if (indexedPaths.indexOf(path) >= 0) {
+      if (indexedPaths.has(path)) {
         continue;
       }
       try {
@@ -570,7 +574,7 @@ export class SiteIconCacheStore {
   private async appendDatabasePruneCandidates(
     dir: string,
     candidates: SiteIconCachePruneCandidate[],
-    indexedPaths: string[]
+    indexedPaths: Set<string>
   ): Promise<void> {
     let records: SiteIconMetadataRecord[] = [];
     try {
@@ -580,6 +584,9 @@ export class SiteIconCacheStore {
     }
 
     for (let index = 0; index < records.length; index += 1) {
+      if (index > 0 && index % 32 === 0) {
+        await this.yieldDuringMaintenance();
+      }
       const record = records[index];
       const path = this.toFilePath(record.fileUri);
       if (!this.isPathInDir(path, dir)) {
@@ -607,11 +614,17 @@ export class SiteIconCacheStore {
           bytes: Math.max(0, Math.floor(stat.size)),
           lastUsedAt: record.lastAccessedAt > 0 ? record.lastAccessedAt : record.updatedAt
         });
-        indexedPaths.push(path);
+        indexedPaths.add(path);
       } catch (_error) {
         await this.database.deleteSiteIconMetadata(record.domain);
       }
     }
+  }
+
+  private async yieldDuringMaintenance(): Promise<void> {
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, sharedBrowsingActivitySignal.isInteracting() ? 32 : 0);
+    });
   }
 
   private async removePruneCandidate(candidate: SiteIconCachePruneCandidate): Promise<boolean> {

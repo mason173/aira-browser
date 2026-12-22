@@ -155,7 +155,7 @@ function start(keepSessions = false, disk = { engine: [], preferences: new Map()
     'AiraTabSessionProbe', 'AiraNavForensicsProbe', 'BrowserWindowRuntime', 'BrowserSearchInvocationRuntime',
     'BrowserPrivateModeForegroundSignal', 'BrowserTabPreviewLifecycleSignal', 'sharedAppCrashDiagnosticsService',
     'sharedActivityForegroundSessionCoordinator', 'sharedSyncExperienceCoordinator', 'sharedAiraHttpRequestGate',
-    'sharedBrowserRuntimeMaintenanceCoordinator', 'sharedBrowserContinuationCoordinator', 'sharedDownloadRuntimeService',
+    'sharedBrowserRuntimeMaintenanceCoordinator', 'sharedBrowserCacheMaintenance', 'sharedBrowserContinuationCoordinator', 'sharedDownloadRuntimeService',
     'sharedBrowserLargeScreenWindowChromeService', 'sharedWebAppSessionCoordinator', 'sharedBrowserHttpsFirstNavigationService'
   ]) deps[name] = unrelated;
   for (const file of [

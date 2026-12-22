@@ -20,6 +20,7 @@ import {
   sharedAdBlockRepository,
   sharedDownloadRuntimeService,
   sharedBrowserRuntimeMaintenanceCoordinator,
+  sharedBrowserCacheMaintenance,
   sharedBrowserFingerprintPrivacyPolicyService,
   sharedBrowserUserAgentHostPolicyService,
   sharedBrowserUserAgentSettingsRepository,
@@ -458,6 +459,7 @@ export default class EntryAbility extends UIAbility {
     BrowserSearchInvocationRuntime.clearWindow(this.currentWindowId);
     if (!BrowserWindowRuntime.hasForegroundWindows()) {
       sharedAppCrashDiagnosticsService.notifyBackground();
+      sharedBrowserCacheMaintenance.notifyBackground();
       this.pauseArkWebTimersForProcessBackground();
       sharedSyncExperienceCoordinator.notifyAppBackground();
     }
@@ -530,6 +532,7 @@ export default class EntryAbility extends UIAbility {
     sharedActivityForegroundSessionCoordinator.markForeground();
     sharedSyncExperienceCoordinator.notifyAppForeground();
     sharedBrowserRuntimeMaintenanceCoordinator.notifyForeground();
+    sharedBrowserCacheMaintenance.notifyForeground();
     refreshBrowserThemeForSystemConfigurationChange();
     restoreArkWebAppProxyAfterForeground();
     void sharedWebAppDesktopInstallSyncService.sync();
@@ -560,6 +563,7 @@ export default class EntryAbility extends UIAbility {
     sharedActivityForegroundSessionCoordinator.markBackground();
     if (!BrowserWindowRuntime.hasForegroundWindows()) {
       sharedAppCrashDiagnosticsService.notifyBackground();
+      sharedBrowserCacheMaintenance.notifyBackground();
       this.pauseArkWebTimersForProcessBackground();
       sharedSyncExperienceCoordinator.notifyAppBackground();
       // Speculative traffic would otherwise keep the NetStack multi handle busy across the whole background

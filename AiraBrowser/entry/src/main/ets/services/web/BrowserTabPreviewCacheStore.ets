@@ -11,6 +11,7 @@ import {
   BrowserTabPreviewTransitionSource
 } from './BrowserTabPreviewTypes';
 import { sharedBrowserTabPreviewMetrics } from '../../core/browser/BrowserTabPreviewMetricsService';
+import { previewTabKey, sharedPreviewCacheMaintenance } from './BrowserTabPreviewCacheMaintenance';
 
 const PREVIEW_IMAGE_CACHE_DIR_NAME: string = 'tab-preview-images';
 const PREVIEW_IMAGE_CACHE_QUALITY: number = 80;
@@ -74,12 +75,21 @@ export class BrowserTabPreviewCacheStore {
   private textDecoder: util.TextDecoder = util.TextDecoder.create('utf-8');
   private scopeId: string = DEFAULT_BROWSER_TAB_PREVIEW_SCOPE_ID;
 
+  static async pruneOrphans(loadRetainedIds: () => Promise<string[]>): Promise<number> {
+    const root = `${AppRuntimeContext.getApplicationContext().cacheDir}/${PREVIEW_IMAGE_CACHE_DIR_NAME}`;
+    return sharedPreviewCacheMaintenance.prune(root, loadRetainedIds);
+  }
+
   setScopeId(scopeId: string): void {
     const normalizedScopeId = this.sanitizeCacheSegment(scopeId);
     this.scopeId = normalizedScopeId.length > 0 ? normalizedScopeId : DEFAULT_BROWSER_TAB_PREVIEW_SCOPE_ID;
   }
 
   async restoreSharedSnapshotImageInfo(tabId: string): Promise<BrowserTabPreviewCachedImageInfo | undefined> {
+    return sharedPreviewCacheMaintenance.use([tabId], () => this.readSharedSnapshotImageInfo(tabId));
+  }
+
+  private async readSharedSnapshotImageInfo(tabId: string): Promise<BrowserTabPreviewCachedImageInfo | undefined> {
     const path = await this.findLatestPreviewImagePath(`${tabId}-shared`);
     if (path.length <= 0) {
       return undefined;
@@ -109,11 +119,19 @@ export class BrowserTabPreviewCacheStore {
   async buildSharedSnapshotRestorePathIndex(tabIds: string[]): Promise<BrowserTabPreviewCacheRestorePathIndex> {
     const activeTabIds = this.buildActiveTabIdMap(tabIds);
     return {
-      latestPathsByTabId: await this.findLatestSharedPreviewImagePaths(activeTabIds)
+      latestPathsByTabId: await sharedPreviewCacheMaintenance.use(tabIds,
+        () => this.findLatestSharedPreviewImagePaths(activeTabIds))
     };
   }
 
   async readSharedSnapshotRestoreIndex(
+    pathIndex: BrowserTabPreviewCacheRestorePathIndex,
+    tabIds: string[]
+  ): Promise<BrowserTabPreviewCacheRestoreIndex> {
+    return sharedPreviewCacheMaintenance.use(tabIds, () => this.readSharedSnapshotBatch(pathIndex, tabIds));
+  }
+
+  private async readSharedSnapshotBatch(
     pathIndex: BrowserTabPreviewCacheRestorePathIndex,
     tabIds: string[]
   ): Promise<BrowserTabPreviewCacheRestoreIndex> {
@@ -222,6 +240,15 @@ export class BrowserTabPreviewCacheStore {
     tabId: string,
     transitionSource: BrowserTabPreviewTransitionSource
   ): Promise<BrowserTabPreviewPersistedImageStats> {
+    const id = tabId.endsWith('-shared') ? tabId.slice(0, -'-shared'.length) : tabId;
+    return sharedPreviewCacheMaintenance.use([id], () => this.persistPreviewImage(pixelMap, tabId, transitionSource));
+  }
+
+  private async persistPreviewImage(
+    pixelMap: image.PixelMap,
+    tabId: string,
+    transitionSource: BrowserTabPreviewTransitionSource
+  ): Promise<BrowserTabPreviewPersistedImageStats> {
     const startedAt = Date.now();
     const source = transitionSource.captureSource;
     try {
@@ -271,6 +298,15 @@ export class BrowserTabPreviewCacheStore {
   }
 
   async duplicateSharedSnapshotImage(
+    sourceTabId: string,
+    targetTabId: string,
+    transitionSource: BrowserTabPreviewTransitionSource
+  ): Promise<BrowserTabPreviewCachedImageInfo | undefined> {
+    return sharedPreviewCacheMaintenance.use([sourceTabId, targetTabId],
+      () => this.copySharedSnapshotImage(sourceTabId, targetTabId, transitionSource));
+  }
+
+  private async copySharedSnapshotImage(
     sourceTabId: string,
     targetTabId: string,
     transitionSource: BrowserTabPreviewTransitionSource
@@ -863,7 +899,7 @@ export class BrowserTabPreviewCacheStore {
   }
 
   private sanitizeTabId(tabId: string): string {
-    return tabId.trim().replace(/[^a-zA-Z0-9._-]/g, '_');
+    return previewTabKey(tabId);
   }
 
   private resolveOriginalTabIdFromSanitized(sanitizedTabId: string, activeTabIds: Record<string, boolean>): string {

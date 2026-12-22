@@ -1,3 +1,4 @@
+import { BROWSER_READER_BUDGET_BYTES, BROWSER_ACTION_BUDGET_BYTES } from './BrowserCacheBudget';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
@@ -18,7 +19,6 @@ export interface BrowserImageCacheBreakdown {
   actions: BrowserImageCacheUsage;
 }
 
-const MIB: number = 1024 * 1024;
 const MISSING_FILE: number = 13900002;
 
 class BrowserImageFileCache {
@@ -245,8 +245,8 @@ class BrowserImageFileCache {
   }
 }
 
-export const readerImageFiles = new BrowserImageFileCache('reader-mode-images', 128 * MIB, 1024);
-export const imageActionFiles = new BrowserImageFileCache('web-image-context-actions', 64 * MIB, 128,
+export const readerImageFiles = new BrowserImageFileCache('reader-mode-images', BROWSER_READER_BUDGET_BYTES, 1024);
+export const imageActionFiles = new BrowserImageFileCache('web-image-context-actions', BROWSER_ACTION_BUDGET_BYTES, 128,
   24 * 60 * 60 * 1000);
 
 export async function maintainBrowserImageCaches(): Promise<void> {

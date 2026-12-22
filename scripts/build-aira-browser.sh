@@ -394,6 +394,11 @@ node --test "${REPO_ROOT}/scripts/check-aira-native-login-check.cjs" \
   "${REPO_ROOT}/scripts/check-aira-web-appearance-refresh.cjs" \
   "${REPO_ROOT}/scripts/check-aira-web-top-color.cjs" \
   "${REPO_ROOT}/scripts/check-aira-web-top-sampler.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-browser-image-cache.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-cache-maintenance.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-cache-storage-stats.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-cache-previews.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-cache-snapshots.cjs" \
   "${REPO_ROOT}/scripts/check-aira-site-web-appearance.cjs" \
   "${REPO_ROOT}/scripts/check-aira-frame-command-events.cjs" \
   "${REPO_ROOT}/scripts/check-aira-login-frame-isolation.cjs" \

@@ -212,6 +212,7 @@ if (process.argv[2]) {
       return `export ${declaration}`;
     }).join('\n');
     const attrs = {};
+    const attached = [];
     const enums = new Proxy({}, { get: (_target, key) => key });
     const globals = {
       exports: {}, Stack: probe, AIRA_VIDEO_TAKEOVER_ENABLED: true,
@@ -223,6 +224,7 @@ if (process.argv[2]) {
       HOSTED_WEB_NATIVE_BRIDGE_METHODS: [],
       buildHostedWebDocumentStartScripts: () => [], buildHostedWebDocumentEndScripts: () => [],
       applyHostedWebSafeBrowsing: noop, configureHostedWebBackForwardCache: noop,
+      rememberRegularWebController: (controller, incognito) => attached.push({controller, incognito}),
       AiraLoadScrollJankProbe: { beginUiTask: noop, endUiTask: noop }
     };
     vm.runInNewContext(ts.transpileModule(functions, {
@@ -242,6 +244,9 @@ if (process.argv[2]) {
       observeComponentCreation2: callback => callback(1, true)
     }, config);
     attrs.onControllerAttached();
+    assert.equal(attached.length, 1);
+    assert.equal(attached[0].controller, h.originalController);
+    assert.equal(attached[0].incognito, false);
     attrs.onRenderExited?.({ renderExitReason: 1 });
     assert.equal(h.registry.getRuntime(h.tab.id).hasLiveController, false,
       'A renderer killed in the background must not remain falsely live');

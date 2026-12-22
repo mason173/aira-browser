@@ -1,3 +1,5 @@
+import { sharedBrowsingActivitySignal } from '../../common/activity/BrowsingActivitySignal';
+import { BROWSER_ICON_BUDGET_BYTES } from '../web/BrowserCacheBudget';
 import { AiraSystemHttpRequest } from '../network/AiraSystemHttpRequest';
 import {
   AiraHttpRequestCancellation,
@@ -37,7 +39,6 @@ const REQUEST_TIMEOUT_MS: number = 6000;
 const MAX_MEMORY_CACHE_ENTRIES: number = 256;
 const MAX_FAILED_DOMAIN_ENTRIES: number = 256;
 const SITE_ICON_CACHE_MAX_FILES: number = 1200;
-const SITE_ICON_CACHE_MAX_BYTES: number = 24 * 1024 * 1024;
 const SITE_ICON_CACHE_PRUNE_INTERVAL_MS: number = 30 * 60 * 1000;
 const TRANSIENT_FAILURE_TTL_MS: number = 5 * 60 * 1000;
 const INVALID_PAYLOAD_FAILURE_TTL_MS: number = 24 * 60 * 60 * 1000;
@@ -85,7 +86,7 @@ export class SiteIconService {
   private static sharedFailedDomains: SiteIconFailedDomainEntry[] = [];
   private static sharedInFlightEntries: SiteIconInFlightEntry[] = [];
   private static sharedCurrentPageCandidateInFlightEntries: SiteIconCurrentPageCandidateInFlightEntry[] = [];
-  private static sharedPruneInFlight: boolean = false;
+  private static sharedPruneInFlight?: Promise<SiteIconCachePruneResult>;
   private static sharedLastPruneStartedAt: number = 0;
   private discoveryService: SiteIconDiscoveryService = new SiteIconDiscoveryService();
   private resolutionPolicyService: SiteIconResolutionPolicyService = new SiteIconResolutionPolicyService();
@@ -347,11 +348,20 @@ export class SiteIconService {
   }
 
   async prune(): Promise<SiteIconCachePruneResult> {
+    if (SiteIconService.sharedPruneInFlight !== undefined) {
+      return SiteIconService.sharedPruneInFlight;
+    }
     const pruneOptions: SiteIconCachePruneOptions = {
       maxFiles: SITE_ICON_CACHE_MAX_FILES,
-      maxBytes: SITE_ICON_CACHE_MAX_BYTES
+      maxBytes: BROWSER_ICON_BUDGET_BYTES
     };
-    return await this.cacheStore.pruneCache(pruneOptions);
+    SiteIconService.sharedLastPruneStartedAt = Date.now();
+    SiteIconService.sharedPruneInFlight = this.cacheStore.pruneCache(pruneOptions);
+    try {
+      return await SiteIconService.sharedPruneInFlight;
+    } finally {
+      SiteIconService.sharedPruneInFlight = undefined;
+    }
   }
 
   peekUri(url: string): string {
@@ -947,14 +957,11 @@ export class SiteIconService {
 
   private pruneCacheSoon(): void {
     const now = Date.now();
-    if (SiteIconService.sharedPruneInFlight ||
-      now - SiteIconService.sharedLastPruneStartedAt < SITE_ICON_CACHE_PRUNE_INTERVAL_MS) {
+    if (SiteIconService.sharedPruneInFlight !== undefined ||
+      now - SiteIconService.sharedLastPruneStartedAt < SITE_ICON_CACHE_PRUNE_INTERVAL_MS ||
+      sharedBrowsingActivitySignal.isBrowsingRecently()) {
       return;
     }
-    SiteIconService.sharedPruneInFlight = true;
-    SiteIconService.sharedLastPruneStartedAt = now;
-    void this.prune().finally(() => {
-      SiteIconService.sharedPruneInFlight = false;
-    });
+    void this.prune().catch((_error: Error): void => {});
   }
 }

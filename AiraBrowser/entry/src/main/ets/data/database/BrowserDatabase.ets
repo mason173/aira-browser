@@ -2991,6 +2991,64 @@ export class BrowserDatabase {
     }
   }
 
+  // Preview maintenance also protects windows that have not been opened since launch.
+  // A failed or partial read must never be interpreted as a list of closed tabs.
+  async listPersistedTabIds(): Promise<string[]> {
+    const store = await this.getStore();
+    const result = await store.query(new relationalStore.RdbPredicates(TAB_SESSIONS_TABLE), ['id']);
+    return this.readCacheReferences(result, 'id');
+  }
+
+  // Only the bounded recently-closed rows store a path inside a JSON payload.
+  // Read both tables once, across windows, without needing SQLite JSON extensions.
+  async listPersistedSnapshotPaths(): Promise<string[]> {
+    const store = await this.getStore();
+    const result = await store.querySql(
+      `SELECT web_state_path, '' AS tab_payload FROM ${TAB_SESSIONS_TABLE} WHERE web_state_path <> '' ` +
+      `UNION ALL SELECT '', tab_payload FROM ${RECENTLY_CLOSED_TABS_TABLE}`);
+    return this.readCacheReferences(result, 'web_state_path');
+  }
+
+  private async readCacheReferences(
+    result: relationalStore.ResultSet,
+    columnName: 'id' | 'web_state_path'
+  ): Promise<string[]> {
+    try {
+      const references: string[] = [];
+      const column = result.getColumnIndex(columnName);
+      const payloadColumn = columnName === 'web_state_path' ? result.getColumnIndex('tab_payload') : -1;
+      if (column < 0 || (columnName === 'web_state_path' && payloadColumn < 0)) {
+        throw new Error('Missing cache reference column.');
+      }
+      let rows = 0;
+      while (result.goToNextRow()) {
+        let value = result.getString(column);
+        if (value.length === 0 && payloadColumn >= 0) {
+          const tab = JSON.parse(result.getString(payloadColumn)) as Partial<TabRecord>;
+          value = tab.webStatePath ?? '';
+          if (typeof value !== 'string') {
+            throw new Error('Invalid tab snapshot path.');
+          }
+        }
+        if (value.length > 0) {
+          references.push(value);
+        }
+        rows++;
+        if (rows % 32 === 0) {
+          await new Promise<void>((resolve: () => void) => {
+            setTimeout(resolve, sharedBrowsingActivitySignal.isInteracting() ? 32 : 0);
+          });
+        }
+      }
+      if (rows !== result.rowCount) {
+        throw new Error('Incomplete tab cache references.');
+      }
+      return references;
+    } finally {
+      result.close();
+    }
+  }
+
   async listTabRecords(windowId: string = 'window-main', profileId?: string): Promise<TabRecord[]> {
     try {
       const store = await this.getStore();

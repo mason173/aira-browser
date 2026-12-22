@@ -209,7 +209,8 @@ import { LocalBackupCoordinator } from '../../core/backup/LocalBackupCoordinator
 import { LocalBackupService } from '../../services/backup/LocalBackupService';
 import { AiraCloudBookmarkV4RecoveryService } from
   '../../services/sync/AiraCloudBookmarkV4RecoveryService';
-import { maintainBrowserImageCaches } from '../../services/web/BrowserImageFileCache';
+import { BrowserCacheMaintenanceCoordinator } from '../../core/settings/BrowserCacheMaintenanceCoordinator';
+import { BrowserWindowRuntime } from '../runtime/BrowserWindowRuntime';
 import { BrowserUserAgentHostPolicyService } from '../../services/web/BrowserUserAgentHostPolicyService';
 import {
   BrowserFingerprintPrivacyPolicyService
@@ -236,6 +237,14 @@ interface BrowserRuntimeIdleWarmupTask {
 }
 
 export const sharedBrowserDatabase: BrowserDatabase = sharedBrowserDatabaseInstance;
+export const sharedBrowserCacheMaintenance: BrowserCacheMaintenanceCoordinator =
+  new BrowserCacheMaintenanceCoordinator(
+    async (): Promise<string[]> => {
+      const savedIds = await sharedBrowserDatabase.listPersistedTabIds();
+      return savedIds.concat(BrowserWindowRuntime.listRetainedTabIds());
+    },
+    () => sharedBrowserDatabase.listPersistedSnapshotPaths()
+  );
 export const sharedPersonalizationSyncConfigStore: PersonalizationSyncConfigStore =
   new PersonalizationSyncConfigStore();
 export const sharedPreferencesRepository: PreferencesRepository =
@@ -1269,9 +1278,6 @@ function buildDeferredBrowserRepositoryWarmupTasks(): BrowserRuntimeIdleWarmupTa
   }, {
     id: 'aira_local_bookmark_overview_cache',
     run: () => sharedAiraLocalBookmarkOverviewCacheRepository.initialize().then(() => undefined)
-  }, {
-    id: 'image_cache_cleanup',
-    run: maintainBrowserImageCaches
   }];
 }
 

@@ -382,6 +382,10 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
     this.reconcileExternalNavigationPrompt(url);
   }
 
+  protectPendingSnapshotRestore(path: string): void {
+    this.dependencies.webStateSnapshotStore.protectPendingRestore(path);
+  }
+
   async cleanupClosedTabRuntime(request: BrowserClosedTabRuntimeCleanupRequest): Promise<void> {
     const host = this.dependencies.host;
     this.featureEffectsCoordinator.blockClosedTabUserScriptDocument(request.tabId);

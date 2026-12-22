@@ -1,3 +1,4 @@
+import { clearWebResourceCache } from './BrowserWebResourceCache';
 import { clearBrowserImageCaches } from './BrowserImageFileCache';
 import { webview } from '@kit.ArkWeb';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -65,8 +66,14 @@ export interface SitePermissionBoundarySummary {
   summaryLine: string;
 }
 
+interface CacheRemovalResult {
+  imageBytes: number;
+  webCleared: boolean;
+}
+
 export interface SiteDataClearResult {
   clearedImageBytes?: number;
+  webCacheUnavailable?: boolean;
   hasError: boolean;
   message: string;
   failureMessages?: string[];
@@ -871,7 +878,7 @@ export class SiteDataControlService {
 
     if (plan.clearCache) {
       try {
-        await this.clearCache(controllerAttached, controller);
+        await this.clearCache(controllerAttached, controller, plan.clearCookies);
       } catch (error) {
         failureMessages.push(resolveAppResourceText($r('app.string.site_data_failure_cache', JSON.stringify(error))));
       }
@@ -919,6 +926,7 @@ export class SiteDataControlService {
     }
     const failureMessages: string[] = [];
     let clearedImageBytes: number | undefined = undefined;
+    let webCacheUnavailable = false;
     const normalizedProfileId = normalizeBrowserProfileId(profileId);
     const normalizedDataScope = context.dataScope;
     const isSessionEphemeral = context.isSessionEphemeral;
@@ -941,7 +949,12 @@ export class SiteDataControlService {
 
     if (!isSessionEphemeral && selection.clearCache) {
       try {
-        clearedImageBytes = await this.clearCache(controllerAttached, controller);
+        const cleared = await this.clearCache(controllerAttached, controller, selection.clearCookies);
+        clearedImageBytes = cleared.imageBytes;
+        webCacheUnavailable = !cleared.webCleared;
+        if (webCacheUnavailable) {
+          failureMessages.push(resolveAppResourceText($r('app.string.settings_cache_cleanup_web_unavailable')));
+        }
       } catch (error) {
         failureMessages.push(resolveAppResourceText($r('app.string.site_data_failure_cache', JSON.stringify(error))));
       }
@@ -960,6 +973,8 @@ export class SiteDataControlService {
     if (failureMessages.length > 0) {
       return {
         hasError: true,
+        webCacheUnavailable: webCacheUnavailable,
+        clearedImageBytes: clearedImageBytes,
         message: resolveAppResourceText($r('app.string.site_data_partial_clear_failed', failureMessages.join(resolveAppResourceText($r('app.string.site_data_detail_separator'))))),
         failureMessages: failureMessages.slice()
       };
@@ -1104,18 +1119,19 @@ export class SiteDataControlService {
     };
   }
 
-  private async clearCache(controllerAttached: boolean, controller?: webview.WebviewController): Promise<number> {
-    let clearedBytes = 0;
+  private async clearCache(
+    controllerAttached: boolean,
+    controller: webview.WebviewController | undefined,
+    clearCookies: boolean
+  ): Promise<CacheRemovalResult> {
+    let imageBytes = 0;
+    let webCleared = false;
     try {
-      if (controllerAttached && controller !== undefined) {
-        controller.removeCache(true);
-      } else {
-        webview.WebviewController.removeAllCache(true);
-      }
+      webCleared = await clearWebResourceCache(controllerAttached ? controller : undefined, clearCookies);
     } finally {
-      clearedBytes = await clearBrowserImageCaches();
+      imageBytes = await clearBrowserImageCaches();
     }
-    return clearedBytes;
+    return { imageBytes: imageBytes, webCleared: webCleared };
   }
 
   private async clearAllCookiesForContext(isSessionEphemeral: boolean): Promise<void> {

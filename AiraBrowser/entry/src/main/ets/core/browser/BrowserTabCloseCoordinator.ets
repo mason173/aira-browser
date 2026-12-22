@@ -1016,6 +1016,11 @@ export class BrowserTabCloseCoordinator {
     result: BrowserRestoreRecentlyClosedTabResult,
     host: BrowserCloseTabApplicationHost
   ): void {
+    const restoredPath = this.findTabById(result.tabs, result.restoredTabId)?.webStatePath ?? '';
+    if (restoredPath.length > 0) {
+      // The recent entry can leave persistent storage before ArkWeb is attached.
+      this.dependencies.resolveWebPageLifecycleCoordinator().protectPendingSnapshotRestore(restoredPath);
+    }
     host.persistActiveTabSnapshot('restore-recently-closed');
     host.applyRestoredTabState(result.tabs, result.activeTabId);
     this.dependencies.tabSwitchCoordinator.synchronizeWebTabsAndPreviewAssets();

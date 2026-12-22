@@ -1,3 +1,4 @@
+import { rememberRegularWebController } from '../../services/web/BrowserWebResourceCache';
 import { BuilderNode, FrameNode, NodeController, UIContext } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { AIRA_VIDEO_TAKEOVER_ENABLED } from '../../common/config/BuildVariantFlags';
@@ -1279,6 +1280,7 @@ function HostedWebNodeBuilder(config: HostedWebNodeConfig) {
       })
       .onControllerAttached(() => {
         const probeStartedAt = AiraLoadScrollJankProbe.beginUiTask('web_controller_attached');
+        rememberRegularWebController(config.controller, config.incognitoMode === true);
         applyHostedWebSafeBrowsing(config);
         configureHostedWebBackForwardCache(config.tabId, config.controller, 'hosted_web_controller_attached', true);
         config.callbacks.onControllerAttached(config.tabId);

@@ -14549,12 +14549,68 @@
       "value": "Temporary images"
     },
     {
+      "name": "settings_cache_cleanup_system",
+      "value": "System total"
+    },
+    {
+      "name": "settings_cache_cleanup_engine",
+      "value": "Web"
+    },
+    {
+      "name": "settings_cache_cleanup_app",
+      "value": "Aira"
+    },
+    {
+      "name": "settings_cache_cleanup_other",
+      "value": "Other"
+    },
+    {
+      "name": "settings_cache_cleanup_included",
+      "value": "Includes %1$s of web resources"
+    },
+    {
+      "name": "settings_cache_cleanup_previews",
+      "value": "Tab previews"
+    },
+    {
+      "name": "settings_cache_cleanup_snapshots",
+      "value": "Tab recovery files"
+    },
+    {
+      "name": "settings_cache_cleanup_icons",
+      "value": "Site icons"
+    },
+    {
+      "name": "settings_cache_cleanup_platform_images",
+      "value": "System image cache"
+    },
+    {
+      "name": "settings_cache_cleanup_unclassified",
+      "value": "Unclassified cache"
+    },
+    {
+      "name": "settings_cache_cleanup_scope",
+      "value": "The total comes from the system. Category sizes are estimates. Files in use, tab recovery data and some system-managed caches are kept."
+    },
+    {
+      "name": "settings_cache_cleanup_complete",
+      "value": "Cleared eligible files. System totals may take a moment to update."
+    },
+    {
+      "name": "settings_cache_cleanup_comparison",
+      "value": "Before %1$s · Now %2$s"
+    },
+    {
+      "name": "settings_cache_cleanup_web_unavailable",
+      "value": "Web cache was skipped to protect sign-ins. Open a site in a regular tab and try again."
+    },
+    {
       "name": "settings_cache_cleanup_details",
       "value": "Cache details"
     },
     {
       "name": "settings_cache_cleanup_web",
-      "value": "Web cache"
+      "value": "Web engine cache"
     },
     {
       "name": "settings_cache_cleanup_web_unknown",
