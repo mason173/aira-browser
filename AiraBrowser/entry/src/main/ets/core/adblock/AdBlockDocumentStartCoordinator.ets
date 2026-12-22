@@ -1,13 +1,10 @@
 import { AdBlockRepository } from '../../data/adblock/AdBlockRepository';
 import urlUtils from '@ohos.url';
-import { AdBlockPingRuntimeScriptService } from '../../services/adblock/AdBlockPingRuntimeScriptService';
+import { isRestrictedWebDocument } from '../../services/web/WebDocumentInjectionPolicy';
 import { AdBlockCosmeticInjectionService } from '../../services/adblock/AdBlockCosmeticInjectionService';
 import { AdBlockCosmeticRuntimeScriptService } from '../../services/adblock/AdBlockCosmeticRuntimeScriptService';
 import { AdBlockCosmeticDiscoveryRuntimeScriptService } from '../../services/adblock/AdBlockCosmeticDiscoveryRuntimeScriptService';
 import { AdBlockRustCosmeticResourceAdapterService } from '../../services/adblock/AdBlockRustCosmeticResourceAdapterService';
-import {
-  AdBlockInteractionGuardRuntimeScriptService
-} from '../../services/adblock/AdBlockInteractionGuardRuntimeScriptService';
 import { AdBlockPolicyService } from '../../services/adblock/AdBlockPolicyService';
 import { BrowserTabState } from '../tabs/TabManager';
 import { AdBlockDocumentStartScriptProvider } from './AdBlockDocumentStartScriptProviderRegistry';
@@ -21,12 +18,7 @@ export class AdBlockDocumentStartCoordinator implements AdBlockDocumentStartScri
     new AdBlockCosmeticDiscoveryRuntimeScriptService();
   private cosmeticResourceAdapter: AdBlockRustCosmeticResourceAdapterService =
     new AdBlockRustCosmeticResourceAdapterService();
-  private pingRuntimeScriptService: AdBlockPingRuntimeScriptService = new AdBlockPingRuntimeScriptService();
-  private interactionGuardRuntimeScriptService: AdBlockInteractionGuardRuntimeScriptService =
-    new AdBlockInteractionGuardRuntimeScriptService();
   private policyService: AdBlockPolicyService = new AdBlockPolicyService();
-  private interactionGuardScriptItem?: ScriptItem;
-  private pingScriptItem?: ScriptItem;
 
   constructor(repository: AdBlockRepository) {
     this.repository = repository;
@@ -40,6 +32,10 @@ export class AdBlockDocumentStartCoordinator implements AdBlockDocumentStartScri
     }
     AdBlockCosmeticInjectionService.noteDocumentStartScriptsPrepared();
     const targetUrl = tab.pendingUrl.trim().length > 0 ? tab.pendingUrl : tab.url;
+    if (isRestrictedWebDocument(targetUrl)) {
+      // Retain the guarded bootstrap for redirects away from the login document.
+      return [this.discoveryRuntimeScriptService.buildDocumentStartScriptItem()];
+    }
     const host = this.resolveHost(targetUrl);
     const allowlisted = this.policyService.isHostAllowlisted(settings, host, tab.profileId);
     const resources = allowlisted ? undefined : this.runtimeGeneration.resolveNativeCosmeticResources(targetUrl);
@@ -54,14 +50,7 @@ export class AdBlockDocumentStartCoordinator implements AdBlockDocumentStartScri
         ),
         scriptRules: [urlUtils.URL.parseURL(targetUrl).origin]
       };
-    if (this.interactionGuardScriptItem === undefined) {
-      this.interactionGuardScriptItem = this.interactionGuardRuntimeScriptService.buildDocumentStartScriptItem();
-    }
-    if (this.pingScriptItem === undefined) {
-      this.pingScriptItem = this.pingRuntimeScriptService.buildDocumentStartScriptItem();
-    }
-    const scriptItems: ScriptItem[] = [this.interactionGuardScriptItem];
-    scriptItems.push(this.pingScriptItem);
+    const scriptItems: ScriptItem[] = [];
     if (resources !== undefined && host.length > 0) {
       const cosmeticPlan = this.cosmeticResourceAdapter.buildExecutionPlan(resources);
       if (cosmeticPlan.cssSelectors.length > 0) {
@@ -92,7 +81,7 @@ export class AdBlockDocumentStartCoordinator implements AdBlockDocumentStartScri
     const host = this.resolveHost(targetUrl);
     const allowlisted = this.policyService.isHostAllowlisted(settings, host, tab.profileId);
     return [
-      'adblock-document-start-v4',
+      'adblock-document-start-v5',
       settings.updatedAt,
       settings.preferences.enabled ? 'enabled' : 'disabled',
       settings.lastRuleUpdateAt,

@@ -249,6 +249,63 @@ test('restored tab snapshots retain the right frame when Home is already gone', 
   }
 });
 
+test('scroll reads shell family and surface without copying the large-screen tab strip', () => {
+  const browser = path.join(root, 'core/browser');
+  const ownerCode = fs.readFileSync(path.join(browser, 'BrowserShellPresentationCoordinator.ets'), 'utf8');
+  const binding = fs.readFileSync(path.join(browser, 'BrowserWindowSessionApplication.ets'), 'utf8');
+  // Run the real owner, session binding and shell lookup. Only the tab projections are synthetic.
+  const { Session, Page } = evaluate([
+    ownerCode.slice(ownerCode.indexOf('export class BrowserShellPresentationCoordinator')),
+    binding.match(/^class BrowserWindowSessionShellPresentationOperationsImplementation[\s\S]*?^}/m)[0],
+    'export class Session {',
+    '  shellPresentationCoordinator = new BrowserShellPresentationCoordinator();',
+    binding.match(/^  private readonly shellPresentationOperations:[\s\S]*?^    \);/m)[0],
+    binding.match(/^  resolveShellPresentationSurface\([\s\S]*?^  }/m)[0],
+    '}',
+    'export class Page {', method('isLargeScreenShellFamilyActive'), '}'
+  ].join('\n'), { BrowserLargeScreenPresentationViewModel: class {} });
+  const session = new Session();
+  const owner = session.shellPresentationCoordinator;
+  const operations = session.shellPresentationOperations;
+  const page = new Page();
+  page.browserShellPresentationOperations = operations;
+  const large = () => page.isLargeScreenShellFamilyActive();
+  assert.equal(large(), false);
+  assert.equal(operations.surface(), undefined);
+  owner.connect({
+    revision: 1, phone: { kind: 'phone', ready: true, generation: 1 },
+    webApp: { kind: 'web_app', ready: true, generation: 1 },
+    largeScreen: { kind: 'large_screen', ready: true, generation: 1 }
+  });
+  owner.reconcile({ shellFamily: 'large_screen', revision: 1 });
+  let copies = 0;
+  const tabs = Array.from({ length: 50 }, (_, id) => ({
+    id, get title() { copies++; return 'Tab ' + id; }, contextMenu: {}, titleSlot: {}
+  }));
+  owner.current.largeScreenPresentation = {
+    topChrome: { actions: [] }, activeTabChrome: {}, sidePanel: {},
+    tabStrip: { allTabs: tabs, visibleTabs: tabs.slice(0, 5), hiddenTabIds: [] }
+  };
+  for (let i = 0; i < 60; i++) {
+    assert.equal(large(), true);
+    assert.equal(operations.surface(), 'large_screen');
+    assert.equal(session.resolveShellPresentationSurface(), 'large_screen');
+  }
+  assert.equal(copies, 0);
+  const snapshot = operations.snapshot();
+  assert.equal(copies, 55);
+  snapshot.largeScreenPresentation.tabStrip.allTabs.pop();
+  assert.equal(operations.snapshot().largeScreenPresentation.tabStrip.allTabs.length, 50);
+  owner.reconcileWebAppPresentation(true);
+  assert.equal(large(), true);
+  assert.equal(operations.surface(), 'web_app');
+  session.released = true;
+  assert.equal(large(), false);
+  assert.equal(operations.surface(), undefined);
+  assert.equal(operations.snapshot(), undefined);
+  assert.equal(session.resolveShellPresentationSurface(), undefined);
+});
+
 test('a successful status bar refresh lets the pending safe-area measurement finish once', async () => {
   const { shell, coordinator } = fixture();
   const calls = [];

@@ -99,6 +99,8 @@ export interface SiteCustomizationDetailState {
   javaScriptPolicy: SiteJavaScriptPolicy;
   hasJavaScriptRule: boolean;
   javaScriptCanApply: boolean;
+  forceDarkDisabled: boolean;
+  canEditForceDark: boolean;
   privateSiteEnabled: boolean;
   preserveCookiesOnClose: boolean;
   hasPrivateSiteRule: boolean;
@@ -269,6 +271,9 @@ export class SiteCustomizationManagementCoordinator {
     } else if (savedEntry !== undefined && savedEntry.overrides.userAgentIdentityId !== undefined) {
       summaryParts.push(this.resolveSavedIdentitySummary(savedEntry));
     }
+    if (savedEntry?.overrides.forceDarkDisabled === true) {
+      summaryParts.push(resolveAppResourceText($r('app.string.settings_site_customization_disable_force_dark')));
+    }
     if (typeof savedEntry?.overrides.javaScriptEnabled === 'boolean') {
       summaryParts.push(savedEntry.overrides.javaScriptEnabled
         ? resolveAppResourceText($r('app.string.settings_site_customization_fragment_js_allowed'))
@@ -302,6 +307,8 @@ export class SiteCustomizationManagementCoordinator {
       hasDesktopSiteRule: savedEntry !== undefined && savedEntry.overrides.userAgentIdentityId !== undefined,
       javaScriptPolicy: this.resolveJavaScriptPolicy(savedEntry),
       hasJavaScriptRule: typeof savedEntry?.overrides.javaScriptEnabled === 'boolean',
+      forceDarkDisabled: savedEntry?.overrides.forceDarkDisabled === true,
+      canEditForceDark: !isUnreadable && savedTarget !== undefined && normalizedDataScope === 'profile_persistent',
       javaScriptCanApply: normalizedDataScope === 'profile_persistent',
       privateSiteEnabled: privateSiteRule !== undefined,
       preserveCookiesOnClose: privateSiteRule?.preserveCookiesOnClose === true,
@@ -419,6 +426,29 @@ export class SiteCustomizationManagementCoordinator {
       nextOverrides.userAgentIdentityId = normalizedIdentityId;
     }
     return this.savedSiteSettingRepository.commit(target, profileId, nextOverrides, expectedRevision);
+  }
+
+  async setForceDarkDisabled(
+    host: string,
+    origin: string,
+    disabled: boolean,
+    profileId: BrowserProfileId = DEFAULT_BROWSER_PROFILE_ID,
+    dataScope: BrowserDataScope | string = 'profile_persistent',
+    privacyMode: BrowserSessionPrivacyMode | string = 'regular'
+  ): Promise<SiteSettingCommitResult> {
+    const target = this.resolveTarget(origin.length > 0 ? origin : host);
+    if (this.resolveDataScope(dataScope, privacyMode) !== 'profile_persistent' || target === undefined ||
+      this.savedSiteSettingRepository.findUnreadableEntry(target.canonicalOrigin, profileId) !== undefined) {
+      return { status: 'invalid' };
+    }
+    const current = this.savedSiteSettingRepository.findEntry(target, profileId);
+    const overrides: SavedSiteSettingOverrides = current?.overrides ?? {};
+    overrides.forceDarkDisabled = disabled ? true : undefined;
+    const result = await this.savedSiteSettingRepository.commit(target, profileId, overrides, current?.revision ?? 0);
+    if (result.status === 'saved' || result.status === 'deleted') {
+      this.refreshSignal.bump('web_appearance', target.canonicalOrigin, profileId);
+    }
+    return result;
   }
 
   async setJavaScriptPolicy(
@@ -639,7 +669,7 @@ export class SiteCustomizationManagementCoordinator {
     }
     if (unreadableEntry === undefined) {
       await this.resetSiteUserAgent(normalizedHost, normalizedOrigin, profileId);
-      await this.resetSiteJavaScript(normalizedHost, normalizedOrigin, profileId);
+      await this.resetWebOverrides(normalizedHost, normalizedOrigin, profileId, normalizedDataScope === 'profile_persistent');
     }
     await this.resetPrivateSiteRule(normalizedHost, normalizedOrigin, profileId);
     await this.resetPermissionSettingsForSite(normalizedHost, normalizedOrigin, profileId, normalizedDataScope);
@@ -676,7 +706,7 @@ export class SiteCustomizationManagementCoordinator {
         siteRules: nextExternalNavigationRules
       });
     }
-    await this.resetSiteJavaScript(normalizedHost, normalizedOrigin, profileId);
+    await this.resetWebOverrides(normalizedHost, normalizedOrigin, profileId, false);
     await this.resetPermissionSettingsForSite(normalizedHost, normalizedOrigin, profileId, normalizedDataScope);
   }
 
@@ -829,6 +859,9 @@ export class SiteCustomizationManagementCoordinator {
     }
     if (aggregate.savedEntry !== undefined && aggregate.savedEntry.overrides.userAgentIdentityId !== undefined) {
       valueParts.push(this.resolveSavedIdentitySummary(aggregate.savedEntry));
+    }
+    if (aggregate.savedEntry?.overrides.forceDarkDisabled === true) {
+      valueParts.push(resolveAppResourceText($r('app.string.settings_site_customization_disable_force_dark')));
     }
     if (typeof aggregate.savedEntry?.overrides.javaScriptEnabled === 'boolean') {
       valueParts.push(aggregate.savedEntry.overrides.javaScriptEnabled
@@ -1052,7 +1085,7 @@ export class SiteCustomizationManagementCoordinator {
     privacyMode: BrowserSessionPrivacyMode | string
   ): BrowserDataScope {
     const normalizedPrivacyMode = normalizeBrowserSessionPrivacyMode(privacyMode);
-    return normalizeBrowserDataScope(dataScope, normalizedPrivacyMode);
+    return normalizedPrivacyMode === 'private' ? 'session_ephemeral' : normalizeBrowserDataScope(dataScope, normalizedPrivacyMode);
   }
 
   private resolvePermissionTargetOrigins(
@@ -1192,28 +1225,37 @@ export class SiteCustomizationManagementCoordinator {
     return 'default';
   }
 
-  private async resetSiteJavaScript(
+  private async resetWebOverrides(
     host: string,
     origin: string,
-    profileId: BrowserProfileId
+    profileId: BrowserProfileId,
+    resetAppearance: boolean
   ): Promise<void> {
     const target = this.resolveTarget(origin.length > 0 ? origin : host);
     if (target === undefined) {
       return;
     }
     const current = this.savedSiteSettingRepository.findEntry(target, profileId);
-    if (current === undefined || typeof current.overrides.javaScriptEnabled !== 'boolean') {
+    if (current === undefined || (typeof current.overrides.javaScriptEnabled !== 'boolean' &&
+      !(resetAppearance && current.overrides.forceDarkDisabled === true))) {
       return;
     }
     const nextOverrides = this.copyOverrides(current.overrides);
     nextOverrides.javaScriptEnabled = undefined;
-    await this.savedSiteSettingRepository.commit(target, profileId, nextOverrides, current.revision);
+    if (resetAppearance) {
+      nextOverrides.forceDarkDisabled = undefined;
+    }
+    const result = await this.savedSiteSettingRepository.commit(target, profileId, nextOverrides, current.revision);
+    if (result.status !== 'saved' && result.status !== 'deleted') {
+      throw new Error(resolveAppResourceText($r('app.string.settings_site_customization_error_stale')));
+    }
   }
 
   private copyOverrides(overrides: SavedSiteSettingOverrides): SavedSiteSettingOverrides {
     return {
       userAgentIdentityId: overrides.userAgentIdentityId,
       javaScriptEnabled: overrides.javaScriptEnabled,
+      forceDarkDisabled: overrides.forceDarkDisabled,
       clearOnClose: overrides.clearOnClose,
       preserveCookiesOnClose: overrides.preserveCookiesOnClose,
       externalNavigationPolicy: overrides.externalNavigationPolicy,

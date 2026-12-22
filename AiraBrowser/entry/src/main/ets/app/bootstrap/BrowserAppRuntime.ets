@@ -1461,6 +1461,10 @@ export function refreshBrowserThemeForSystemConfigurationChange(
     return;
   }
   sharedBrowserThemeModeCoordinator.syncSystemColorMode(colorMode ?? AppRuntimeContext.getUIAbilityContext().config.colorMode);
-  syncBrowserThemeAppStorage();
+  // Before bootstrap there is no preference listener to publish the theme.
+  // Once bound, the synchronous notification below already performs this write.
+  if (!browserThemePreferenceSubscriptionAttached) {
+    syncBrowserThemeAppStorage();
+  }
   sharedPreferencesRepository.notifyThemeModePresentationChanged();
 }

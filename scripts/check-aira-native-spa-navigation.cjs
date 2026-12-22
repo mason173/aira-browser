@@ -91,6 +91,7 @@ function fixture(active = true) {
   router.beginNavigation('tab', initial, false);
   router.resolveMainFrameEventDecision('tab', initial, 'navigation_entry_committed');
   router.releaseNavigation('tab');
+  const chromeUpdates = [];
   const lifecycle = Object.create(BrowserWebPageLifecycleApplicationCoordinator.prototype);
   lifecycle.dependencies = {
     host: {
@@ -114,7 +115,10 @@ function fixture(active = true) {
     resolveBottomChromeScrollCoordinator: () => ({ reset: noop }),
     unifiedLinkApplicationCoordinator: { reconcileExternalNavigationPromptForPageContext: noop,
       buildExternalNavigationPromptPageContext: noop },
-    pageChromeThemeSamplingCoordinator: { clearTab: noop }, quickSearchSwitchingCoordinator: quick,
+    pageChromeThemeSamplingCoordinator: {
+      clearTab: () => chromeUpdates.push('clear'),
+      refreshDocument: () => chromeUpdates.push('refresh')
+    }, quickSearchSwitchingCoordinator: quick,
     navigationStateSyncCoordinator: { sync: () => syncs.push('now'), syncSoon: () => syncs.push('soon'),
       recordCurrentDocumentUrl: noop,
       resolveTitleForCommittedUrl: (_id, url) => url },
@@ -133,7 +137,7 @@ function fixture(active = true) {
       url, isMainFrame: true, isSameDocument: true, didReplaceEntry: false, navigationType: 1, ...overrides
     });
   }
-  return { shell, lifecycle, quick, tab, commit, routes, signals, translations, protections, saved, memory, nativeCommits,
+  return { chromeUpdates, shell, lifecycle, quick, tab, commit, routes, signals, translations, protections, saved, memory, nativeCommits,
     syncs, controller,
     push(url) { entries.splice(++index, entries.length, url); return commit(url); },
     replace(url) { entries[index] = url; return commit(url, { navigationType: 2, didReplaceEntry: true }); },
@@ -149,6 +153,7 @@ test('one native same-document commit updates address, recovery and route effect
   assert.equal(f.push(next), true);
   assert.equal(f.commit(next), false);
   assert.equal(f.bridge(initial, next), false);
+  assert.deepEqual(f.chromeUpdates, ['refresh'], 'never clear or duplicate a same-document update');
   assert.equal(f.shell.addressInput, next);
   assert.equal(f.tab().lastRestorableUrl, next);
   assert.equal(f.tab().webStatePath, '');

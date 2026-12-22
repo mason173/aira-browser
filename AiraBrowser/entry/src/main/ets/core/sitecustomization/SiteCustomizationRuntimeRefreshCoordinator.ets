@@ -15,6 +15,7 @@ export interface SiteCustomizationRuntimeRefreshRequest {
 
 export interface SiteCustomizationRuntimeRefreshPlan {
   shouldRefreshCurrentSitePermissions: boolean;
+  shouldRefreshWebAppearance: boolean;
   shouldApplyUserAgent: boolean;
   shouldReloadActivePage: boolean;
   reloadReason: BrowserPageReloadReason;
@@ -34,6 +35,7 @@ export class SiteCustomizationRuntimeRefreshCoordinator {
       request.reason === 'general');
     return {
       shouldRefreshCurrentSitePermissions: shouldRefreshCurrentSitePermissions,
+      shouldRefreshWebAppearance: hasPage && (request.reason === 'web_appearance' || request.reason === 'reset'),
       shouldApplyUserAgent: shouldApplyUserAgent,
       shouldReloadActivePage: shouldReload,
       reloadReason: this.resolveReloadReason(request.reason)

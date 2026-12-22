@@ -44,10 +44,8 @@ import {
   SearchEngineSelectionSnapshot
 } from '../search/SearchEngineSelectionCoordinator';
 import { WebRuntimeBridge } from '../web/WebRuntimeBridge';
-import {
-  buildWebAppearanceDocumentStartScriptItemForUrl,
-  WebAppearancePolicy
-} from '../web/WebAppearancePolicy';
+import { WebAppearancePolicy } from '../web/WebAppearancePolicy';
+import { buildHomepageDocumentScripts, buildImportedHomepageAppearanceScript } from './CustomHomepageAppearanceScript';
 import {
   CustomHomepageBridgeCoordinator,
   CustomHomepageBridgeShellAction,
@@ -707,7 +705,7 @@ export class CustomHomepageRuntimeCoordinator {
     }
     this.executeScript(
       generation,
-      this.bridgeService.buildAppearanceUpdateScript(
+      buildImportedHomepageAppearanceScript(
         this.buildWebAppearancePolicy(this.shellHost.resolveFacts())
       ),
       'apply_appearance'
@@ -721,7 +719,7 @@ export class CustomHomepageRuntimeCoordinator {
    * document able to accept it.
    */
   private shouldApplyPendingAppearance(): boolean {
-    return this.documentCommitted &&
+    return !this.presentationState.isRemoteUrlHomepage && this.documentCommitted &&
       this.bridgeAuthorityActive &&
       this.desiredAppearanceKey.length > 0 &&
       this.pendingAppearanceKey !== this.desiredAppearanceKey;
@@ -750,6 +748,12 @@ export class CustomHomepageRuntimeCoordinator {
     const theme = this.buildBridgeThemeState(facts);
     const motion = this.buildPublishedMotionState();
     const appearancePolicy = this.buildWebAppearancePolicy(facts);
+    const bridgeScript = this.bridgeService.buildDocumentStartScriptItemForUrl({
+      theme: theme,
+      privacy: facts.privacy,
+      motion: motion,
+      tabs: { count: facts.tabCount }
+    }, this.desiredUrl);
     return {
       documentGeneration: generation,
       componentSnapshotId: `${buildBrowserTabWebComponentSnapshotId(CUSTOM_HOMEPAGE_PREVIEW_TAB_ID)}-${generation}`,
@@ -760,15 +764,9 @@ export class CustomHomepageRuntimeCoordinator {
         (bridgeGeneration: number, action: string, value: string): string =>
           this.handleBridgeRequest(bridgeGeneration, action, value)
       ),
-      documentStartScripts: [
-        buildWebAppearanceDocumentStartScriptItemForUrl(appearancePolicy, this.desiredUrl),
-        this.bridgeService.buildDocumentStartScriptItemForUrl({
-          theme: theme,
-          privacy: facts.privacy,
-          motion: motion,
-          tabs: { count: facts.tabCount }
-        }, this.desiredUrl)
-      ],
+      documentStartScripts: buildHomepageDocumentScripts(
+        bridgeScript, appearancePolicy, this.presentationState.isRemoteUrlHomepage
+      ),
       callbacks: {
         onControllerAttached: (attachedGeneration: number): void => {
           this.applyTransition(this.handleControllerAttached({ generation: attachedGeneration }));

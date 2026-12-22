@@ -9085,6 +9085,14 @@
       "value": "Closing this site clears its storage, cookies, cache, history and recently closed records."
     },
     {
+      "name": "settings_site_customization_disable_force_dark",
+      "value": "Disable forced dark mode for this site"
+    },
+    {
+      "name": "settings_site_customization_save_failed",
+      "value": "Could not save site settings. Try again."
+    },
+    {
       "name": "settings_site_customization_display_compat",
       "value": "Display and compatibility"
     },

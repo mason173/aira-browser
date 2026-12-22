@@ -81,19 +81,21 @@ export class BrowserWebBottomSafeAreaCoordinator {
       this.clearSessions();
       this.publish(0);
     } else {
-      this.reconcile();
-      // Leaving split toolbar for the floating capsule must scan the page already on screen.
-      if (this.activeTabId.length > 0) this.requestCheck(this.activeTabId);
+      // requestCheck already reconciles and installs the page on screen.
+      this.requestCheck(this.port.readFacts().tabId);
     }
   }
 
   setVisible(visible: boolean): void {
     if (this.visible === visible) return;
     this.visible = visible;
-    if (!visible) this.clearInteraction();
-    // Keep the document result and geometry while settings cover this shell.
-    this.reconcile();
-    if (visible && this.enabled && this.activeTabId.length > 0) this.requestCheck(this.activeTabId);
+    if (!visible) {
+      this.clearInteraction();
+      // Keep the document result and geometry while settings cover this shell.
+      this.reconcile();
+    } else if (this.enabled) {
+      this.requestCheck(this.port.readFacts().tabId);
+    }
   }
 
   handleScroll(tabId: string): void {

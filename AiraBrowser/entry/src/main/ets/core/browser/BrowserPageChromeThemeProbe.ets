@@ -21,34 +21,34 @@ export interface BrowserPageChromeThemeProbeDispatchHost extends BrowserPageChro
 
 export type BrowserPageChromeThemeProbeResult = BrowserPageChromeThemeSnapshot;
 
+export function canSamplePageChromeTheme(tab: BrowserTabState): boolean {
+  return !tab.isHome && !isRestrictedWebDocument(tab.url) && !isRestrictedWebDocument(tab.pendingUrl) &&
+    tab.runtimeState !== 'cold' && tab.runtimeState !== 'discarded' && tab.runtimeState !== 'suspended';
+}
+
 export class BrowserPageChromeThemeProbe {
-  runPageChromeThemeProbe(
+  async runPageChromeThemeProbe(
     tabId: string,
     host: BrowserPageChromeThemeProbeDispatchHost
-  ): void {
-    const tab = host.resolveTab(tabId);
-    const controller = host.resolveController(tabId);
-    if (tab === undefined || controller === undefined || tab.isHome || isRestrictedWebDocument(tab.url) ||
-      isRestrictedWebDocument(tab.pendingUrl) || tab.runtimeState === 'cold' ||
-      tab.runtimeState === 'discarded' || tab.runtimeState === 'suspended') {
-      return;
-    }
-    const url: string = tab.url;
-    const pendingUrl: string = tab.pendingUrl;
+  ): Promise<void> {
     try {
-      controller.runJavaScript(this.buildProbeScript())
-        .then((rawResult: string) => {
-          const current = host.resolveTab(tabId);
-          if (!current || current.isHome || current.url !== url || current.pendingUrl !== pendingUrl ||
-            controller !== host.resolveController(tabId)) {
-            return;
-          }
-          const normalized = this.normalizeRawResult(rawResult);
-          if (normalized.length > 0) {
-            host.applyPageChromeTheme(tabId, this.parseProbeResult(normalized));
-          }
-        })
-        .catch((_error: Error) => {});
+      const tab = host.resolveTab(tabId);
+      const controller = host.resolveController(tabId);
+      if (tab === undefined || controller === undefined || !canSamplePageChromeTheme(tab)) {
+        return;
+      }
+      const url: string = tab.url;
+      const pendingUrl: string = tab.pendingUrl;
+      const rawResult = await controller.runJavaScript(this.buildProbeScript());
+      const current = host.resolveTab(tabId);
+      if (!current || !canSamplePageChromeTheme(current) || current.url !== url || current.pendingUrl !== pendingUrl ||
+        controller !== host.resolveController(tabId)) {
+        return;
+      }
+      const normalized = this.normalizeRawResult(rawResult);
+      if (normalized.length > 0) {
+        host.applyPageChromeTheme(tabId, this.parseProbeResult(normalized));
+      }
     } catch (_error) {
     }
   }

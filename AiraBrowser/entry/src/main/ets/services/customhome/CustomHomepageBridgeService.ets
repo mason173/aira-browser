@@ -17,11 +17,7 @@ import {
 import {
   resolveHomeSystemShortcutDefinitionByUrl
 } from '../shortcuts/HomeSystemShortcutCatalog';
-import {
-  resolveWebAppearancePolicy,
-  resolveDocumentStartScriptRule,
-  WebAppearancePolicy
-} from '../../core/web/WebAppearancePolicy';
+import { resolveDocumentStartScriptRule } from '../../core/customhome/CustomHomepageAppearanceScript';
 import {
   CustomHomepageEnvironmentService,
   CustomHomepageNativeEnvironmentState
@@ -426,42 +422,6 @@ window.__airaHomeSetHoldingHandStatus(${status});
 (function () {
   try {
     window.dispatchEvent(new CustomEvent('aira-home-back-requested'));
-  } catch (_error) {
-  }
-})();
-`;
-  }
-
-  /**
-   * Live appearance update for a document that is already loaded.
-   *
-   * `buildWebAppearanceDocumentStartScript` can only ever run at document start,
-   * so an appearance-only change (theme flip, forced-dark toggle) has no other way
-   * to reach the page. The payload mirrors that bootstrap exactly — same style id,
-   * same `html, body` rule, same `color-scheme` — so applying it is equivalent to
-   * having loaded the document with the new policy, which is what lets the runtime
-   * repaint in place instead of rebuilding the Web node.
-   */
-  buildAppearanceUpdateScript(policy: WebAppearancePolicy): string {
-    const resolvedPolicy = resolveWebAppearancePolicy(policy);
-    const backgroundLiteral = JSON.stringify(resolvedPolicy.backgroundColor);
-    const colorSchemeLiteral = JSON.stringify(resolvedPolicy.prefersDarkColorScheme ? 'dark' : 'light');
-    return `
-(function airaWebAppearanceUpdate() {
-  var background = ${backgroundLiteral};
-  var colorScheme = ${colorSchemeLiteral};
-  try {
-    var styleId = '__airaWebAppearanceBootstrapStyle';
-    if (document.documentElement && document.documentElement.style) {
-      document.documentElement.style.colorScheme = colorScheme;
-    }
-    var style = document.getElementById(styleId);
-    if (!style) {
-      style = document.createElement('style');
-      style.id = styleId;
-      (document.head || document.documentElement).appendChild(style);
-    }
-    style.textContent = 'html, body { background-color: ' + background + '; color-scheme: ' + colorScheme + '; }';
   } catch (_error) {
   }
 })();

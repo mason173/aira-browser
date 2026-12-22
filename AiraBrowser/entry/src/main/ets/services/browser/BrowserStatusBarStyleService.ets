@@ -6,30 +6,60 @@ export const BROWSER_STATUS_BAR_LIGHT_CONTENT_COLOR: string = '#FFFFFFFF';
 const BROWSER_STATUS_BAR_TRANSPARENT_COLOR: string = '#00000000';
 const NOVEL_READER_STATUS_BAR_SOURCE: string = 'novel-reader-setting';
 
+interface StatusBarColorRequest {
+  context: common.UIAbilityContext;
+  color: string;
+  force: boolean;
+}
+
 export class BrowserStatusBarStyleService {
-  private lightContentActive: boolean = false;
-  private contentStyleInitialized: boolean = false;
-  private applyTask: Promise<void> = Promise.resolve();
+  private appliedColor: string = '';
+  private pending?: StatusBarColorRequest;
+  private applying: boolean = false;
 
   applyLightContentStyle(
     context: common.UIAbilityContext,
     lightContentActive: boolean,
     forceApply: boolean = false
   ): void {
-    if (!forceApply && this.contentStyleInitialized && this.lightContentActive === lightContentActive) {
-      return;
-    }
-    this.contentStyleInitialized = true;
-    this.lightContentActive = lightContentActive;
-    const contentColor = lightContentActive
+    const color = lightContentActive
       ? BROWSER_STATUS_BAR_LIGHT_CONTENT_COLOR
       : BROWSER_STATUS_BAR_DARK_CONTENT_COLOR;
-    this.applyTask = this.applyTask
-      .catch((_error: Error) => {
-      })
-      .then(() => this.applyStatusBarContentColor(context, contentColor))
-      .catch((_error: Error) => {
-      });
+    if (!this.applying && !forceApply && this.appliedColor === color) {
+      return;
+    }
+    if (this.pending !== undefined) {
+      this.pending.context = context;
+      this.pending.color = color;
+      this.pending.force = this.pending.force || forceApply;
+      return;
+    }
+    this.pending = { context: context, color: color, force: forceApply };
+    if (!this.applying) {
+      this.applying = true;
+      void this.flushContentStyle();
+    }
+  }
+
+  private async flushContentStyle(): Promise<void> {
+    // Collapse synchronous changes before crossing the window boundary. While a
+    // write is in flight only the final requested color needs to follow it.
+    await Promise.resolve();
+    while (this.pending !== undefined) {
+      const request = this.pending;
+      this.pending = undefined;
+      if (!request.force && this.appliedColor === request.color) {
+        continue;
+      }
+      try {
+        await this.applyStatusBarContentColor(request.context, request.color);
+        this.appliedColor = request.color;
+      } catch (_error) {
+        // A later request for this same color must still be able to retry.
+        this.appliedColor = '';
+      }
+    }
+    this.applying = false;
   }
 
   restoreDefaultStyle(context: common.UIAbilityContext): void {
@@ -82,7 +112,8 @@ export class BrowserStatusBarStyleService {
         };
         return mainWindow.setWindowSystemBarProperties(properties).then(() => {
           const applied = mainWindow.getWindowSystemBarProperties();
-          if (applied.statusBarContentColor !== contentColor) {
+          if (applied.statusBarContentColor !== contentColor &&
+            (this.pending === undefined || this.pending.color === contentColor)) {
             return mainWindow.setWindowSystemBarProperties(properties);
           }
           return Promise.resolve();

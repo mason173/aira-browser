@@ -37,6 +37,11 @@ export class BrowserThemePaletteService {
     return this.resolvePalette(id).title;
   }
 
+  resolvePageBackground(paletteId: BrowserThemePaletteId, mode: BrowserResolvedThemeMode): string {
+    const palette = findBrowserThemePalette(paletteId);
+    return mode === 'dark' ? palette.dark.pageBackground : palette.light.pageBackground;
+  }
+
   resolveTokens(
     paletteId: BrowserThemePaletteId,
     mode: BrowserResolvedThemeMode

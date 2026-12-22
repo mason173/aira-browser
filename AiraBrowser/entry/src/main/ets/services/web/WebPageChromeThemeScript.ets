@@ -1,4 +1,4 @@
-import { WEB_DOCUMENT_RESTRICTED_EXPRESSION } from './WebDocumentInjectionPolicy';
+import { PROTECTED_FIELDS, PROTECTED_HOST, PROTECTED_PATH } from './WebDocumentInjectionPolicy';
 
 export const PAGE_CHROME_THEME_SNAPSHOT_SCRIPT: string = `
   function metaColorToHex(value) {
@@ -152,6 +152,8 @@ export const PAGE_CHROME_THEME_SNAPSHOT_SCRIPT: string = `
           continue;
         }
         counts[color] = (counts[color] || 0) + 1;
+        // Five matches are an absolute majority of the nine samples.
+        if (counts[color] >= 5) return color;
         if (counts[color] > bestCount) {
           bestCount = counts[color];
           bestColor = color;
@@ -179,8 +181,28 @@ export const PAGE_CHROME_THEME_SNAPSHOT_SCRIPT: string = `
 // the observer so the sampling coordinator can defer layout reads while scrolling.
 export const PAGE_CHROME_THEME_PROBE_SCRIPT: string = `
 (function () {
-  function restricted() { return ${WEB_DOCUMENT_RESTRICTED_EXPRESSION}; }
-  if (window.top !== window || restricted()) return '';
+  if (window.top !== window) return '';
+  // Only this top document can be sampled. Reuse a positive match while it
+  // still belongs to this document. Never cache the absence of a field.
+  var protectedSelector = '${PROTECTED_FIELDS}';
+  var fieldRef = null;
+  var fieldIndex = -1;
+  function restricted() {
+    try {
+      if (${PROTECTED_HOST.toString()}.test(location.hostname) ||
+          ${PROTECTED_PATH.toString()}.test(location.pathname)) return true;
+      var field = fieldRef ? fieldRef.deref() :
+        fieldIndex >= 0 ? document.getElementsByTagName('input')[fieldIndex] : null;
+      if (field && document.contains(field) && field.matches(protectedSelector)) return true;
+      field = document.querySelector(protectedSelector);
+      // Older engines can retain an index in the live collection instead of
+      // holding a detached form element alive after a dialog is dismissed.
+      fieldRef = field && typeof WeakRef === 'function' ? new WeakRef(field) : null;
+      fieldIndex = field && !fieldRef ? Array.prototype.indexOf.call(document.getElementsByTagName('input'), field) : -1;
+      return !!field;
+    } catch (_) { return true; }
+  }
+  if (restricted()) return '';
 
 ${PAGE_CHROME_THEME_SNAPSHOT_SCRIPT}
 
@@ -192,6 +214,8 @@ ${PAGE_CHROME_THEME_SNAPSHOT_SCRIPT}
     }
     if (typeof MutationObserver !== 'function') return;
     state = { pendingUntil: 0, hiddenChange: false };
+    var failedBridge = null;
+    var retryAfter = 0;
 
     function changed() {
       if (document.visibilityState === 'hidden') {
@@ -199,16 +223,22 @@ ${PAGE_CHROME_THEME_SNAPSHOT_SCRIPT}
         return;
       }
       var now = Date.now();
-      if (state.pendingUntil > now || restricted()) return;
+      if (state.pendingUntil > now) return;
       try {
         var bridge = window.__airaUserScriptNativeBridge;
-        if (!bridge || typeof bridge.pageChromeThemeSignal !== 'function') return;
+        if (!bridge || (bridge === failedBridge && now < retryAfter) ||
+            typeof bridge.pageChromeThemeSignal !== 'function' || restricted()) return;
         // A tab switch can cancel the pending native sample. A later mutation
         // may then signal again without a timer or a periodic retry.
         state.pendingUntil = now + 2000;
         bridge.pageChromeThemeSignal('{"reason":"theme-change"}');
+        failedBridge = null;
       } catch (_) {
+        // A replacement bridge can signal immediately. Retry the failed one
+        // only on a later change, using the same cooldown as a pending signal.
         state.pendingUntil = 0;
+        failedBridge = bridge;
+        retryAfter = now + 2000;
       }
     }
 

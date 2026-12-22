@@ -8,7 +8,7 @@ import {
 } from '../../common/models/CustomHomepageModels';
 import { BrowserResolvedThemeMode } from '../../common/models/BrowserModels';
 import {
-  resolveWebAppearancePolicy,
+  createWebAppearancePolicy,
   WebAppearancePolicy
 } from '../web/WebAppearancePolicy';
 
@@ -206,12 +206,12 @@ export class CustomHomepagePresentationViewModel {
    */
   buildWebAppearancePolicy(input: CustomHomepageWebAppearancePolicyInput): WebAppearancePolicy {
     const shouldForceDark = input.state.shouldForceDarkWebContent && input.resolvedThemeMode === 'dark';
-    return resolveWebAppearancePolicy({
-      darkMode: shouldForceDark ? WebDarkMode.On : WebDarkMode.Auto,
-      forceDarkAccess: shouldForceDark,
-      backgroundColor: input.backgroundColor,
-      prefersDarkColorScheme: input.resolvedThemeMode === 'dark'
-    });
+    return createWebAppearancePolicy(
+      shouldForceDark ? WebDarkMode.On : WebDarkMode.Auto,
+      shouldForceDark,
+      input.backgroundColor,
+      input.resolvedThemeMode === 'dark'
+    );
   }
 
   private resolvePresentationKind(

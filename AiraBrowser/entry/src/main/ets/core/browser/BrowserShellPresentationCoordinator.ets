@@ -1,4 +1,4 @@
-import { BrowserWindowPresentationProfile } from './BrowserWindowPresentationProfile';
+import { BrowserShellFamily, BrowserWindowPresentationProfile } from './BrowserWindowPresentationProfile';
 import {
   BrowserShellAdapterCatalogSnapshot,
   BrowserShellAdapterDescriptor,
@@ -21,7 +21,7 @@ export type BrowserShellPresentationSurface = 'phone' | 'large_screen' | 'web_ap
 export interface BrowserShellPresentationSnapshot {
   mode: BrowserShellPresentationMode;
   surface: BrowserShellPresentationSurface;
-  shellFamily: 'phone' | 'large_screen';
+  shellFamily: BrowserShellFamily;
   adapterKind: BrowserShellAdapterKind;
   adapterReady: boolean;
   adapterGeneration: number;
@@ -235,6 +235,15 @@ export class BrowserShellPresentationCoordinator {
       largeScreenPresentation: largeScreenPresentation
     };
     return this.copySnapshot(this.current);
+  }
+
+  // Scroll decisions need only the current selection. Full snapshots clone the tab strip.
+  shellFamily(): BrowserShellFamily | undefined {
+    return this.current?.shellFamily;
+  }
+
+  surface(): BrowserShellPresentationSurface | undefined {
+    return this.current?.surface;
   }
 
   snapshot(): BrowserShellPresentationSnapshot | undefined {

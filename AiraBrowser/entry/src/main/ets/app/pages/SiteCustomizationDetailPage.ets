@@ -51,6 +51,7 @@ interface SiteCustomizationDetailPageParams {
 @Component
 struct SiteCustomizationDetailPage {
   @StorageProp(BROWSER_THEME_STORAGE_PAGE_BACKGROUND_KEY) private storedPageBackgroundColor: string = DEFAULT_THEME_PALETTE.light.pageBackground;
+  private savingAppearance: boolean = false;
   private viewModel: SiteCustomizationManagementViewModel = new SiteCustomizationManagementViewModel();
   private coordinator: SiteCustomizationManagementCoordinator = new SiteCustomizationManagementCoordinator(
     sharedPreferencesRepository,
@@ -96,6 +97,9 @@ struct SiteCustomizationDetailPage {
         state: this.state,
         renderVersion: this.siteCustomizationRefreshRevision,
         focusCapability: this.focusCapability,
+        onToggleForceDarkDisabled: (disabled: boolean) => {
+          void this.toggleForceDarkDisabled(disabled);
+        },
         onTogglePrivateSite: (enabled: boolean) => {
           this.togglePrivateSite(enabled);
         },
@@ -184,6 +188,34 @@ struct SiteCustomizationDetailPage {
         this.refreshSignal.bump('cookie', this.origin, this.profileId);
       })
       .catch((_error: Error) => {});
+  }
+
+  private async toggleForceDarkDisabled(disabled: boolean): Promise<void> {
+    if (this.savingAppearance || !this.state.canEditForceDark || disabled === this.state.forceDarkDisabled) {
+      return;
+    }
+    this.savingAppearance = true;
+    let saved = false;
+    try {
+      const result = await this.coordinator.setForceDarkDisabled(
+        this.host, this.origin, disabled, this.profileId, this.dataScope, this.privacyMode
+      );
+      saved = result.status === 'saved' || result.status === 'deleted';
+    } catch (_error) {
+      saved = false;
+    } finally {
+      this.savingAppearance = false;
+    }
+    if (!saved) {
+      try {
+        this.refreshState();
+        this.getUIContext().getPromptAction().showToast({
+          message: $r('app.string.settings_site_customization_save_failed')
+        });
+      } catch (_error) {
+        // The settings page may already have closed while the write was pending.
+      }
+    }
   }
 
   private selectJavaScriptPolicy(policy: SiteJavaScriptPolicy): void {

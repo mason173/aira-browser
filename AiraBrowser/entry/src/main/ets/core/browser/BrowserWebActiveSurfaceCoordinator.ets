@@ -136,6 +136,7 @@ export interface BrowserWebActiveSurfaceFacts {
   currentWindowId: string;
   hostedWebSurfaceSuspended: boolean;
   visualSamplingSuppressed: boolean;
+  chromeSamplingVisible: boolean;
 }
 
 export interface BrowserWebActiveSurfaceNavigationState {
@@ -480,7 +481,7 @@ export class BrowserWebActiveSurfaceCoordinator {
         return {
           tabs: facts.tabs,
           activeTabId: facts.activeTabId,
-          webPageVisible: facts.webPageVisible,
+          webPageVisible: facts.webPageVisible && facts.chromeSamplingVisible && !facts.hostedWebSurfaceSuspended,
           showTabsSheet: facts.showTabsSheet,
           chromeRuntimeState: facts.chromeRuntimeState,
           visualSamplingSuppressed: facts.visualSamplingSuppressed

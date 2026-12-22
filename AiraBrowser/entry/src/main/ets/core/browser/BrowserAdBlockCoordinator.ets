@@ -47,6 +47,7 @@ import { AdBlockPingRequestSignalService } from '../../services/adblock/AdBlockP
 import { BrowserRuntimeLifecyclePort } from '../../services/web/BrowserRuntimeLifecyclePort';
 import { AdBlockRuleSourceCoordinator } from '../adblock/AdBlockRuleSourceCoordinator';
 import { AdBlockCosmeticQueryService } from '../../services/adblock/AdBlockCosmeticQueryService';
+import { isRestrictedWebDocument } from '../../services/web/WebDocumentInjectionPolicy';
 
 const AD_BLOCK_PING_NATIVE_BRIDGE_NAME: string = '__airaAdBlockPingNativeBridge';
 const AD_BLOCK_PING_NATIVE_BRIDGE_METHODS: string[] = ['mark'];
@@ -102,6 +103,7 @@ export interface BrowserAdBlockSiteProtectionToggleResult {
 export interface BrowserAdBlockPageRuntimeContext {
   tabId: string;
   pageUrl: string;
+  topPageUrl?: string;
   capabilitySupported: boolean;
   controllerAttached: boolean;
   profileId: BrowserProfileId;
@@ -508,7 +510,24 @@ export class BrowserAdBlockCoordinator {
       }
       const snapshot = this.resolveSnapshot();
       const policy = this.resolveEffectivePagePolicy(snapshot, context);
-      const enabled = snapshot.settings.preferences.enabled && !policy.allowlisted;
+      const enabled = snapshot.settings.preferences.enabled && !policy.allowlisted &&
+        !isRestrictedWebDocument(context.pageUrl);
+      // Child documents need only the ping decision. Never return parent URLs or
+      // look up cosmetic resources for this path, including across origins.
+      if (query.policyOnly) {
+        const topPageUrl = context.topPageUrl ?? '';
+        const allowed = enabled && /^https?:[/][/]/i.test(topPageUrl) && !isRestrictedWebDocument(topPageUrl) &&
+          !this.resolveEffectivePagePolicy(snapshot, {
+            tabId: context.tabId,
+            pageUrl: topPageUrl,
+            capabilitySupported: context.capabilitySupported,
+            controllerAttached: context.controllerAttached,
+            profileId: context.profileId,
+            privacyMode: context.privacyMode,
+            dataScope: context.dataScope
+          }).allowlisted;
+        return JSON.stringify({ ready: true, enabled: allowed, pageUrl: context.pageUrl });
+      }
       const resources = enabled ? this.runtimeGeneration.resolveNativeCosmeticResources(
         context.pageUrl, query.classes, query.ids
       ) : undefined;
@@ -582,7 +601,8 @@ export class BrowserAdBlockCoordinator {
       snapshot = this.resolveSnapshot();
     }
     const policy = this.resolveEffectivePagePolicy(snapshot, context);
-    const cosmeticElementBlockingEnabled = snapshot.settings.preferences.enabled && !policy.allowlisted;
+    const cosmeticElementBlockingEnabled = snapshot.settings.preferences.enabled && !policy.allowlisted &&
+      !isRestrictedWebDocument(context.pageUrl);
     if (!cosmeticElementBlockingEnabled) {
       this.statsCoordinator.clearCosmeticStatsContext(context.tabId);
       await this.cosmeticInjectionService.clearForPage(controller, context.pageUrl);

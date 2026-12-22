@@ -9,6 +9,7 @@ export type SiteCustomizationRefreshReason =
   'desktop_site' |
   'privacy' |
   'cookie' |
+  'web_appearance' |
   'javascript' |
   'web_security' |
   'reset';
@@ -32,7 +33,8 @@ export class SiteCustomizationRefreshSignal {
   getLatestReason(): SiteCustomizationRefreshReason {
     const reason = AppStorage.get<string>(SITE_CUSTOMIZATION_REFRESH_REASON_KEY) ?? 'general';
     if (reason === 'permission' || reason === 'desktop_site' || reason === 'privacy' ||
-      reason === 'cookie' || reason === 'javascript' || reason === 'web_security' || reason === 'reset') {
+      reason === 'cookie' || reason === 'javascript' || reason === 'web_security' ||
+      reason === 'web_appearance' || reason === 'reset') {
       return reason;
     }
     return 'general';

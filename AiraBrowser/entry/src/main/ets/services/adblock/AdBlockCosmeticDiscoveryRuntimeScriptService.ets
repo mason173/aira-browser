@@ -1,8 +1,18 @@
+import { PROTECTED_FIELDS, WEB_DOCUMENT_RESTRICTED_EXPRESSION } from '../web/WebDocumentInjectionPolicy';
+import { AD_BLOCK_PING_INSTALLER } from './AdBlockPingRuntimeScriptService';
+import { AD_BLOCK_INTERACTION_GUARD_INSTALLER } from './AdBlockInteractionGuardRuntimeScriptService';
+import { AdBlockCosmeticRuntimeScriptService } from './AdBlockCosmeticRuntimeScriptService';
+
 // Resolve the current document at execution time so retained Web registrations also cover redirects.
 // DOM discovery is incremental; only the initial load, explicit refresh or queue overflow scans the root.
 const AD_BLOCK_COSMETIC_DISCOVERY_SCRIPT: string = `
 ;(function airaAdBlockDiscoverCosmetics() {
-  try { if (window.top !== window) { return; } } catch (error) { return; }
+  function restricted() { return ${WEB_DOCUMENT_RESTRICTED_EXPRESSION}; }
+  function clearAutomatic() {
+    ${new AdBlockCosmeticRuntimeScriptService().buildClearScript()}
+  }
+  ${AD_BLOCK_PING_INSTALLER}
+  ${AD_BLOCK_INTERACTION_GUARD_INSTALLER}
   function documentUrl(value) {
     try {
       var parsed = new URL(String(value || ''));
@@ -12,8 +22,41 @@ const AD_BLOCK_COSMETIC_DISCOVERY_SCRIPT: string = `
     } catch (error) { return ''; }
   }
   if (!documentUrl(location.href) || !document.documentElement) { return; }
+  // Subframes never discover CSS. Confirm both frame and tab policy before
+  // wrapping a frame's own navigator, even when its parent is cross-origin.
+  if (window.top !== window) {
+    if (window.__airaAdBlockFramePing) return;
+    var detachFrame = null;
+    function allowFramePing() {
+      if (!restricted()) return true;
+      if (detachFrame) detachFrame();
+      detachFrame = null;
+      return false;
+    }
+    function installFramePing() {
+      if (detachFrame) detachFrame();
+      detachFrame = null;
+      if (restricted()) return;
+      try {
+        var reply = JSON.parse(window.__airaUserScriptNativeBridge.adBlockCosmeticQuery(
+          '{"classes":[],"ids":[],"includeScriptlets":false,"policyOnly":true}'));
+        if (reply.ready === true && reply.enabled === true &&
+            documentUrl(reply.pageUrl) === documentUrl(location.href)) {
+          detachFrame = installPing(allowFramePing);
+        }
+      } catch (_) {}
+    }
+    installFramePing();
+    if (detachFrame) {
+      window.__airaAdBlockFramePing = true;
+      document.addEventListener('DOMContentLoaded', allowFramePing, { once: true });
+      window.addEventListener('pageshow', function (event) { if (event.persisted) installFramePing(); });
+    }
+    return;
+  }
   var existing = window.__airaAdBlockDiscoveryRuntime;
   if (existing && typeof existing.refresh === 'function') { existing.refresh(); return; }
+  if (restricted()) return;
 
   var maxNodes = 600;
   var maxBatch = 128;
@@ -47,6 +90,15 @@ const AD_BLOCK_COSMETIC_DISCOVERY_SCRIPT: string = `
   var jobs = [];
   var queuedRoots = new WeakSet();
   var queuedAttributes = new WeakSet();
+  var detachPing = null;
+  var detachGuard = null;
+
+  function allowInteraction() {
+    if (stopped) return false;
+    if (!restricted()) return true;
+    clearAutomatic();
+    return false;
+  }
 
   function cancelTimer() {
     if (timer !== null) { clearTimeout(timer); timer = null; }
@@ -119,11 +171,18 @@ const AD_BLOCK_COSMETIC_DISCOVERY_SCRIPT: string = `
         classes: classes, ids: ids,
         includeScriptlets: !scriptletsRequested && window.__airaAdBlockRustScriptletsInstalled !== true
       })));
-      if (!response || response.ready !== true || typeof response.enabled !== 'boolean' ||
+      if (!response || typeof response.enabled !== 'boolean' ||
         documentUrl(response.pageUrl) !== pageUrl || documentUrl(location.href) !== pageUrl) {
         return false;
       }
-      if (!response.enabled) { stop(); return true; }
+      if (!response.enabled) { clearAutomatic(); return true; }
+      // The policy can be known before the cosmetic engine finishes warming up.
+      // Reuse this document's existing query instead of a separate synchronous call.
+      if (!initialReady && !detachPing) {
+        detachPing = installPing(allowInteraction);
+        detachGuard = installInteractionGuard(allowInteraction);
+      }
+      if (response.ready !== true) return false;
       addSelectors(response.cssSelectors);
       runScriptlets(response.injectedScript);
       scriptletsRequested = true;
@@ -175,6 +234,11 @@ const AD_BLOCK_COSMETIC_DISCOVERY_SCRIPT: string = `
         visited += 1;
       }
       var node = job.current;
+      // Reuse the bounded walker for forms rendered after document start.
+      if (node.tagName === 'INPUT' && node.matches('${PROTECTED_FIELDS}')) {
+        clearAutomatic();
+        return;
+      }
       if (node === style || node.id === styleId) { job.current = null; continue; }
       if (!job.idDone) { addToken(node.getAttribute('id'), seenIds, pendingIds); job.idDone = true; }
       var classes = node.classList;
@@ -191,6 +255,7 @@ const AD_BLOCK_COSMETIC_DISCOVERY_SCRIPT: string = `
     if (stopped || paused || exhausted) { return; }
     if (documentUrl(location.href) !== pageUrl) { refresh(); return; }
     if (!initialReady) {
+      if (retryCount && restricted()) { clearAutomatic(); return; }
       if (!query([], [])) { failed(); return; }
       if (stopped) { return; }
       initialReady = true;
@@ -201,6 +266,7 @@ const AD_BLOCK_COSMETIC_DISCOVERY_SCRIPT: string = `
       return;
     }
     collect();
+    if (stopped) return;
     var classes = Array.from(pendingClasses).slice(0, maxBatch);
     var ids = Array.from(pendingIds).slice(0, maxBatch);
     if ((classes.length || ids.length) && !query(classes, ids)) { failed(); return; }
@@ -233,7 +299,7 @@ const AD_BLOCK_COSMETIC_DISCOVERY_SCRIPT: string = `
       } else { schedule(0, false); }
     });
     observer.observe(document.documentElement, {
-      childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'id']
+      childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'id', 'type', 'autocomplete']
     });
   }
   function onPageHide() { paused = true; disconnect(); }
@@ -253,6 +319,10 @@ const AD_BLOCK_COSMETIC_DISCOVERY_SCRIPT: string = `
   }
   function stop() {
     stopped = true; disconnect(); clearStyle(); resetJobs();
+    if (detachPing) detachPing();
+    if (detachGuard) detachGuard();
+    detachPing = detachGuard = null;
+    if (window.__airaAdBlockDiscoveryRuntime === runtime) delete window.__airaAdBlockDiscoveryRuntime;
     pendingClasses.clear(); pendingIds.clear(); seenClasses.clear(); seenIds.clear();
     if (listening) {
       listening = false;
@@ -264,6 +334,7 @@ const AD_BLOCK_COSMETIC_DISCOVERY_SCRIPT: string = `
   }
   function refresh() {
     var nextUrl = documentUrl(location.href);
+    if (pageUrl && restricted()) { clearAutomatic(); return; }
     if (!nextUrl || !document.documentElement) { stop(); return; }
     disconnect();
     if (nextUrl !== pageUrl) { clearStyle(); }
@@ -271,9 +342,11 @@ const AD_BLOCK_COSMETIC_DISCOVERY_SCRIPT: string = `
     resetJobs(); seenClasses.clear(); seenIds.clear(); pendingClasses.clear(); pendingIds.clear();
     stopped = false; paused = false; initialReady = false; exhausted = false;
     retryCount = 0; lastImmediateAt = -100; scriptletsRequested = false; replaceStyleOnSuccess = true;
-    listen(); pass();
+    pass();
+    if (!stopped) listen();
   }
-  window.__airaAdBlockDiscoveryRuntime = { stop: stop, refresh: refresh };
+  var runtime = { stop: stop, refresh: refresh };
+  window.__airaAdBlockDiscoveryRuntime = runtime;
   refresh();
 })();`;
 

@@ -83,6 +83,7 @@ export class BrowserWebTopImmersionSessionCoordinator {
   private appliedVisible: boolean = true;
   private appliedVisibilityInitialized: boolean = false;
   private visibilityRequestGeneration: number = 0;
+  private scrollReusableHideGeneration: number = -1;
   private pendingWindowOperationCount: number = 0;
   private coveredPagePendingRestore: boolean = false;
   private coveredPageHide?: BrowserWebTopImmersionDeferredHide = undefined;
@@ -137,6 +138,7 @@ export class BrowserWebTopImmersionSessionCoordinator {
       return;
     }
     this.activeRuntimeGeneration += 1;
+    this.scrollReusableHideGeneration = -1;
     this.coveredPageHide = undefined;
     this.attachedRuntimeGeneration = -1;
     this.activeWebSurfaceReady = false;
@@ -152,6 +154,7 @@ export class BrowserWebTopImmersionSessionCoordinator {
     if (this.activeRuntimeGeneration <= 0) {
       this.activeRuntimeGeneration = 1;
     }
+    this.scrollReusableHideGeneration = -1;
     this.attachedRuntimeGeneration = this.activeRuntimeGeneration;
     this.activeWebSurfaceReady = false;
     this.syncPolicy('controller-attached');
@@ -182,6 +185,14 @@ export class BrowserWebTopImmersionSessionCoordinator {
       const scrollProvesForcedSurfaceReady = forcedReason === 'fullscreen' || forcedReason === 'assistant';
       if (scrollProvesForcedSurfaceReady && tabId === facts.activeTabId && this.isEligibleWebSurface(facts)) {
         this.activeWebSurfaceReady = true;
+      }
+      // Keep a queued, in-flight or applied hide current across the fling. A new window
+      // intent invalidates the generation, and a failed hide restores desiredVisible.
+      if (this.scrollReusableHideGeneration === this.visibilityRequestGeneration &&
+        !this.desiredVisible && !facts.statusBarVisible && this.coveredStatusBarHoldTimer < 0 &&
+        this.canApplyHidden(facts, forcedReason)) {
+        this.scrollCoordinator.reset(tabId, facts.scrollOffsetY);
+        return;
       }
       this.requestVisibility(false, facts, 'web-scroll-forced', host, {
         respectForcedImmersion: true,
@@ -437,6 +448,9 @@ export class BrowserWebTopImmersionSessionCoordinator {
     if (facts.statusBarVisible !== nextVisible) {
       host.applyPresentation(nextVisible, source, animationDurationMs);
     }
+    if (!nextVisible) {
+      this.scrollReusableHideGeneration = requestGeneration;
+    }
     this.enqueueWindowVisibility(nextVisible, source, host, requestGeneration, false);
   }
 
@@ -481,6 +495,7 @@ export class BrowserWebTopImmersionSessionCoordinator {
     const nextActiveTabId = facts.activeTabId.trim();
     if (nextActiveTabId !== this.activeTabId) {
       this.activeTabId = nextActiveTabId;
+      this.scrollReusableHideGeneration = -1;
       this.activeRuntimeGeneration = 0;
       this.attachedRuntimeGeneration = -1;
       this.activeWebSurfaceReady = false;

@@ -29,6 +29,8 @@ export interface SiteCustomizationDetailViewState {
   javaScriptPolicy: SiteJavaScriptPolicy;
   hasJavaScriptRule: boolean;
   javaScriptCanApply: boolean;
+  forceDarkDisabled: boolean;
+  canEditForceDark: boolean;
   privateSiteEnabled: boolean;
   preserveCookiesOnClose: boolean;
   hasPrivateSiteRule: boolean;
@@ -63,6 +65,8 @@ export class SiteCustomizationManagementViewModel {
       javaScriptPolicy: detail.javaScriptPolicy,
       hasJavaScriptRule: detail.hasJavaScriptRule,
       javaScriptCanApply: detail.javaScriptCanApply,
+      forceDarkDisabled: detail.forceDarkDisabled,
+      canEditForceDark: detail.canEditForceDark,
       privateSiteEnabled: detail.privateSiteEnabled,
       preserveCookiesOnClose: detail.preserveCookiesOnClose,
       hasPrivateSiteRule: detail.hasPrivateSiteRule,

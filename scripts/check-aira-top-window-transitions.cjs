@@ -175,6 +175,89 @@ function page() {
   return { advance, session, facts, host, calls, settles, scroll };
 }
 
+function delayFirstWindowChange(host) {
+  const apply = host.applyWindowVisibility;
+  let complete;
+  host.applyWindowVisibility = async (...args) => {
+    host.applyWindowVisibility = apply;
+    await apply(...args);
+    return new Promise(resolve => { complete = resolve; });
+  };
+  return applied => complete(applied);
+}
+
+test('forced scroll shares the queued and in-flight hide and preserves a single settle', async () => {
+  for (const mode of ['fullScreenModeEnabled', 'alwaysTopImmersionEnabled', 'webAppTopSafeAreaHidden',
+    'assistantVideoTakeoverActive']) {
+    const { session, host, facts, calls, settles, scroll } = page();
+    session.handleBeforeWebBuild('A');
+    session.handleControllerAttached('A');
+    session.handlePageVisible('A');
+    facts[mode] = true;
+    const finish = delayFirstWindowChange(host);
+    scroll(1);
+    const first = session.visibilityTask;
+    scroll(2);
+    await flush();
+    for (let y = 3; y <= 62; y++) scroll(y);
+    assert.equal(session.visibilityTask, first, mode + ' must keep the in-flight request current');
+    finish(true);
+    await flush();
+    scroll(63);
+    await flush();
+    assert.deepEqual(calls, [false], mode);
+    assert.deepEqual(settles, ['web-scroll-forced'], mode);
+    assert.equal(facts.statusBarVisible, false);
+  }
+});
+
+test('forced scroll does not consume a reversed, replaced or failed window request', async () => {
+  for (const action of ['release', 'new-runtime', 'new-tab', 'failed']) {
+    const { session, host, facts, calls, settles, scroll } = page();
+    facts.fullScreenModeEnabled = true;
+    const finish = delayFirstWindowChange(host);
+    scroll(1);
+    await flush();
+    scroll(30);
+    if (action === 'release') session.releaseVisible('exit');
+    if (action === 'new-tab') facts.activeTabId = 'B';
+    if (action === 'new-runtime') session.handleBeforeWebBuild('A');
+    if (action === 'new-tab' || action === 'new-runtime') scroll(40);
+    finish(action !== 'failed');
+    await flush();
+    if (action === 'failed') {
+      assert.equal(facts.statusBarVisible, true, 'failed hide must restore viewport clearance');
+      assert.deepEqual(settles, []);
+      scroll(50);
+      await flush();
+    }
+    assert.deepEqual(calls, [false, action === 'release'], action);
+    assert.deepEqual(settles, [action === 'release' ? 'exit' : 'web-scroll-forced'], action);
+  }
+});
+
+test('forced scrolling respects explicit fullscreen requests and a covered page return', async () => {
+  const { advance, session, facts, calls, settles, scroll } = page();
+  facts.fullScreenModeEnabled = true;
+  scroll(1);
+  session.requestFullscreenHidden();
+  scroll(20);
+  await flush();
+  assert.deepEqual(calls, [false]);
+  assert.deepEqual(settles, ['fullscreen-mode']);
+  session.releaseCoveredPage('covered');
+  await flush();
+  session.holdCoveredStatusBarForPageReturn();
+  scroll(40);
+  advance(100);
+  await flush();
+  assert.deepEqual(calls, [false, true]);
+  advance(500);
+  await flush();
+  assert.deepEqual(calls, [false, true, false]);
+  assert.deepEqual(settles, ['fullscreen-mode', 'page-show']);
+});
+
 test('a swipe during page return preserves clearance until the window can hide', async () => {
   for (const action of ['hide', 'reverse', 'another-tab', 'covered-again']) {
     const { advance, session, facts, calls, scroll } = page();

@@ -18,6 +18,7 @@ import {
   BrowserWindowSuspendedContext
 } from './BrowserWindowContextState';
 import {
+  BrowserShellFamily,
   BrowserShellFamilyAvailability,
   BrowserWindowPresentationProfile,
   BrowserWindowPresentationProfileCoordinator,
@@ -761,6 +762,7 @@ export class BrowserWindowSessionTabManagerPort extends TabManager implements Br
 
 export interface BrowserWindowSessionShellPresentationOperations {
   isAvailable(): boolean;
+  shellFamily(): BrowserShellFamily | undefined;
   surface(): BrowserShellPresentationSurface | undefined;
   snapshot(): BrowserShellPresentationSnapshot | undefined;
   reconcileTabs(tabs: BrowserTabState[], activeTabId: string, homeNavigation?: BrowserHomeNavigationPresentation): BrowserShellPresentationSnapshot | undefined;
@@ -769,18 +771,18 @@ export interface BrowserWindowSessionShellPresentationOperations {
 class BrowserWindowSessionShellPresentationOperationsImplementation
   implements BrowserWindowSessionShellPresentationOperations {
   private readonly isSessionAvailable: () => boolean;
-  private readonly resolveSnapshot: () => BrowserShellPresentationSnapshot | undefined;
+  private readonly presentation: BrowserShellPresentationCoordinator;
   private readonly reconcileTabPresentation:
     (tabs: BrowserTabState[], activeTabId: string, homeNavigation?: BrowserHomeNavigationPresentation) => BrowserShellPresentationSnapshot | undefined;
 
   constructor(
     isSessionAvailable: () => boolean,
-    resolveSnapshot: () => BrowserShellPresentationSnapshot | undefined,
+    presentation: BrowserShellPresentationCoordinator,
     reconcileTabPresentation:
       (tabs: BrowserTabState[], activeTabId: string, homeNavigation?: BrowserHomeNavigationPresentation) => BrowserShellPresentationSnapshot | undefined
   ) {
     this.isSessionAvailable = isSessionAvailable;
-    this.resolveSnapshot = resolveSnapshot;
+    this.presentation = presentation;
     this.reconcileTabPresentation = reconcileTabPresentation;
   }
 
@@ -788,15 +790,16 @@ class BrowserWindowSessionShellPresentationOperationsImplementation
     return this.isSessionAvailable();
   }
 
+  shellFamily(): BrowserShellFamily | undefined {
+    return this.isAvailable() ? this.presentation.shellFamily() : undefined;
+  }
+
   surface(): BrowserShellPresentationSurface | undefined {
-    return this.snapshot()?.surface;
+    return this.isAvailable() ? this.presentation.surface() : undefined;
   }
 
   snapshot(): BrowserShellPresentationSnapshot | undefined {
-    if (!this.isAvailable()) {
-      return undefined;
-    }
-    return this.resolveSnapshot();
+    return this.isAvailable() ? this.presentation.snapshot() : undefined;
   }
 
   reconcileTabs(tabs: BrowserTabState[], activeTabId: string, homeNavigation?: BrowserHomeNavigationPresentation): BrowserShellPresentationSnapshot | undefined {
@@ -932,7 +935,7 @@ export class BrowserWindowSessionApplication {
   private readonly shellPresentationOperations: BrowserWindowSessionShellPresentationOperations =
     new BrowserWindowSessionShellPresentationOperationsImplementation(
       (): boolean => !this.released,
-      (): BrowserShellPresentationSnapshot | undefined => this.shellPresentationCoordinator.snapshot(),
+      this.shellPresentationCoordinator,
       (tabs: BrowserTabState[], activeTabId: string, homeNavigation?: BrowserHomeNavigationPresentation): BrowserShellPresentationSnapshot | undefined => {
         this.privateTabsPresent = tabs.some((tab: BrowserTabState): boolean =>
           tab.privacyMode === 'private' || tab.dataScope === 'session_ephemeral');
@@ -1065,7 +1068,7 @@ export class BrowserWindowSessionApplication {
     if (this.released) {
       return undefined;
     }
-    return this.shellPresentationCoordinator.snapshot()?.surface;
+    return this.shellPresentationCoordinator.surface();
   }
 
   reconcileWebAppPresentation(active: boolean): BrowserShellPresentationSnapshot | undefined {

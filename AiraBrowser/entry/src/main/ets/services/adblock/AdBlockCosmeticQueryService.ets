@@ -2,6 +2,7 @@ export interface AdBlockCosmeticQuery {
   classes: string[];
   ids: string[];
   includeScriptlets: boolean;
+  policyOnly?: boolean;
 }
 
 // The synchronous page bridge accepts only bounded selector candidates. Page identity is supplied
@@ -22,7 +23,10 @@ export class AdBlockCosmeticQueryService {
       if (classes === undefined || ids === undefined) {
         return undefined;
       }
-      return { classes: classes, ids: ids, includeScriptlets: payload.includeScriptlets };
+      return {
+        classes: classes, ids: ids, includeScriptlets: payload.includeScriptlets,
+        policyOnly: payload.policyOnly === true
+      };
     } catch (_error) {
       return undefined;
     }

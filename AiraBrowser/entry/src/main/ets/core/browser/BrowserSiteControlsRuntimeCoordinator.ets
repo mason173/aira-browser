@@ -755,6 +755,7 @@ export class BrowserSiteControlsRuntimeCoordinator {
     return this.adBlockCoordinator.queryCosmeticResourcesForFrame({
       tabId: tabId,
       pageUrl: frameUrl,
+      topPageUrl: context.currentUrl,
       capabilitySupported: this.sessionState.protection.capabilitySupported,
       controllerAttached: context.controllerAttached,
       profileId: context.profileId,

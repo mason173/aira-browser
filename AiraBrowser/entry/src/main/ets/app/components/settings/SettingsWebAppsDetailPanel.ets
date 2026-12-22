@@ -167,6 +167,9 @@ export struct SettingsWebAppsDetailPanel {
       onDefaultFullscreenChange: (enabled: boolean) => {
         this.runEnabledAction('set_default_fullscreen', enabled);
       },
+      onToggleForceDarkDisabled: (disabled: boolean) => {
+        this.runEnabledAction('set_force_dark_disabled', disabled);
+      },
       onTogglePrivateSite: (enabled: boolean) => {
         this.runEnabledAction('set_private_site', enabled);
       },
@@ -445,7 +448,7 @@ export struct SettingsWebAppsDetailPanel {
 
   private runEnabledAction(
     kind: 'set_default_fullscreen' |
-      'set_private_site' | 'set_preserve_cookies',
+      'set_private_site' | 'set_preserve_cookies' | 'set_force_dark_disabled',
     enabled: boolean
   ): void {
     const action = new WebAppSettingsSessionAction(kind);

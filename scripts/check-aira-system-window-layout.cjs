@@ -71,6 +71,9 @@ function createShell(showHomePage) {
     homeWallpaperPlaybackGate: { handlePageShow: noop }, browserVolumeKeyAudioService: { start: noop },
     browserWebTopImmersionSessionCoordinator: { holdCoveredStatusBarForPageReturn: noop },
     browserShellLifecycleCoordinator: { handlePageShow: noop },
+    browserPageChromeThemeSamplingCoordinator: {
+      resumeTab(id) { assert.equal(id, 'test-tab', 'returning to the window resumes only the active tab'); }
+    },
     syncBottomPanelStatusBarStyle: noop, noteBottomToolbarGuideBrowsingSurface: noop,
     checkClientUpdatePolicy: noop
   });

@@ -85,10 +85,8 @@ import { OfflineReaderExtractionService } from '../../../services/reader/Offline
 import { BrowserThemePaletteService } from '../../../services/theme/BrowserThemePaletteService';
 import { BrowserStatusBarStyleService } from '../../../services/browser/BrowserStatusBarStyleService';
 import {
-  buildWebAppearanceDocumentStartScript,
-  buildWebAppearanceDocumentStartScriptItem,
   resolveWebAppearancePolicy,
-  resolveWebAppearancePolicyForTheme,
+  resolveWebContentAppearance,
   WebAppearancePolicy
 } from '../../../core/web/WebAppearancePolicy';
 import {
@@ -343,7 +341,6 @@ export struct OfflinePageViewerScreen {
       .forceDarkAccess(this.offlineWebAppearancePolicy.forceDarkAccess)
       .javaScriptAccess(true)
       .domStorageAccess(false)
-      .runJavaScriptOnDocumentStart([buildWebAppearanceDocumentStartScriptItem(this.offlineWebAppearancePolicy)])
       .onScroll((event: OnScrollEvent) => {
         this.handleOfflineWebScroll(event);
       })
@@ -359,12 +356,10 @@ export struct OfflinePageViewerScreen {
       })
       .onPageEnd(() => {
         this.loadedIntoWeb = true;
-        this.applyOfflineWebAppearanceBootstrap();
       })
       .onLoadFinished(() => {
         this.loadedIntoWeb = true;
         this.pageFindCoordinator.handleLoadFinished(OFFLINE_PAGE_FIND_TAB_ID);
-        this.applyOfflineWebAppearanceBootstrap();
       })
       .onTouch((event: TouchEvent) => {
         this.handleOfflineWebTouch(event);
@@ -786,7 +781,9 @@ export struct OfflinePageViewerScreen {
     this.themedAccentColor = tokens.accent;
     this.themedTextPrimaryColor = tokens.textPrimary;
     this.themedTextSecondaryColor = tokens.textSecondary;
-    this.offlineWebAppearancePolicy = this.buildOfflineWebAppearancePolicy();
+    this.offlineWebAppearancePolicy = resolveWebContentAppearance(
+      resolvedThemeMode, preferences.appearance.forceDarkWebContentEnabled !== false, tokens.pageBackground
+    );
     this.syncOfflineStatusBarContentStyle();
   }
 
@@ -797,7 +794,6 @@ export struct OfflinePageViewerScreen {
     this.themePreferencesListenerKey = sharedPreferencesRepository.subscribe((_preferences, scope) => {
       if (scope === 'theme_mode' || scope === 'appearance') {
         this.refreshThemeTokens();
-        this.applyOfflineWebAppearanceBootstrap();
       }
     });
   }
@@ -1258,30 +1254,6 @@ export struct OfflinePageViewerScreen {
       this.offlineHtmlLoadRequested = false;
       this.loadedIntoWeb = false;
       this.viewerState = this.openCoordinator.buildFailureState(this.pageId, $r('app.string.offline_open_failed'));
-    }
-  }
-
-  private buildOfflineWebAppearancePolicy(): WebAppearancePolicy {
-    const preferences = sharedPreferencesRepository.getPreferences();
-    return resolveWebAppearancePolicyForTheme({
-      paletteId: preferences.appearance.themePaletteId,
-      resolvedThemeMode: sharedBrowserThemeModeCoordinator.resolveEffectiveMode(preferences.themeMode),
-      forceDarkWebContentEnabled: preferences.appearance.forceDarkWebContentEnabled
-    }, this.themePaletteService);
-  }
-
-  private applyOfflineWebAppearanceBootstrap(): void {
-    if (!this.webControllerAttached || !this.viewerState.canOpen) {
-      return;
-    }
-    try {
-      void this.webController.runJavaScript(
-        buildWebAppearanceDocumentStartScript(this.offlineWebAppearancePolicy)
-      ).catch((error: Error) => {
-        hilog.warn(0x0000, 'OfflinePageViewer', 'Failed to apply web appearance: %{public}s', error.message);
-      });
-    } catch (error) {
-      hilog.warn(0x0000, 'OfflinePageViewer', 'Failed to schedule web appearance: %{public}s', JSON.stringify(error));
     }
   }
 

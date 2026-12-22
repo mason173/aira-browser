@@ -18,6 +18,7 @@ export interface HostRuleTarget {
 export interface SavedSiteSettingOverrides {
   userAgentIdentityId?: string;
   javaScriptEnabled?: boolean;
+  forceDarkDisabled?: boolean;
   clearOnClose?: boolean;
   preserveCookiesOnClose?: boolean;
   externalNavigationPolicy?: string;

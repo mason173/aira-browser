@@ -8,11 +8,15 @@ const { test } = require('node:test');
 const ts = require('./lib/deveco-typescript.cjs');
 const filename = path.resolve(__dirname,
   '../AiraBrowser/entry/src/main/ets/services/adblock/AdBlockCosmeticDiscoveryRuntimeScriptService.ets');
-const mod = { exports: {} };
-vm.runInNewContext(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }, fileName: filename
-}).outputText, { module: mod, exports: mod.exports }, { filename });
-const service = new mod.exports.AdBlockCosmeticDiscoveryRuntimeScriptService();
+function load(filename) {
+  const mod = { exports: {} };
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }, fileName: filename
+  }).outputText, { module: mod, exports: mod.exports,
+    require: name => load(path.resolve(path.dirname(filename), name + '.ets')) }, { filename });
+  return mod.exports;
+}
+const service = new (load(filename).AdBlockCosmeticDiscoveryRuntimeScriptService)();
 const item = service.buildDocumentStartScriptItem();
 
 class Element {
@@ -50,6 +54,7 @@ function fixture(options = {}) {
   function descendants(root) { return root.children.flatMap(child => [child, ...descendants(child)]); }
   const document = {
     documentElement: html, head: null,
+    addEventListener() {}, removeEventListener() {},
     createElement: tag => new Element(tag),
     getElementById: id => [html, ...descendants(html)].find(node => node.id === id) ?? null,
     createTreeWalker(root) {
@@ -146,7 +151,7 @@ test('new classes and ids are queried in the first mutation pass and confirmed t
   f.advance(); f.mutate(node, 'attributes');
   assert.match(f.style().textContent, /hide-changed-ad/);
   assert.ok(f.observers[0].config.subtree);
-  assert.deepEqual(Array.from(f.observers[0].config.attributeFilter), ['class', 'id']);
+  assert.deepEqual(Array.from(f.observers[0].config.attributeFilter), ['class', 'id', 'type', 'autocomplete']);
 });
 
 test('large inserted trees yield between bounded scans and bridge batches', () => {
@@ -264,8 +269,16 @@ test('CSP eval failure does not claim scriptlet installation or prevent cosmetic
   f.boot(); assert.equal(f.context.scriptletRuns, 1);
 });
 
-test('subframes and non-HTTP documents never query the native bridge', () => {
-  for (const options of [{ subframe: true }, { url: 'file:///tmp/page.html' }, { url: 'about:blank' }]) {
+test('a subframe checks only policy and never asks for CSS or scriptlets', () => {
+  const f = fixture({ subframe: true });
+  f.boot(); f.drain();
+  assert.deepEqual(f.calls, [{ classes: [], ids: [], includeScriptlets: false, policyOnly: true }]);
+  assert.equal(f.active(), 0);
+});
+
+test('sensitive subframes and non-HTTP documents never query the native bridge', () => {
+  for (const options of [{ subframe: true, url: 'https://id.example/verify' },
+    { url: 'file:///tmp/page.html' }, { url: 'about:blank' }]) {
     const f = fixture(options); f.boot(); f.drain(); assert.equal(f.calls.length, 0); assert.equal(f.active(), 0);
   }
 });

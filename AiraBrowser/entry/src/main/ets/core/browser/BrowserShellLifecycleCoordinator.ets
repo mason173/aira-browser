@@ -215,7 +215,7 @@ export class BrowserShellLifecycleCoordinator {
     this.applyRuntimeRetentionSettings(false);
     this.shell.syncWindowSafeInsets();
     this.refreshAppearanceState();
-    this.refreshExperimentState();
+    this.refreshExperimentSettings();
     this.dependencies.tabHomeCoordinator.refreshWallpaperPresentation();
     this.dependencies.tabHomeCoordinator.refreshAppearance();
     this.dependencies.customHomepageRuntimeCoordinator.start(true);
@@ -341,7 +341,9 @@ export class BrowserShellLifecycleCoordinator {
     this.shell.syncWindowSafeInsets();
     this.shell.scheduleWebSafeInsetSettleSync('page-show');
     this.refreshAppearanceState();
-    this.refreshExperimentState();
+    // The active surface receives the final configuration below, after site
+    // controls and any pending controller replacement have been applied.
+    this.applyExperimentState();
     this.dependencies.webTopImmersionSessionCoordinator.syncPolicy('page-show');
     this.bindProxyRuntimeRefreshUpdates();
     this.consumePendingProxyRuntimeRefresh();
@@ -378,7 +380,8 @@ export class BrowserShellLifecycleCoordinator {
   }
 
   refreshExperimentSettings(): void {
-    this.refreshExperimentState();
+    this.applyExperimentState();
+    this.dependencies.hostedRuntimeSurfacePort.updateCurrentActiveConfigFromHost();
   }
 
   private applyRuntimeRetentionSettings(syncRuntimeGraph: boolean): void {
@@ -478,7 +481,7 @@ export class BrowserShellLifecycleCoordinator {
         return;
       }
       if (scope === 'experiments') {
-        this.refreshExperimentState();
+        this.refreshExperimentSettings();
         this.consumePendingProxyRuntimeRefresh();
         const facts = this.shell.readFacts();
         this.dependencies.proxyAuthRefreshCoordinator.handleSettingsRefresh({
@@ -592,12 +595,11 @@ export class BrowserShellLifecycleCoordinator {
     });
   }
 
-  private refreshExperimentState(): void {
+  private applyExperimentState(): void {
     const settings = sharedPreferencesRepository.getPreferences().experiments;
     this.shell.applyExperimentSettings(settings);
     this.dependencies.smartGripCoordinator.applyExperimentSettings(settings);
     this.dependencies.pullRefreshCoordinator.syncEnabled();
-    this.dependencies.hostedRuntimeSurfacePort.updateCurrentActiveConfigFromHost();
   }
 
   private bindSmartGripUpdates(): void {

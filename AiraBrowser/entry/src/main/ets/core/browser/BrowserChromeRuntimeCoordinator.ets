@@ -19,6 +19,7 @@ export interface BrowserPageChromeThemeState {
   themeColor: string;
   pageBackgroundColor: string;
   visualTopColor?: string;
+  hasThemeProbe?: boolean;
   prefersDarkScheme: boolean;
   supportsDarkAppearance: boolean;
 }
@@ -112,7 +113,10 @@ export class BrowserChromeRuntimeCoordinator {
     return resolvedThemeMode === 'dark' ? 'dark' : 'light';
   }
 
-  shouldUseLightStatusBarContent(input: BrowserStatusBarContentStyleInput): boolean {
+  shouldUseLightStatusBarContent(
+    input: BrowserStatusBarContentStyleInput,
+    backdrop?: string
+  ): boolean {
     if (input.webVideoControllerActive) {
       return true;
     }
@@ -123,13 +127,13 @@ export class BrowserChromeRuntimeCoordinator {
     if (homeWallpaperStyle !== undefined) {
       return homeWallpaperStyle;
     }
-    if (input.resolvedThemeMode === 'dark') {
+    // A dark browser can display a light page header. Use the exact color the
+    // shell paints. Immersive pages without a separate strip retain the fallback.
+    const color = backdrop ?? this.resolveWebTopSafeAreaBackdropColor(input);
+    if (input.bottomPanelHigh && input.bottomPanelVisible) {
       return true;
     }
-    if (this.shouldUseLightStatusBarContentForWebTopSafeArea(input)) {
-      return true;
-    }
-    return input.bottomPanelHigh && input.bottomPanelVisible;
+    return color.length > 0 ? this.isDarkColor(color) : input.resolvedThemeMode === 'dark';
   }
 
   private resolveHomeWallpaperLightStatusBarContent(
@@ -152,14 +156,14 @@ export class BrowserChromeRuntimeCoordinator {
     tabId: string,
     pageChromeTheme: BrowserPageChromeThemeState
   ): BrowserChromeRuntimeState {
-    const nextTheme = this.normalizePageChromeTheme(pageChromeTheme);
     const currentTheme = state.pageChromeThemes[tabId];
     const mergedTheme = this.normalizePageChromeTheme({
-      themeColor: nextTheme.themeColor,
-      pageBackgroundColor: nextTheme.pageBackgroundColor,
+      themeColor: pageChromeTheme.themeColor,
+      pageBackgroundColor: pageChromeTheme.pageBackgroundColor,
       visualTopColor: currentTheme?.visualTopColor ?? '',
-      prefersDarkScheme: nextTheme.prefersDarkScheme,
-      supportsDarkAppearance: nextTheme.supportsDarkAppearance
+      hasThemeProbe: true,
+      prefersDarkScheme: pageChromeTheme.prefersDarkScheme,
+      supportsDarkAppearance: pageChromeTheme.supportsDarkAppearance
     });
     if (this.arePageChromeThemesEqual(currentTheme, mergedTheme)) {
       return state;
@@ -187,6 +191,7 @@ export class BrowserChromeRuntimeCoordinator {
       themeColor: currentTheme.themeColor,
       pageBackgroundColor: currentTheme.pageBackgroundColor,
       visualTopColor: visualTopColor,
+      hasThemeProbe: currentTheme.hasThemeProbe,
       prefersDarkScheme: currentTheme.prefersDarkScheme,
       supportsDarkAppearance: currentTheme.supportsDarkAppearance
     });
@@ -254,6 +259,7 @@ export class BrowserChromeRuntimeCoordinator {
       themeColor: pageChromeTheme.themeColor.trim().toUpperCase(),
       pageBackgroundColor: pageChromeTheme.pageBackgroundColor.trim().toUpperCase(),
       visualTopColor: (pageChromeTheme.visualTopColor ?? '').trim().toUpperCase(),
+      hasThemeProbe: pageChromeTheme.hasThemeProbe === true,
       prefersDarkScheme: pageChromeTheme.prefersDarkScheme === true,
       supportsDarkAppearance: pageChromeTheme.supportsDarkAppearance === true
     };
@@ -266,7 +272,8 @@ export class BrowserChromeRuntimeCoordinator {
     if (currentTheme === undefined) {
       return false;
     }
-    return currentTheme.themeColor === nextTheme.themeColor &&
+    return currentTheme.hasThemeProbe === nextTheme.hasThemeProbe &&
+      currentTheme.themeColor === nextTheme.themeColor &&
       currentTheme.pageBackgroundColor === nextTheme.pageBackgroundColor &&
       (currentTheme.visualTopColor ?? '') === (nextTheme.visualTopColor ?? '') &&
       currentTheme.prefersDarkScheme === nextTheme.prefersDarkScheme &&

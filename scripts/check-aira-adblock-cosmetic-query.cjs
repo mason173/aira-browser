@@ -18,6 +18,7 @@ function load(relative, dependencies = {}) {
 const queryModule = load('services/adblock/AdBlockCosmeticQueryService');
 const { AdBlockRustCosmeticResourceAdapterService } = load('services/adblock/AdBlockRustCosmeticResourceAdapterService');
 const { BrowserAdBlockCoordinator } = load('core/browser/BrowserAdBlockCoordinator', {
+  '../../services/web/WebDocumentInjectionPolicy': load('services/web/WebDocumentInjectionPolicy'),
   '@ohos.url': { default: { URL: { parseURL: value => new URL(value) } } }
 });
 const { BrowserSiteControlsRuntimeCoordinator } = load('core/browser/BrowserSiteControlsRuntimeCoordinator');
@@ -65,6 +66,34 @@ test('disabled and allowlisted destinations do not query native resources', () =
     assert.equal(f.calls.length, 0);
   }
 });
+test('frame ping permission requires two eligible documents, without a Rust lookup or parent data', () => {
+  const normal = 'https://reader.example/article';
+  const login = 'https://passport.weibo.com/';
+  const excepted = 'https://excepted.example/';
+  const request = JSON.stringify({ policyOnly: true, classes: [], ids: [], includeScriptlets: false,
+    topPageUrl: normal, pageUrl: normal });
+  for (const [pageUrl, topPageUrl, expected] of [
+    [context.pageUrl, normal, true], [context.pageUrl, login, false], [login, normal, false],
+    [context.pageUrl, excepted, false], [excepted, normal, false], [context.pageUrl, '', false]
+  ]) {
+    const f = fixture();
+    f.coordinator.resolveEffectivePagePolicy = (_, doc) => ({ allowlisted: doc.pageUrl === excepted });
+    const result = JSON.parse(f.coordinator.queryCosmeticResourcesForFrame({ ...context, pageUrl, topPageUrl }, request));
+    assert.deepEqual(result, { ready: true, enabled: expected, pageUrl });
+    assert.equal(f.calls.length, 0);
+  }
+});
+test('automatic filtering skips sign-in pages at both bridge query and page-end, retaining popup rules', async () => {
+  const f = fixture();
+  const doc = { ...context, pageUrl: 'https://shop.example/checkout' };
+  assert.equal(JSON.parse(f.coordinator.queryCosmeticResourcesForFrame(doc, payload)).enabled, false);
+  f.coordinator.statsCoordinator.clearCosmeticStatsContext = () => {};
+  f.coordinator.cosmeticInjectionService = { async clearForPage() {} };
+  const result = await f.coordinator.injectCosmeticRulesForPage(doc, { resolveController: () => ({}) });
+  assert.equal(result.skipped, true);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.coordinator.shouldBlockPopupNavigation(doc, 'https://ad.example/popup'), true);
+});
 test('unready engine is retryable and incremental requests omit scriptlets', () => {
   assert.equal(JSON.parse(fixture({ unready: true }).coordinator.queryCosmeticResourcesForFrame(context, payload)).ready, false);
   const result = JSON.parse(fixture().coordinator.queryCosmeticResourcesForFrame(context,
@@ -108,6 +137,7 @@ test('site controls forwards actual frame identity and opener context with tab p
   };
   assert.equal(owner.queryAdBlockCosmeticResources('tab', context.pageUrl, payload), 'response');
   assert.equal(received[0][0].pageUrl, context.pageUrl);
+  assert.equal(received[0][0].topPageUrl, 'https://opener.example/');
   assert.equal(received[0][0].dataScope, 'session_ephemeral');
   assert.equal(owner.shouldBlockAdPopup('tab', 'https://ad.example/'), true);
   assert.equal(received[1][0].pageUrl, 'https://opener.example/');

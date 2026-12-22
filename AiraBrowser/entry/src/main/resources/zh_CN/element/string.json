@@ -9085,6 +9085,14 @@
       "value": "关闭此站点后会清除站点存储、Cookie、缓存、历史和最近关闭记录。"
     },
     {
+      "name": "settings_site_customization_disable_force_dark",
+      "value": "对此网站停用强制深色模式"
+    },
+    {
+      "name": "settings_site_customization_save_failed",
+      "value": "未能保存网站设置，请重试。"
+    },
+    {
       "name": "settings_site_customization_display_compat",
       "value": "显示与兼容"
     },

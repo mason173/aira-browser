@@ -385,6 +385,7 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
   async cleanupClosedTabRuntime(request: BrowserClosedTabRuntimeCleanupRequest): Promise<void> {
     const host = this.dependencies.host;
     this.featureEffectsCoordinator.blockClosedTabUserScriptDocument(request.tabId);
+    this.dependencies.pageChromeThemeSamplingCoordinator.clearTab(request.tabId);
     sharedBrowserContinuationCoordinator.clearTab(request.tabId);
     this.dependencies.urlThreatProtectionCoordinator.clearTab(request.tabId);
     sharedBrowserHttpsFirstNavigationService.clearTab(request.tabId);
@@ -560,6 +561,7 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
     this.reconcileExternalNavigationPrompt();
     this.dependencies.httpsFirstPromptCoordinator.handleActiveTabChanged(change.activeTabId);
     this.dependencies.urlThreatProtectionCoordinator.handleActiveTabChanged(change.activeTabId);
+    this.dependencies.pageChromeThemeSamplingCoordinator.resumeTab(change.activeTabId);
   }
 
   handleWebSurfaceVisibilityChanged(tabId: string, visible: boolean): void {
@@ -1062,7 +1064,9 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
     }
     if (details.isMainFrame) {
       this.dependencies.mediaRuntimeObservationCoordinator.reconcileDocumentUrl(tabId, committedUrl);
-      this.dependencies.pageChromeThemeSamplingCoordinator.clearTab(tabId);
+      if (!details.isSameDocument) {
+        this.dependencies.pageChromeThemeSamplingCoordinator.clearTab(tabId);
+      }
     }
     const shouldHandleActiveTab = this.resolveFollowupRouteShouldHandleActiveTab(tabId);
     const commit = this.dependencies.commitCoordinator.buildNavigationEntryCommittedCommit(
@@ -1504,6 +1508,7 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
       this.dependencies.host
     );
     if (normalizedEvent.kind !== 'init') {
+      this.dependencies.pageChromeThemeSamplingCoordinator.refreshDocument(tabId);
       this.dependencies.mediaRuntimeObservationCoordinator.advanceRoute(
         tabId,
         url,

@@ -7,11 +7,7 @@ import { buildWebDocumentStartPlan } from './WebDocumentScriptPlan';
 import { WEB_VIDEO_PLAYBACK_HEALTH_SCRIPT } from '../../services/video/WebVideoPlaybackDiagnosticsService';
 import { isSensitiveMediaPage, MEDIA_DOCUMENT_POLICY_SCRIPT } from '../../features/mediaDiscovery/MediaDocumentPolicyScript';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import {
-  buildWebAppearanceDocumentStartScriptItem,
-  resolveWebAppearancePolicy,
-  WebAppearancePolicy
-} from './WebAppearancePolicy';
+import { resolveWebAppearancePolicy, WebAppearancePolicy } from './WebAppearancePolicy';
 import { BrowserWebAttributeModifier } from './WebDefaultContextMenuModifier';
 import { WebTextSelectionMenuController } from './WebTextSelectionMenuController';
 import { documentViewerHtmlFileTransport } from '../../services/viewer/DocumentViewerHtmlFileTransport';
@@ -38,7 +34,7 @@ import { AiraLoadScrollJankProbe } from '../../common/debug/AiraLoadScrollJankPr
 
 const HOSTED_WEB_NODE_LOG_DOMAIN: number = 0x0000;
 const HOSTED_WEB_NODE_LOG_TAG: string = 'HostedWebNode';
-const HOSTED_WEB_DOCUMENT_SCRIPT_KEY_VERSION: string = 'hosted-web-document-start-v11';
+const HOSTED_WEB_DOCUMENT_SCRIPT_KEY_VERSION: string = 'hosted-web-document-start-v12';
 const HOSTED_WEB_VIDEO_RUNTIME_ID_PROPERTY_LITERAL: string = JSON.stringify(WEB_VIDEO_RUNTIME_ID_PROPERTY);
 const HOSTED_WEB_VIDEO_FULLSCREEN_REQUEST_RESULT_EVENT_LITERAL: string =
   JSON.stringify(WEB_VIDEO_FULLSCREEN_REQUEST_RESULT_EVENT);
@@ -1114,12 +1110,11 @@ function resolveHostedWebAppearancePolicy(config: HostedWebNodeConfig): WebAppea
 }
 
 function buildHostedWebDocumentStartScripts(config: HostedWebNodeConfig): ScriptItem[] {
-  const appearance = resolveHostedWebAppearancePolicy(config);
+  // Leave the site's color-scheme intact. Declaring dark support on its
+  // behalf makes ArkWeb skip the forced conversion requested by the Web node.
   return buildWebDocumentStartPlan({
     interaction: WEB_LINK_DRAG_SUPPRESSION_SCRIPT,
     installLinks: USER_SCRIPT_INSTALL_LINK_CAPTURE_SCRIPT,
-    appearance: appearance.prefersDarkColorScheme ?
-      buildWebAppearanceDocumentStartScriptItem(appearance).script : undefined,
     supplied: config.documentStartScripts ?? []
   });
 }
@@ -1155,7 +1150,6 @@ function buildHostedWebDocumentScriptKey(config: HostedWebNodeConfig): string | 
   return [
     HOSTED_WEB_DOCUMENT_SCRIPT_KEY_VERSION,
     config.videoTakeoverEnabled === true ? 'video' : 'basic',
-    buildHostedWebAppearancePolicySignature(config),
     config.documentStartScriptKey,
     config.documentEndScriptKey
   ].join('|');

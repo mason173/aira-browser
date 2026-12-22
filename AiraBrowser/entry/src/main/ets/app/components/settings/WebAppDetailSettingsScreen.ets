@@ -65,6 +65,8 @@ export struct WebAppDetailSettingsScreen {
     javaScriptPolicy: 'default',
     hasJavaScriptRule: false,
     javaScriptCanApply: true,
+    forceDarkDisabled: false,
+    canEditForceDark: false,
     permissionGroups: [],
     hasAnyRules: false,
     resetEnabled: false,
@@ -76,6 +78,7 @@ export struct WebAppDetailSettingsScreen {
   @Prop desktopPresentation: boolean = false;
   onBack?: () => void;
   onDefaultFullscreenChange?: (enabled: boolean) => void;
+  onToggleForceDarkDisabled?: (disabled: boolean) => void;
   onTogglePrivateSite?: (enabled: boolean) => void;
   onTogglePrivateSitePreserveCookies?: (enabled: boolean) => void;
   onOpenPermission?: (kind: string) => void;
@@ -258,6 +261,9 @@ export struct WebAppDetailSettingsScreen {
         state: this.siteState,
         renderVersion: this.siteRenderVersion,
         desktopPresentation: this.desktopPresentation,
+        onToggleForceDarkDisabled: (disabled: boolean) => {
+          this.onToggleForceDarkDisabled?.(disabled);
+        },
         onTogglePrivateSite: (enabled: boolean) => {
           this.onTogglePrivateSite?.(enabled);
         },

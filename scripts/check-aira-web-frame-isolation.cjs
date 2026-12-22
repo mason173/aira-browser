@@ -7,13 +7,14 @@ const vm = require('node:vm');
 const { JSDOM } = require('jsdom');
 const ts = require('./lib/deveco-typescript.cjs');
 const root = path.resolve(__dirname, '../AiraBrowser/entry/src/main/ets');
+const WebDarkMode = { Off: 0, On: 1, Auto: 2 };
 
 function load(filename) {
   const exports = {};
   const code = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
   }).outputText;
-  vm.runInNewContext(code, { exports, $r: key => key, require(name) {
+  vm.runInNewContext(code, { exports, WebDarkMode, $r: key => key, require(name) {
     if (name.endsWith('/AppResourceText')) return { resolveAppResourceText: key => key };
     if (name === '@kit.PerformanceAnalysisKit' || name === '@kit.ArkWeb') return {};
     return load(path.resolve(path.dirname(filename), name + '.ets'));
@@ -363,6 +364,8 @@ test('sensitive forms and an off switch at BFCache restore keep child playback u
   assert.equal(frame.__airaWebVideoControllerBridge, undefined);
 });
 
+const appearance = load(path.join(root, 'core/web/WebAppearancePolicy.ets'));
+
 // Exercise the actual tracked configuration and bridge binding without the ArkUI builder DSL.
 function hostedRuntime(buildEnabled) {
   const source = fs.readFileSync(path.join(root, 'core/web/HostedWebNode.ets'), 'utf8');
@@ -375,7 +378,7 @@ function hostedRuntime(buildEnabled) {
     section('const HOSTED_WEB_VIDEO_RUNTIME_ID_PROPERTY_LITERAL:', 'export interface HostedWebNodeCallbacks'),
     section('const HOSTED_WEB_NATIVE_BRIDGE_METHODS:', 'class HostedWebNodeNoopUserScriptBridge'),
     section('class HostedWebNodePageBehaviorBridge', 'const HOSTED_WEB_NODE_NOOP_NATIVE_BRIDGE:'),
-    section('function buildHostedWebDocumentStartScripts(', 'function registerHostedWebNativeMediaObservation('),
+    section('function resolveHostedWebAppearancePolicy(', 'function registerHostedWebNativeMediaObservation('),
     section('const DISABLE_HOSTED_WEB_VIDEO_TAKEOVER_SCRIPT:', 'function resolveHostedWebNestedScrollOptions('),
     'export { buildTrackedHostedWebNodeConfig, buildHostedWebDocumentStartScripts };'
   ].join('\n');
@@ -393,14 +396,61 @@ function hostedRuntime(buildEnabled) {
     ...load(path.join(root, 'features/mediaDiscovery/MediaDocumentPolicyScript.ets')),
     NodeController: class {}, WebTextSelectionMenuController: class { clearSelection() {} bindSearch() {} },
     ...load(path.join(root, 'core/web/BrowserHistoryApiBridge.ets')),
-    resolveHostedWebAppearancePolicy: () => ({}), buildWebAppearanceDocumentStartScriptItem: () => ({
-      script: 'window.__airaAppearanceTest = true;', scriptRules: ['.*']
-    }),
+    ...appearance,
     HOSTED_WEB_DOCUMENT_SCRIPT_KEY_VERSION: 'fixture', HOSTED_WEB_NODE_NOOP_USER_SCRIPT_BRIDGE: {},
     ...load(path.join(root, 'services/web/WebPageChromeThemeScript.ets'))
   });
   return exports;
 }
+
+test('forced dark leaves white pages eligible for ArkWeb conversion and preserves site color schemes', t => {
+  const runtime = hostedRuntime(true);
+  const { PAGE_CHROME_THEME_SNAPSHOT_SCRIPT } = load(path.join(root, 'services/web/WebPageChromeThemeScript.ets'));
+  const { BrowserChromeRuntimeCoordinator } = load(path.join(root, 'core/browser/BrowserChromeRuntimeCoordinator.ets'));
+  const chrome = new BrowserChromeRuntimeCoordinator();
+  const tab = new runtime.HostedWebNodeController('tab');
+  for (const [mode, enabled, needsUpdate] of [
+    ['dark', true, false], ['dark', false, true], ['light', true, true], ['dark', true, true]
+  ]) {
+    const policy = appearance.resolveWebAppearancePolicyForTheme({
+      paletteId: 'default', resolvedThemeMode: mode, forceDarkWebContentEnabled: enabled
+    });
+    const force = mode === 'dark' && enabled;
+    assert.equal(policy.darkMode, force ? WebDarkMode.On : WebDarkMode.Off);
+    assert.equal(policy.forceDarkAccess, force);
+    const config = { appearancePolicy: policy, documentStartScriptKey: 'start', documentEndScriptKey: 'end' };
+    assert.equal(tab.needsAppearancePolicyRebuild(config), needsUpdate);
+    tab.rememberAppearancePolicy(config);
+    assert.equal(tab.needsAppearancePolicyRebuild(config), false);
+    assert.equal(tab.needsDocumentStartScriptRebuild(config), false);
+    tab.rememberDocumentScripts(config);
+    const items = runtime.buildHostedWebDocumentStartScripts(config);
+    for (const scheme of ['', 'light', 'light dark']) {
+      const { window } = new JSDOM('<body style="background: white; color: black">text</body>', {
+        url: 'https://article.example.test/', runScripts: 'outside-only'
+      });
+      t.after(() => window.close());
+      const doc = window.document;
+      window.matchMedia = () => ({ matches: force });
+      doc.elementFromPoint = () => doc.body;
+      doc.documentElement.style.colorScheme = scheme;
+      for (const item of items) window.eval(item.script);
+      // ArkWeb skips forced conversion on documents claiming global dark support.
+      const snapshot = window.eval('(function(){' + PAGE_CHROME_THEME_SNAPSHOT_SCRIPT +
+        '\nreturn buildSnapshot(); })()');
+      assert.equal(snapshot.supportsDarkAppearance, scheme.includes('dark'), 'site dark support changed at startup');
+      assert.equal(doc.documentElement.style.colorScheme, scheme);
+      assert.equal(doc.getElementById('__airaWebAppearanceBootstrapStyle'), null);
+      if (force && !scheme.includes('dark')) {
+        assert.equal(snapshot.pageBackgroundColor.toUpperCase(), '#FFFFFF');
+        const state = chrome.applyPageChromeTheme(chrome.createState(), 'tab', snapshot);
+        assert.equal(chrome.resolveWebTopSafeAreaBackdropColor({
+          state, activeTabId: 'tab', webPageVisible: true, pageDrawnUnderTopSafeArea: false, resolvedThemeMode: mode
+        }), '#000000');
+      }
+    }
+  }
+});
 
 test('only the enabled build and preference install the controller, disabling a live tab preserves playback', t => {
   for (const build of [false, true]) {
@@ -840,4 +890,105 @@ test('frame activity uses media events for a throttled heartbeat, never a comman
   assert.equal(p.signals.length, paused);
   assert.equal(p.timers.size, 0);
   assert.deepEqual(p.reads, ['aira_media_frame_probe_v1']);
+});
+
+test('site exceptions preserve native dark CSS, follow redirects and never leak from previews', () => {
+  let reads = 0;
+  let lookups = 0;
+  const rules = new Set();
+  const coordinator = new appearance.BrowserWebAppearanceCoordinator({
+    resolvePageBackground(id, mode) { reads++; return id + '-' + mode; }
+  }, {
+    hasForceDarkExceptions() { return rules.size > 0; },
+    isForceDarkDisabled(url, profile) {
+      lookups++;
+      return rules.has(profile + ':' + new URL(url).origin);
+    }
+  });
+  const tab = { id: 'one', profileId: 'main', url: 'https://one.test/home', pendingUrl: '' };
+  const request = { paletteId: 'default', resolvedThemeMode: 'dark', forceDarkWebContentEnabled: true };
+  const normal = coordinator.resolve(request, tab, true);
+  assert.equal(appearance.resolveWebAppearancePolicy(normal), normal);
+  assert.equal(coordinator.tracksSiteAppearance(), false);
+  for (let i = 0; i < 100; i++) {
+    assert.equal(coordinator.resolve({ ...request }, tab, true), normal);
+    assert.equal(coordinator.needsNavigationRefresh(tab), false);
+  }
+  assert.equal(lookups, 0);
+  assert.equal(reads, 1);
+  rules.add('main:https://two.test');
+  assert.equal(coordinator.needsNavigationRefresh(tab), false);
+  tab.pendingUrl = 'https://two.test/login';
+  assert.equal(coordinator.needsNavigationRefresh(tab), true);
+  const excepted = coordinator.resolve(request, tab, true);
+  assert.equal(excepted.forceDarkAccess, false);
+  assert.equal(excepted.prefersDarkColorScheme, true);
+  assert.equal(excepted.darkMode, WebDarkMode.On);
+  assert.equal(coordinator.resolve(request, { ...tab, id: 'preview', profileId: 'other' }, false).forceDarkAccess, true);
+  tab.url = tab.pendingUrl;
+  tab.pendingUrl = '';
+  assert.equal(coordinator.needsNavigationRefresh(tab), false);
+  rules.clear();
+  assert.equal(coordinator.tracksSiteAppearance(), true, 'last exception may be removed in a different window');
+  assert.equal(coordinator.needsNavigationRefresh(tab), true);
+  rules.add('main:https://two.test');
+  tab.url = 'https://three.test/';
+  assert.equal(coordinator.needsNavigationRefresh(tab), true);
+  assert.equal(coordinator.resolve(request, tab, true).forceDarkAccess, true);
+  assert.equal(reads, 1, 'a site exception never requires a new palette');
+  const off = coordinator.resolve({ ...request, forceDarkWebContentEnabled: false }, tab, true);
+  assert.equal(off.darkMode, WebDarkMode.Off);
+  assert.equal(off.forceDarkAccess, false);
+  assert.equal(coordinator.resolve({ ...request, resolvedThemeMode: 'light' }, tab, true).forceDarkAccess, false);
+  assert.equal(coordinator.resolve({ ...request, paletteId: 'other' }, tab, true).backgroundColor, 'other-dark');
+  assert.equal(reads, 3);
+});
+
+test('a prepared local home alone gets appearance CSS and the same style updates in place', t => {
+  const { CustomHomepagePresentationViewModel } = load(path.join(root, 'core/customhome/CustomHomepagePresentationViewModel.ets'));
+  const { buildHomepageDocumentScripts, buildImportedHomepageAppearanceScript, resolveDocumentStartScriptRule } =
+    load(path.join(root, 'core/customhome/CustomHomepageAppearanceScript.ets'));
+  const view = new CustomHomepagePresentationViewModel();
+  const make = (mode, force) => view.buildWebAppearancePolicy({
+    state: { shouldForceDarkWebContent: force }, resolvedThemeMode: mode,
+    backgroundColor: mode === 'dark' ? '#121212' : '#FFFFFF'
+  });
+  const local = make('dark', false);
+  assert.equal(local.darkMode, WebDarkMode.Auto);
+  assert.equal(local.prefersDarkColorScheme, true);
+  assert.equal(local.forceDarkAccess, false);
+  const bridge = { script: 'bridge' };
+  const scripts = buildHomepageDocumentScripts(bridge, local, false);
+  assert.equal(scripts.length, 2);
+  assert.equal(scripts[1], bridge);
+  assert.equal(scripts[0].scriptRules[0], resolveDocumentStartScriptRule('file:///prepared/index.html'));
+  const { window } = new JSDOM('<html><body><input value="retained"></body></html>', {
+    url: 'file:///prepared/index.html', runScripts: 'outside-only'
+  });
+  t.after(() => window.close());
+  window.eval(scripts[0].script);
+  assert.equal(window.document.documentElement.style.colorScheme, 'dark');
+  window.eval(buildImportedHomepageAppearanceScript(make('light', false)));
+  assert.equal(window.document.documentElement.style.colorScheme, 'light');
+  assert.equal(window.document.querySelectorAll('style').length, 1);
+  assert.equal(window.document.querySelector('input').value, 'retained');
+  for (const force of [true, false]) {
+    const remote = make('dark', force);
+    assert.equal(remote.darkMode, force ? WebDarkMode.On : WebDarkMode.Auto);
+    assert.equal(remote.forceDarkAccess, force);
+    const remoteScripts = buildHomepageDocumentScripts(bridge, remote, true);
+    assert.equal(remoteScripts.length, 1);
+    assert.equal(remoteScripts[0], bridge);
+  }
+  const other = new JSDOM('<html><body></body></html>', {
+    url: 'https://example.test/', runScripts: 'outside-only'
+  });
+  t.after(() => other.window.close());
+  other.window.eval(scripts[0].script);
+  assert.equal(other.window.document.documentElement.style.colorScheme, '');
+  assert.equal(other.window.document.querySelector('style'), null);
+  const offline = fs.readFileSync(path.join(root, 'app/components/offline/OfflinePageViewerScreen.ets'), 'utf8');
+  assert.match(offline, /\.darkMode\(this.offlineWebAppearancePolicy.darkMode\)/);
+  assert.match(offline, /\.forceDarkAccess\(this.offlineWebAppearancePolicy.forceDarkAccess\)/);
+  assert.doesNotMatch(offline, /applyOfflineWebAppearanceBootstrap|buildWebAppearanceDocumentStartScript/);
 });

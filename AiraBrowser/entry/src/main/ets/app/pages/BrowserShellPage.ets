@@ -348,7 +348,8 @@ import { BrowserTabPreviewAssetBoundaryCoordinator } from '../../core/browser/Br
 import { BROWSER_SYSTEM_MEMORY_PRESSURE_REVISION_KEY } from '../../core/browser/BrowserSystemMemoryPressureSignal';
 import {
   BrowserChromeRuntimeCoordinator,
-  BrowserChromeRuntimeState
+  BrowserChromeRuntimeState,
+  BrowserStatusBarContentStyleInput
 } from '../../core/browser/BrowserChromeRuntimeCoordinator';
 import {
   BrowserSmartGripCoordinator,
@@ -809,8 +810,7 @@ import {
 import { AppProxySettingsCoordinator } from '../../core/settings/AppProxySettingsCoordinator';
 import { AppProxySettingsViewModel } from '../../core/settings/AppProxySettingsViewModel';
 import {
-  resolveWebAppearancePolicy,
-  resolveWebAppearancePolicyForTheme,
+  BrowserWebAppearanceCoordinator,
   WebAppearancePolicy
 } from '../../core/web/WebAppearancePolicy';
 import { WebControllerBootstrapConfig, WebControllerBootstrapper } from '../../core/web/WebControllerBootstrapper';
@@ -1743,6 +1743,7 @@ struct BrowserShellPage {
       webScrollExperimentSettings: this.webScrollExperimentSettings,
       currentWindowId: this.currentWindowId,
       hostedWebSurfaceSuspended: this.shouldSuspendHostedWebSurface(),
+      chromeSamplingVisible: this.isBrowserShellVisible && this.browserPageForeground && !this.showPageErrorSurface,
       visualSamplingSuppressed: this.isWebPageDrawnUnderTopSafeArea()
     }),
     applyState: (application: BrowserWebActiveSurfaceStateApplication): void => {
@@ -3671,7 +3672,7 @@ struct BrowserShellPage {
     buildActiveSurfaceConfig: (activeTab?: BrowserTabState): BrowserHostedRuntimeActiveSurfaceConfig => {
       return {
         uiContext: this.getUIContext(),
-        appearancePolicy: this.buildWebAppearancePolicyForTab(activeTab),
+        appearancePolicy: this.buildWebAppearancePolicyForTab(activeTab, true),
         forceEnableWebZoom: this.browserLargeScreenWebZoomCoordinator.resolveForceEnableWebZoom(
           this.webScrollExperimentSettings.forceEnableWebZoom,
           this.browserShellPresentationOperations?.surface() === 'large_screen',
@@ -5559,7 +5560,8 @@ struct BrowserShellPage {
     );
   private browserSearchInvocationSurfaceConnection: BrowserSearchInvocationSurfaceConnection =
     new BrowserSearchInvocationSurfaceConnection(this.browserSearchInvocationHostRouter);
-  private webAppearancePolicy: WebAppearancePolicy = resolveWebAppearancePolicy();
+  private webAppearanceCoordinator: BrowserWebAppearanceCoordinator =
+    new BrowserWebAppearanceCoordinator(this.themePaletteService, sharedSavedSiteSettingRepository);
   private browserUserAgentService: BrowserUserAgentService = new BrowserUserAgentService();
   private browserBrowsingIdentityPolicyCoordinator: BrowserBrowsingIdentityPolicyCoordinator =
     new BrowserBrowsingIdentityPolicyCoordinator(
@@ -6797,7 +6799,6 @@ struct BrowserShellPage {
     },
     syncDownloadBoundary: (): void => this.syncDownloadBoundary(),
     applyInitialWebPresentation: (): void => {
-      this.webAppearancePolicy = this.buildWebAppearancePolicy();
       this.webRuntimeBootstrapConfig = this.buildWebRuntimeBootstrapConfig();
       this.refreshWebViewportPresentation();
     },
@@ -7029,6 +7030,7 @@ struct BrowserShellPage {
     this.browserWebTopImmersionSessionCoordinator.holdCoveredStatusBarForPageReturn();
     this.browserShellLifecycleCoordinator.handlePageShow();
     this.syncBottomPanelStatusBarStyle(true);
+    this.browserPageChromeThemeSamplingCoordinator.resumeTab(this.activeTabId);
     this.browserWebBottomSafeAreaCoordinator.setVisible(true);
     this.noteBottomToolbarGuideBrowsingSurface();
     void this.checkClientUpdatePolicy();
@@ -8646,41 +8648,45 @@ struct BrowserShellPage {
   }
 
   private syncBottomPanelStatusBarStyle(forceApply: boolean = false): void {
-    this.refreshWebTopSafeAreaPageBackdropColor();
+    const preferences = sharedPreferencesRepository.getPreferences();
+    const mode = this.browserThemeModeCoordinator.resolveEffectiveMode(preferences.themeMode);
+    const underStrip = this.isWebPageDrawnUnderTopSafeArea();
+    const readerVisible = this.readerModeSessionSnapshot.state.visible;
+    const input: BrowserStatusBarContentStyleInput = {
+      state: this.browserChromeRuntimeState,
+      activeTabId: this.activeTabId,
+      webPageVisible: !this.showHomePage,
+      pageDrawnUnderTopSafeArea: underStrip,
+      resolvedThemeMode: mode,
+      readerModeVisible: readerVisible,
+      readerModeTheme: readerVisible ? this.articleReadingSession.resolveEffectiveTheme(
+        this.browserThemeModeCoordinator.resolveEffectiveMode('system')
+      ) : 'light',
+      homePageVisible: this.showHomePage,
+      homeWallpaperState: this.showHomePage ?
+        this.resolveHomeWallpaperPresentationState() : DEFAULT_HOME_WALLPAPER_PRESENTATION_STATE,
+      homeThemeBackgroundColor: this.themedHomeBackground,
+      homeForegroundTone: this.showHomePage ? this.readHomeContentThemePresentation().tone : undefined,
+      webVideoControllerActive: false,
+      bottomPanelHigh: false,
+      bottomPanelVisible: this.isRootBottomPanelEffectiveHomeMode() || this.isRootBottomPanelEffectiveWebMode()
+    };
+    const color = this.browserChromeRuntimeCoordinator.resolveWebTopSafeAreaBackdropColor(input);
+    if (this.webTopSafeAreaPageBackdropColor !== color) {
+      this.webTopSafeAreaPageBackdropColor = color;
+    }
     this.browserStatusBarStyleService.applyLightContentStyle(
       getContext(this) as common.UIAbilityContext,
-      this.shouldUseLightStatusBarContent(),
+      this.browserChromeRuntimeCoordinator.shouldUseLightStatusBarContent(input, color),
       forceApply
+    );
+    this.browserPageChromeThemeSamplingCoordinator.syncAppearance(
+      mode, mode === 'dark' && preferences.appearance.forceDarkWebContentEnabled !== false, underStrip
     );
   }
 
   private restoreBottomPanelStatusBarStyle(): void {
     this.browserStatusBarStyleService.restoreDefaultStyle(getContext(this) as common.UIAbilityContext);
-  }
-
-  private shouldUseLightStatusBarContent(): boolean {
-    const preferences = sharedPreferencesRepository.getPreferences();
-    const homeForegroundTone = this.showHomePage ?
-      this.readHomeContentThemePresentation().tone :
-      undefined;
-    return this.browserChromeRuntimeCoordinator.shouldUseLightStatusBarContent({
-      state: this.browserChromeRuntimeState,
-      activeTabId: this.activeTabId,
-      webPageVisible: !this.showHomePage,
-      pageDrawnUnderTopSafeArea: this.isWebPageDrawnUnderTopSafeArea(),
-      resolvedThemeMode: this.browserThemeModeCoordinator.resolveEffectiveMode(preferences.themeMode),
-      readerModeVisible: this.readerModeSessionSnapshot.state.visible,
-      readerModeTheme: this.articleReadingSession.resolveEffectiveTheme(
-        this.browserThemeModeCoordinator.resolveEffectiveMode('system')
-      ),
-      homePageVisible: this.showHomePage,
-      homeWallpaperState: this.resolveHomeWallpaperPresentationState(),
-      homeThemeBackgroundColor: this.themedHomeBackground,
-      homeForegroundTone: homeForegroundTone,
-      webVideoControllerActive: false,
-      bottomPanelHigh: false,
-      bottomPanelVisible: this.isRootBottomPanelEffectiveHomeMode() || this.isRootBottomPanelEffectiveWebMode()
-    });
   }
 
   private buildRootBottomPanelTransientSheetFacts(): BrowserRootBottomPanelTransientSheetFacts {
@@ -8869,7 +8875,7 @@ struct BrowserShellPage {
   }
 
   private isLargeScreenShellFamilyActive(): boolean {
-    return (this.browserShellPresentationOperations?.snapshot()?.shellFamily ?? 'phone') === 'large_screen';
+    return this.browserShellPresentationOperations?.shellFamily() === 'large_screen';
   }
 
   private isElementInspectionDocked(): boolean {
@@ -9107,24 +9113,6 @@ struct BrowserShellPage {
     return this.browserChromeRuntimeCoordinator.resolveChromeIconTone(
       this.browserThemeModeCoordinator.resolveEffectiveMode()
     );
-  }
-
-  private refreshWebTopSafeAreaPageBackdropColor(): void {
-    const nextColor = this.resolveWebTopSafeAreaPageBackdropColor();
-    if (this.webTopSafeAreaPageBackdropColor === nextColor) {
-      return;
-    }
-    this.webTopSafeAreaPageBackdropColor = nextColor;
-  }
-
-  private resolveWebTopSafeAreaPageBackdropColor(): string {
-    return this.browserChromeRuntimeCoordinator.resolveWebTopSafeAreaBackdropColor({
-      state: this.browserChromeRuntimeState,
-      activeTabId: this.activeTabId,
-      webPageVisible: !this.showHomePage,
-      pageDrawnUnderTopSafeArea: this.isWebPageDrawnUnderTopSafeArea(),
-      resolvedThemeMode: this.browserThemeModeCoordinator.resolveEffectiveMode()
-    });
   }
 
   private resolveHomeWallpaperPresentationState(): HomeWallpaperPresentationState {
@@ -10616,6 +10604,9 @@ struct BrowserShellPage {
       this.browserAddressBarTabSwipeCoordinator.cancel();
     }
     this.browserWebBottomSafeAreaCoordinator.requestCheck(this.activeTabId);
+    if (!this.showTabsSheet) {
+      this.browserPageChromeThemeSamplingCoordinator.resumeTab(this.activeTabId);
+    }
   }
 
   private applyRootAddressKeyboardOverlayInset(insetVp: number): void {
@@ -12568,6 +12559,12 @@ struct BrowserShellPage {
   }
 
   private applySiteCustomizationRuntimeRefreshPlan(plan: SiteCustomizationRuntimeRefreshPlan): void {
+    if (plan.shouldRefreshWebAppearance) {
+      this.browserHostedRuntimeSurfacePort.updateCurrentActiveConfigFromHost();
+      if (!plan.shouldReloadActivePage) {
+        this.browserPageChromeThemeSamplingCoordinator.refreshDocument(this.activeTabId);
+      }
+    }
     if (plan.shouldRefreshCurrentSitePermissions) {
       this.browserSiteControlsRuntimeCoordinator.refreshCurrentSitePermissions();
     }
@@ -12752,17 +12749,23 @@ struct BrowserShellPage {
     this.browserWebLoadRuntimeCoordinator.applyUserAgentToController(controller, pageUrl);
   }
 
-  private buildWebAppearancePolicy(): WebAppearancePolicy {
+  private buildWebAppearancePolicyForTab(tab: BrowserTabState | undefined, active: boolean = false): WebAppearancePolicy {
     const preferences = sharedPreferencesRepository.getPreferences();
-    return resolveWebAppearancePolicyForTheme({
+    return this.webAppearanceCoordinator.resolve({
       paletteId: preferences.appearance.themePaletteId,
       resolvedThemeMode: this.browserThemeModeCoordinator.resolveEffectiveMode(preferences.themeMode),
       forceDarkWebContentEnabled: preferences.appearance.forceDarkWebContentEnabled
-    });
+    }, tab, active);
   }
 
-  private buildWebAppearancePolicyForTab(_tab: BrowserTabState | undefined): WebAppearancePolicy {
-    return this.buildWebAppearancePolicy();
+  private syncSiteAppearanceForNavigation(tabId: string): void {
+    if (tabId !== this.activeTabId || !this.webAppearanceCoordinator.tracksSiteAppearance()) {
+      return;
+    }
+    const tab = this.tabManager.getActiveTab(this.tabs, tabId);
+    if (tab !== undefined && this.webAppearanceCoordinator.needsNavigationRefresh(tab)) {
+      this.browserHostedRuntimeSurfacePort.updateActiveConfigFromHost(tab);
+    }
   }
 
   private getSharedStageStorage(): LocalStorage | undefined {
@@ -12884,10 +12887,12 @@ struct BrowserShellPage {
         this.browserWebBottomSafeAreaCoordinator.handleDocumentBegin(tabId);
         this.browserWebToolbarClearanceCoordinator.handleDocumentBegin(tabId);
         this.browserWebPageLifecycleApplicationCoordinator.handlePageBegin(tabId, event);
+        this.syncSiteAppearanceForNavigation(tabId);
       },
       onPageEnd: (tabId: string, event: OnPageEndEvent) => {
         this.browserLargeScreenWebZoomCoordinator.handleDocumentEnd(tabId, event.url);
         this.browserWebPageLifecycleApplicationCoordinator.handlePageEnd(tabId, event);
+        this.syncSiteAppearanceForNavigation(tabId);
         this.browserWebSwipeNavigationCoordinator.sync([tabId]);
         this.browserWebBottomSafeAreaCoordinator.requestCheck(tabId);
         this.browserWebToolbarClearanceCoordinator.apply(tabId, true);
@@ -12930,6 +12935,9 @@ struct BrowserShellPage {
         if (details.isMainFrame) this.browserWebSwipeNavigationCoordinator.reset(tabId);
         if (!this.browserWebPageLifecycleApplicationCoordinator.handleNavigationEntryCommitted(tabId, details)) {
           return;
+        }
+        if (details.isMainFrame && !details.isSameDocument) {
+          this.syncSiteAppearanceForNavigation(tabId);
         }
         this.browserWebBottomSafeAreaCoordinator.requestCheck(tabId);
         this.browserWebToolbarClearanceCoordinator.apply(tabId, true);
@@ -13324,7 +13332,6 @@ struct BrowserShellPage {
   private refreshActivePageExperimentRuntimes(): void {
     this.browserShellLifecycleCoordinator.refreshExperimentSettings();
     this.appProxyQuickSheetCoordinator.refresh();
-    this.browserHostedRuntimeSurfacePort.updateCurrentActiveConfigFromHost();
     this.customHomepageRuntimeCoordinator.refresh(true);
     if (this.activeTabId.length <= 0) {
       return;

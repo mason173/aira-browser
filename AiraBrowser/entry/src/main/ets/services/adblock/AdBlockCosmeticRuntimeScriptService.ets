@@ -1,7 +1,11 @@
+import { WEB_DOCUMENT_RESTRICTED_EXPRESSION } from '../web/WebDocumentInjectionPolicy';
 import {
   AdBlockCosmeticExecutionRule,
   AdBlockCosmeticSelectorCandidates
 } from './AdBlockCosmeticExecutionModels';
+
+const AUTOMATIC_COSMETIC_GUARD: string =
+  `if (window.top !== window || ${WEB_DOCUMENT_RESTRICTED_EXPRESSION}) return '';`;
 
 const MAX_COSMETIC_NODES_PER_PASS: number = 600;
 const MAX_COSMETIC_MUTATION_ROOTS_PER_PASS: number = 24;
@@ -31,6 +35,7 @@ export class AdBlockCosmeticRuntimeScriptService {
     }).join('\n');
     return `
 ;(function airaAdBlockDocumentStartCss() {
+  ${AUTOMATIC_COSMETIC_GUARD}
   var expectedUrl = ${JSON.stringify(pageUrl)};
   // Registered scripts can survive a redirect or another navigation. Never apply a previous
   // document's rules (including its exceptions) to the new document.
@@ -61,6 +66,7 @@ export class AdBlockCosmeticRuntimeScriptService {
   buildSelectorCandidateCollectionScript(): string {
     return `
 ;(function airaAdBlockCollectSelectorCandidates() {
+  ${AUTOMATIC_COSMETIC_GUARD}
   var maxValues = 8192;
   var maxLength = 256;
   var classes = [];
@@ -116,6 +122,7 @@ export class AdBlockCosmeticRuntimeScriptService {
     const hostGuard = JSON.stringify(expectedHost.trim().toLowerCase());
     return `
 ;(function airaAdBlockRunRustScriptlets() {
+  ${AUTOMATIC_COSMETIC_GUARD}
   var expectedHost = ${hostGuard};
   if (expectedHost && String(location.hostname || '').toLowerCase() !== expectedHost) {
     return;
@@ -171,6 +178,7 @@ ${this.buildRuntimeCleanupScript()}
     const pageUrlValue = JSON.stringify(pageUrl);
     return `
 ;(function airaAdBlockCosmeticInject() {
+  ${AUTOMATIC_COSMETIC_GUARD}
 ${this.buildPageUrlGuard(pageUrl)}
   var rules = ${ruleList};
   var cssSelectors = ${cssSelectorList};
@@ -1566,6 +1574,7 @@ ${this.buildRuntimeCleanupScript()}
     const cssSelectorList = JSON.stringify(cssSelectors);
     return `
 ;(function airaAdBlockCssOnlyInject() {
+  ${AUTOMATIC_COSMETIC_GUARD}
 ${this.buildPageUrlGuard(pageUrl)}
 ${this.buildRuntimeCleanupScript()}
   var selectors = ${cssSelectorList};

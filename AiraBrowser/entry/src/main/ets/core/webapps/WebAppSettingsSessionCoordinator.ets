@@ -42,6 +42,7 @@ export type WebAppSettingsSessionActionKind =
   'set_private_site' |
   'set_preserve_cookies' |
   'set_javascript' |
+  'set_force_dark_disabled' |
   'set_external_navigation' |
   'open_permission' |
   'open_desktop_site' |
@@ -430,6 +431,21 @@ export class WebAppSettingsSessionCoordinator {
         }
       });
     }
+    if (action.kind === 'set_force_dark_disabled') {
+      return this.runDetailMutation(async (): Promise<void> => {
+        const result = await this.siteCoordinator.setForceDarkDisabled(
+          state.siteHost,
+          state.siteOrigin,
+          action.enabled,
+          DEFAULT_BROWSER_PROFILE_ID,
+          this.activeEntry.boundary.dataScope,
+          this.activeEntry.boundary.privacyMode
+        );
+        if (result.status !== 'saved' && result.status !== 'deleted') {
+          throw new Error('site appearance commit failed');
+        }
+      });
+    }
     if (action.kind === 'set_javascript') {
       return this.runDetailMutation(async (): Promise<void> => {
         const result = await this.siteCoordinator.setJavaScriptPolicy(
@@ -653,6 +669,8 @@ export class WebAppSettingsSessionCoordinator {
       javaScriptPolicy: 'default',
       hasJavaScriptRule: false,
       javaScriptCanApply: true,
+      forceDarkDisabled: false,
+      canEditForceDark: false,
       permissionGroups: [],
       hasAnyRules: false,
       resetEnabled: false,

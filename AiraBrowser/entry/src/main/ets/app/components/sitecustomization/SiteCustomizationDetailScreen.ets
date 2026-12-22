@@ -64,6 +64,8 @@ export struct SiteCustomizationDetailScreen {
     javaScriptPolicy: 'default',
     hasJavaScriptRule: false,
     javaScriptCanApply: true,
+    forceDarkDisabled: false,
+    canEditForceDark: false,
     privateSiteEnabled: false,
     preserveCookiesOnClose: false,
     hasPrivateSiteRule: false,
@@ -72,6 +74,7 @@ export struct SiteCustomizationDetailScreen {
     resetEnabled: false,
     hasUnreadableEntry: false
   };
+  onToggleForceDarkDisabled?: (disabled: boolean) => void;
   onTogglePrivateSite?: (enabled: boolean) => void;
   onTogglePrivateSitePreserveCookies?: (enabled: boolean) => void;
   onOpenPermission?: (kind: string) => void;
@@ -104,6 +107,9 @@ export struct SiteCustomizationDetailScreen {
             state: this.state,
             renderVersion: this.renderVersion,
             focusCapability: this.focusCapability,
+            onToggleForceDarkDisabled: (disabled: boolean) => {
+              this.onToggleForceDarkDisabled?.(disabled);
+            },
             onTogglePrivateSite: (enabled: boolean) => {
               this.onTogglePrivateSite?.(enabled);
             },
@@ -155,6 +161,8 @@ export struct SiteCustomizationDetailSections {
     javaScriptPolicy: 'default',
     hasJavaScriptRule: false,
     javaScriptCanApply: true,
+    forceDarkDisabled: false,
+    canEditForceDark: false,
     privateSiteEnabled: false,
     preserveCookiesOnClose: false,
     hasPrivateSiteRule: false,
@@ -163,6 +171,7 @@ export struct SiteCustomizationDetailSections {
     resetEnabled: false,
     hasUnreadableEntry: false
   };
+  onToggleForceDarkDisabled?: (disabled: boolean) => void;
   onTogglePrivateSite?: (enabled: boolean) => void;
   onTogglePrivateSitePreserveCookies?: (enabled: boolean) => void;
   onOpenPermission?: (kind: string) => void;
@@ -265,6 +274,17 @@ export struct SiteCustomizationDetailSections {
             desktopPresentation: this.desktopPresentation,
             value: $r('app.string.settings_site_customization_follow_default'),
             rowPosition: 'first'
+          })
+          SettingsGroupDivider({ dividerColor: this.storedDividerColor })
+          SettingsSwitchRow({
+            title: $r('app.string.settings_site_customization_disable_force_dark'),
+            desktopPresentation: this.desktopPresentation,
+            checked: this.state.forceDarkDisabled,
+            isEnabled: this.state.canEditForceDark,
+            rowPosition: 'middle',
+            onChange: (disabled: boolean) => {
+              this.onToggleForceDarkDisabled?.(disabled);
+            }
           })
           SettingsGroupDivider({ dividerColor: this.storedDividerColor })
         }

@@ -127,6 +127,7 @@ export class SavedSiteSettingRepository {
   private store?: relationalStore.RdbStore;
   private storePromise?: Promise<relationalStore.RdbStore>;
   private entries: SavedSiteSettingEntry[] = [];
+  private readonly forceDarkExceptions: Set<string> = new Set<string>();
   private unreadableEntries: StoredUnreadableEntry[] = [];
   private initialized: boolean = false;
 
@@ -140,6 +141,7 @@ export class SavedSiteSettingRepository {
     }
     if (this.adapter !== undefined) {
       this.entries = await this.adapter.load();
+      this.indexForceDarkExceptions();
       this.unreadableEntries = [];
       this.initialized = true;
       return;
@@ -147,6 +149,7 @@ export class SavedSiteSettingRepository {
     const store = await this.getStore();
     await store.executeSql(SCHEMA_SQL);
     this.entries = await this.readEntries(store);
+    this.indexForceDarkExceptions();
     this.initialized = true;
   }
 
@@ -203,6 +206,31 @@ export class SavedSiteSettingRepository {
       return candidate.profileId !== entry.profileId || candidate.canonicalOrigin !== entry.canonicalOrigin;
     });
     return true;
+  }
+
+  hasForceDarkExceptions(): boolean {
+    return this.forceDarkExceptions.size > 0;
+  }
+
+  isForceDarkDisabled(url: string, profileId: BrowserProfileId = DEFAULT_BROWSER_PROFILE_ID): boolean {
+    if (!this.hasForceDarkExceptions()) {
+      return false;
+    }
+    const target = this.identityService.resolveSiteSettingTarget(url);
+    return target !== undefined && this.forceDarkExceptions.has(this.appearanceKey(target, profileId));
+  }
+
+  private appearanceKey(target: SiteSettingTarget, profileId: BrowserProfileId): string {
+    return profileId + '\n' + target.canonicalOrigin;
+  }
+
+  private indexForceDarkExceptions(): void {
+    this.forceDarkExceptions.clear();
+    this.entries.forEach((entry: SavedSiteSettingEntry) => {
+      if (entry.overrides.forceDarkDisabled === true) {
+        this.forceDarkExceptions.add(this.appearanceKey(entry.target, entry.profileId));
+      }
+    });
   }
 
   findEntry(
@@ -418,6 +446,7 @@ export class SavedSiteSettingRepository {
     }
     return (overrides.userAgentIdentityId === undefined || typeof overrides.userAgentIdentityId === 'string') &&
       (overrides.javaScriptEnabled === undefined || typeof overrides.javaScriptEnabled === 'boolean') &&
+      (overrides.forceDarkDisabled === undefined || typeof overrides.forceDarkDisabled === 'boolean') &&
       (overrides.clearOnClose === undefined || typeof overrides.clearOnClose === 'boolean') &&
       (overrides.preserveCookiesOnClose === undefined || typeof overrides.preserveCookiesOnClose === 'boolean') &&
       (overrides.externalNavigationPolicy === undefined || typeof overrides.externalNavigationPolicy === 'string') &&
@@ -429,17 +458,7 @@ export class SavedSiteSettingRepository {
   }
 
   private hasOverrides(overrides: SavedSiteSettingOverrides): boolean {
-    return (overrides.userAgentIdentityId?.trim().length ?? 0) > 0 &&
-      overrides.userAgentIdentityId !== 'follow_global' ||
-      typeof overrides.javaScriptEnabled === 'boolean' ||
-      overrides.clearOnClose === true ||
-      overrides.preserveCookiesOnClose === true ||
-      (overrides.externalNavigationPolicy?.trim().length ?? 0) > 0 ||
-      (overrides.camera?.trim().length ?? 0) > 0 ||
-      (overrides.microphone?.trim().length ?? 0) > 0 ||
-      (overrides.location?.trim().length ?? 0) > 0 ||
-      (overrides.sensor?.trim().length ?? 0) > 0 ||
-      (overrides.clipboard?.trim().length ?? 0) > 0;
+    return hasNonDefaultOverrides(overrides);
   }
 
   private replaceCachedEntry(
@@ -447,6 +466,12 @@ export class SavedSiteSettingRepository {
     profileId: BrowserProfileId,
     next: SavedSiteSettingEntry | undefined
   ): void {
+    const key = this.appearanceKey(target, profileId);
+    if (next?.overrides.forceDarkDisabled === true) {
+      this.forceDarkExceptions.add(key);
+    } else {
+      this.forceDarkExceptions.delete(key);
+    }
     this.entries = this.entries.filter((entry: SavedSiteSettingEntry) => {
       return entry.profileId !== profileId || entry.target.canonicalOrigin !== target.canonicalOrigin;
     });
@@ -586,6 +611,9 @@ function normalizeOverrides(overrides: SavedSiteSettingOverrides): SavedSiteSett
   if (typeof overrides.javaScriptEnabled === 'boolean') {
     next.javaScriptEnabled = overrides.javaScriptEnabled;
   }
+  if (overrides.forceDarkDisabled === true) {
+    next.forceDarkDisabled = true;
+  }
   if (overrides.clearOnClose === true) {
     next.clearOnClose = true;
   }
@@ -617,6 +645,7 @@ function hasNonDefaultOverrides(overrides: SavedSiteSettingOverrides): boolean {
   return (overrides.userAgentIdentityId?.trim().length ?? 0) > 0 &&
       overrides.userAgentIdentityId !== 'follow_global' ||
     typeof overrides.javaScriptEnabled === 'boolean' ||
+    overrides.forceDarkDisabled === true ||
     overrides.clearOnClose === true ||
     overrides.preserveCookiesOnClose === true ||
     (overrides.externalNavigationPolicy?.trim().length ?? 0) > 0 ||
@@ -631,6 +660,7 @@ function cloneOverrides(overrides: SavedSiteSettingOverrides): SavedSiteSettingO
   return {
     userAgentIdentityId: overrides.userAgentIdentityId,
     javaScriptEnabled: overrides.javaScriptEnabled,
+    forceDarkDisabled: overrides.forceDarkDisabled,
     clearOnClose: overrides.clearOnClose,
     preserveCookiesOnClose: overrides.preserveCookiesOnClose,
     externalNavigationPolicy: overrides.externalNavigationPolicy,

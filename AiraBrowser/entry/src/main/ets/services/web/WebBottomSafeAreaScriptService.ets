@@ -29,19 +29,17 @@ export class WebBottomSafeAreaScriptService {
           return true;
         }
         var visited = [];
-        function visible(node, rect, allowPassthrough) {
-          var style = getComputedStyle(node);
+        function visible(style, rect) {
           return rect.width > 0 && rect.height > 0 && style.display !== 'none' &&
             style.visibility === 'visible' && Number(style.opacity) > 0 &&
-            (allowPassthrough || style.pointerEvents !== 'none');
+            style.pointerEvents !== 'none';
         }
-        function geometry(node, slack) {
-          var rect = node.getBoundingClientRect();
+        function fitsBar(style, rect, slack) {
           if (rect.width < width * 0.65 || rect.height < 28 ||
             rect.height > Math.min(140, height * 0.24) ||
             rect.left > width * 0.2 || rect.right < width * 0.8 ||
-            Math.abs(height - rect.bottom) > slack || !visible(node, rect)) return null;
-          return rect;
+            Math.abs(height - rect.bottom) > slack || !visible(style, rect)) return false;
+          return true;
         }
         function insideDialog(node) {
           return !!node.closest('[role="dialog"], [aria-modal="true"], dialog');
@@ -107,7 +105,7 @@ export class WebBottomSafeAreaScriptService {
             // two-target bar keeps the enabled-control requirement.
             if (!relax && (child.disabled || child.getAttribute('aria-disabled') === 'true')) continue;
             var item = child.getBoundingClientRect();
-            if (!visible(child, item) || item.width < 20 || item.height < 20 ||
+            if (!visible(getComputedStyle(child), item) || item.width < 20 || item.height < 20 ||
               item.width > rect.width * (relax ? 1 : 0.6) || item.top < rect.top - 2 ||
               item.bottom > rect.bottom + 2) continue;
             if (controls.some(function(entry) { return entry.node.contains(child); })) continue;
@@ -156,14 +154,20 @@ export class WebBottomSafeAreaScriptService {
           }
           return false;
         }
-        function composerGeometry(node) {
+        function pinnedComposer(node, style, rect) {
           // Wider than a tab row: a chat field can be taller than 140px and sit a little
           // above the screen edge, still inside the floating toolbar's cover.
-          var rect = node.getBoundingClientRect();
           if (rect.width < width * 0.5 || rect.height < 28 || rect.height > 240 ||
             rect.left > width * 0.25 || rect.right < width * 0.75 ||
-            Math.abs(height - rect.bottom) > 96 || !visible(node, rect)) return null;
-          return rect;
+            Math.abs(height - rect.bottom) > 96 || !visible(style, rect) || !containsEditor(node)) return false;
+          if ((style.position === 'fixed' || style.position === 'sticky') &&
+            !stickyRejected(style, rect) && !insideDialog(node)) return true;
+          if (style.position === 'absolute') {
+            var overlay = nearestOverlay(node);
+            return !!overlay && chainUnscrolled(node, overlay) && !insideDialog(node);
+          }
+          // Flex and normal-flow footers of a full-viewport shell can stay pinned too.
+          return !insideDialog(node) && unscrolledFooter(node);
         }
         function fullShell(node) {
           var rect = node.getBoundingClientRect();
@@ -183,28 +187,12 @@ export class WebBottomSafeAreaScriptService {
           }
           return false;
         }
-        function pinnedComposer(node) {
-          var rect = composerGeometry(node);
-          if (!rect || !containsEditor(node)) return false;
-          var style = getComputedStyle(node);
-          if ((style.position === 'fixed' || style.position === 'sticky') &&
-            !stickyRejected(style, rect) && !insideDialog(node)) return true;
-          if (style.position === 'absolute') {
-            var overlay = nearestOverlay(node);
-            return !!overlay && chainUnscrolled(node, overlay) && !insideDialog(node);
-          }
-          // Flex and normal-flow footers of a full-viewport shell are not position:fixed,
-          // but they stay on the screen bottom while the transcript scrolls beside them.
-          return !insideDialog(node) && unscrolledFooter(node);
-        }
-        function bottomIsland(node) {
+        function bottomIsland(node, style, rect) {
           // A glass capsule sets pointer-events:none on the full-width shell and puts the
           // buttons in a shorter centered pill. Hit-testing skips the shell, and the buttons
           // are too close together to satisfy a full-width two-target rule.
-          var style = getComputedStyle(node);
           if (style.position !== 'fixed' && style.position !== 'sticky') return false;
           if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) <= 0) return false;
-          var rect = node.getBoundingClientRect();
           if (stickyRejected(style, rect) || insideDialog(node)) return false;
           if (rect.width < width * 0.85 || rect.height < 36 || rect.height > 96 ||
             rect.left > width * 0.12 || rect.right < width * 0.88 ||
@@ -240,17 +228,17 @@ export class WebBottomSafeAreaScriptService {
           return false;
         }
         function matches(node) {
-          if (pinnedComposer(node) || bottomIsland(node)) return true;
+          // All four tests run in one synchronous pass over the same layout.
+          var rect = node.getBoundingClientRect();
           var style = getComputedStyle(node);
+          if (pinnedComposer(node, style, rect) || bottomIsland(node, style, rect)) return true;
           var positioned = style.position === 'fixed' || style.position === 'sticky';
-          var rect = geometry(node, 32);
-          if (rect && positioned && !stickyRejected(style, rect) &&
+          if (positioned && fitsBar(style, rect, 32) && !stickyRejected(style, rect) &&
             !insideDialog(node) && hasTargets(node, rect, 2, false)) return true;
           // Action row of a tall bottom overlay. The row may sit in normal flow under
           // an inner dialog, or under a sticky composer in an absolute full-screen shell.
           // One target is enough, including a disabled send button.
-          rect = geometry(node, 48);
-          if (!rect || (positioned && stickyRejected(style, rect))) return false;
+          if (!fitsBar(style, rect, 48) || (positioned && stickyRejected(style, rect))) return false;
           var overlay = nearestOverlay(node);
           if (!overlay || !chainUnscrolled(node, overlay)) return false;
           return hasTargets(node, rect, 1, true);
@@ -317,6 +305,9 @@ export class WebBottomSafeAreaScriptService {
       var listeners = [];
       var lifecycle = [];
       var mutation;
+      var chain = [];
+      var attributes = ['class', 'id', 'style', 'hidden', 'aria-hidden', 'disabled', 'aria-disabled',
+        'role', 'href', 'onclick', 'contenteditable', 'type', 'open'];
       var resize;
       var quietMs = 650;
       function listen(list, target, name, fn, capture) {
@@ -343,7 +334,13 @@ export class WebBottomSafeAreaScriptService {
       }
       function invalidate(unconditional) {
         if (!active) return;
-        force = force || unconditional;
+        force = force || unconditional || touched || Date.now() - lastInput < quietMs;
+        // A guaranteed check sees the final DOM. Skip intermediate batches during
+        // loading, a gesture, or a burst of changes to the same bottom controls.
+        if (force) {
+          if (mutation) mutation.disconnect();
+          roots = [];
+        }
         pending = true;
         retries = 0;
         queue(120);
@@ -352,7 +349,8 @@ export class WebBottomSafeAreaScriptService {
         if (!node || node.nodeType !== 1) return false;
         var tag = node.tagName;
         if (tag === 'STYLE' || tag === 'LINK' || tag === 'NAV' || tag === 'FOOTER' ||
-          tag === 'BUTTON' || tag === 'A' || tag === 'DIALOG') return true;
+          tag === 'BUTTON' || tag === 'A' || tag === 'DIALOG' || tag === 'TEXTAREA' ||
+          tag === 'INPUT' || node.hasAttribute('contenteditable')) return true;
         var hint = (node.getAttribute('id') || '') + ' ' + (node.getAttribute('class') || '') + ' ' +
           (node.getAttribute('role') || '') + ' ' + (node.getAttribute('style') || '');
         return /bottom|footer|tab.?bar|navigation|fixed|sticky|dialog|tablist|button/i.test(hint);
@@ -375,6 +373,33 @@ export class WebBottomSafeAreaScriptService {
         if (candidate === node) return;
         candidate = node;
         if (resize) { resize.disconnect(); if (candidate) resize.observe(candidate); }
+      }
+      function watchChanges() {
+        if (!mutation) return;
+        mutation.disconnect();
+        chain = [];
+        var root = document.documentElement || document;
+        // A cached bar needs its own descendants and the direct edges to the
+        // document, not mutations inside sibling feeds. Rebuild after a move.
+        var node = candidate;
+        while (node && chain.length < 32) {
+          chain.push(node);
+          node = node.parentElement;
+        }
+        if (!candidate || node || !candidate.isConnected) {
+          // Discovery also covers unusually deep component trees.
+          mutation.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: attributes });
+        } else {
+          for (var i = 0; i < chain.length; i++) {
+            mutation.observe(chain[i], { childList: true, subtree: i === 0,
+              attributes: true, attributeFilter: attributes });
+          }
+        }
+        // Text edits in the feed or in a composer never need a layout scan.
+        if (document.head) mutation.observe(document.head, {
+          childList: true, subtree: true, characterData: true, attributes: true,
+          attributeFilter: ['href', 'media', 'disabled']
+        });
       }
       function flush() {
         timer = 0;
@@ -399,10 +424,8 @@ export class WebBottomSafeAreaScriptService {
         var result = sample(candidate, function(node) { found = node; });
         if (result === 'deferred' || result === 'unavailable') {
           // At most two recovery attempts per invalidation, never an idle polling loop.
-          if (retries++ < 2) { force = pending = true; queue(500); }
-          return;
-        }
-        if (result === 'detected') {
+          if (retries++ < 2) { force = pending = true; queue(500); return; }
+        } else if (result === 'detected') {
           missing = 0;
           observeCandidate(found);
           report(result);
@@ -413,9 +436,11 @@ export class WebBottomSafeAreaScriptService {
           observeCandidate(null);
           report(result);
         } else report(result);
+        watchChanges();
       }
       function onMutation(records) {
-        if (!active) return;
+        if (!active || force) return;
+        if (!candidate && (touched || Date.now() - lastInput < quietMs)) { check(); return; }
         var relevant = false;
         var weak = false;
         // Inspect identity and inline attributes only. Computed styles and geometry wait for flush.
@@ -423,9 +448,11 @@ export class WebBottomSafeAreaScriptService {
           var record = records[i];
           var target = record.target;
           if (candidate) {
+            var index = chain.indexOf(target);
             if (!candidate.isConnected || candidate.contains(target) ||
+              index > 0 && chain[index - 1].parentElement !== target ||
               record.type === 'attributes' && target.contains(candidate) ||
-              target.tagName === 'STYLE' || target.tagName === 'HEAD' ||
+              target.tagName === 'STYLE' || target.tagName === 'HEAD' || target.tagName === 'LINK' ||
               target.parentElement && target.parentElement.tagName === 'STYLE') {
               force = relevant = true;
               break;
@@ -448,13 +475,14 @@ export class WebBottomSafeAreaScriptService {
           }
           if (target.tagName === 'STYLE' || target.tagName === 'HEAD' ||
               target.parentElement && target.parentElement.tagName === 'STYLE') { force = relevant = true; break; }
+          if (record.addedNodes && record.addedNodes.length > 16 - roots.length) weak = true;
           for (var j = 0; record.addedNodes && j < record.addedNodes.length && j < 16 && roots.length < 16; j++) {
             var node = record.addedNodes[j];
             if (node.nodeType === 1 && roots.indexOf(node) < 0) { roots.push(node); relevant = true; }
           }
         }
         // A truncated batch merits one bounded fallback; do not walk the remaining records.
-        if (!candidate && records.length > 48) weak = true;
+        if (records.length > 48) weak = true;
         if (weak) {
           weakAt = Date.now();
           if (weakSince < 0) weakSince = weakAt;
@@ -468,12 +496,15 @@ export class WebBottomSafeAreaScriptService {
         if (event.type === 'touchend' || event.type === 'touchcancel')
           touched = !!(event.touches && event.touches.length);
         // Scrolling itself does not request another detector pass.
+        if (pending && !force) invalidate(true);
         if (pending) queue(quietMs);
       }
-      function check() { invalidate(true); }
+      function check() { if (!force) invalidate(true); }
       function effect(event) {
-        if (candidate && (candidate.contains(event.target) || event.target.contains(candidate)) ||
-          marker(event.target)) check();
+        if (force) return;
+        var target = event.target;
+        if (!candidate ? marker(target) : candidate.contains(target) || target.contains(candidate) ||
+          target.tagName === 'LINK' || target.tagName === 'STYLE') check();
       }
       function stop() {
         active = false;
@@ -482,6 +513,7 @@ export class WebBottomSafeAreaScriptService {
         pending = force = false;
         weakSince = -1;
         roots = [];
+        chain = [];
         touched = false;
         if (mutation) mutation.disconnect();
         if (resize) resize.disconnect();
@@ -493,9 +525,6 @@ export class WebBottomSafeAreaScriptService {
         active = true;
         if (typeof MutationObserver === 'function') {
           mutation = new MutationObserver(onMutation);
-          mutation.observe(document.documentElement || document, { childList: true, subtree: true,
-            attributes: true, attributeFilter: ['class', 'id', 'style', 'hidden', 'aria-hidden', 'disabled', 'aria-disabled', 'role', 'href', 'onclick'],
-            characterData: true });
         }
         if (typeof ResizeObserver === 'function') {
           resize = new ResizeObserver(check);
@@ -522,7 +551,7 @@ export class WebBottomSafeAreaScriptService {
       var runtime = {
         token: token,
         resume: function() {
-          lastResult = '';
+          if (!active) lastResult = '';
           hostEnabled = true; start();
         },
         pause: function() { hostEnabled = false; stop(); },
