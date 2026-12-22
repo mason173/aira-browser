@@ -210,7 +210,7 @@
     },
     {
       "name": "settings_web_apps_limit_note",
-      "value": "受鸿蒙系统桌面入口能力限制，网页应用最多只能添加 2 个；这是系统限制，不是 Aira 的限制。"
+      "value": "可添加到桌面的网页快捷方式数量因设备和系统版本而异。"
     },
     {
       "name": "settings_web_apps_display",
@@ -5130,7 +5130,11 @@
     },
     {
       "name": "settings_desktop_shortcut_limit",
-      "value": "受鸿蒙系统限制，网页应用最多只能添加 2 个。"
+      "value": "Aira 的桌面快捷方式已达系统上限，请先移除一个再试。"
+    },
+    {
+      "name": "settings_desktop_shortcut_limit_count",
+      "value": "这台设备最多允许 Aira 添加 %1$d 个桌面快捷方式。请先移除一个再试。"
     },
     {
       "name": "settings_desktop_shortcut_cancelled",

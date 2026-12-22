@@ -119,80 +119,66 @@ export class DesktopShortcutService {
         throw new Error('desktop shortcut icon preparation failed');
       }
       const want = this.buildShortcutWant(target, normalizedUrl, label, foregroundIcon, shortcutId, createdAt);
-      const pendingRecord = await this.upsertInstallRecord(
-        shortcutId,
-        label,
-        foregroundIcon,
-        normalizedUrl,
-        target,
-        'pending'
-      );
-      const result = await productViewManager.checkPinShortcutPermitted(
-        context,
-        shortcutId,
-        want,
-        label,
-        foregroundIcon,
-        ''
-      );
-      const tid = (result.tid ?? '').trim();
-      if (tid.length <= 0) {
+      await this.upsertInstallRecord(shortcutId, label, foregroundIcon, normalizedUrl, target, 'pending');
+      const result = await this.requestShortcut(context, shortcutId, want, label, foregroundIcon);
+      if (!result.ok) {
         await this.rollbackPendingInstallRecord(shortcutId, previousRecord);
-        return {
-          ok: false,
-          message: $r('app.string.settings_desktop_shortcut_unavailable'),
-          code: result.code,
-          shortcutId: shortcutId,
-          record: pendingRecord
-        };
+        return result;
       }
-      await productViewManager.requestNewPinShortcut(context, tid);
-      const record = await this.upsertInstallRecord(
-        shortcutId,
-        label,
-        foregroundIcon,
-        normalizedUrl,
-        target,
-        'installed'
-      );
-      return {
-        ok: true,
-        message: $r('app.string.settings_desktop_shortcut_added'),
-        code: result.code,
-        shortcutId: shortcutId,
-        record: record
-      };
+      result.record = await this.upsertInstallRecord(shortcutId, label, foregroundIcon, normalizedUrl, target, 'installed');
+      return result;
     } catch (error) {
-      const businessError = error as BusinessError;
-      if (Number(businessError?.code ?? 0) === SHORTCUT_ALREADY_EXISTS_CODE) {
-        const foregroundIcon = await this.resolveShortcutIconFile(
-          context,
-          normalizedUrl,
-          shortcutId,
-          this.resolveInstalledIconPath(context, shortcutId),
-          target.favicon,
-          target.customIconPath,
-          target.preparedIconPath
-        );
-        const record = await this.upsertInstallRecord(
-          shortcutId,
-          label,
-          foregroundIcon,
-          normalizedUrl,
-          target,
-          'installed'
-        );
-        return {
-          ok: true,
-          message: $r('app.string.settings_desktop_shortcut_updated'),
-          code: SHORTCUT_ALREADY_EXISTS_CODE,
-          shortcutId: shortcutId,
-          record: record
-        };
-      }
       await this.rollbackPendingInstallRecord(shortcutId, previousRecord);
-      return this.buildFailureResult(businessError, shortcutId);
+      return this.buildFailureResult(Number((error as BusinessError)?.code ?? 0), shortcutId);
     }
+  }
+
+  private async requestShortcut(
+    context: common.UIAbilityContext,
+    shortcutId: string,
+    want: Want,
+    label: string,
+    foregroundIcon: string
+  ): Promise<DesktopShortcutResult> {
+    let limit: number | undefined;
+    let code: number;
+    try {
+      // AppGallery decides the quota. The optional limit is for display only.
+      const result = await productViewManager.checkPinShortcutPermitted(
+        context, shortcutId, want, label, foregroundIcon, ''
+      );
+      limit = result.limit;
+      code = result.code;
+      if (code === 0) {
+        const tid = (result.tid ?? '').trim();
+        if (tid.length === 0) {
+          return {
+            ok: false,
+            message: $r('app.string.settings_desktop_shortcut_unavailable'),
+            code: code,
+            shortcutId: shortcutId
+          };
+        }
+        await productViewManager.requestNewPinShortcut(context, tid);
+      }
+    } catch (error) {
+      // Both calls may reject with the same codes returned by the check.
+      code = Number((error as BusinessError)?.code ?? 0);
+      if (!code) {
+        return this.buildFailureResult(0, shortcutId);
+      }
+    }
+    if (code !== 0 && code !== SHORTCUT_ALREADY_EXISTS_CODE) {
+      return this.buildFailureResult(code, shortcutId, limit);
+    }
+    return {
+      ok: true,
+      message: code === SHORTCUT_ALREADY_EXISTS_CODE
+        ? $r('app.string.settings_desktop_shortcut_updated')
+        : $r('app.string.settings_desktop_shortcut_added'),
+      code: code,
+      shortcutId: shortcutId
+    };
   }
 
   async probeInstalledShortcut(
@@ -531,23 +517,23 @@ export class DesktopShortcutService {
   }
 
   private buildFailureResult(
-    error: BusinessError,
-    shortcutId: string
+    code: number,
+    shortcutId: string,
+    limit?: number
   ): DesktopShortcutResult {
-    const code = Number(error?.code ?? 0);
     return {
       ok: false,
-      message: this.resolveFailureMessage(code),
+      message: this.resolveFailureMessage(code, limit),
       code: code,
       shortcutId: shortcutId
     };
   }
 
-  private resolveFailureMessage(code: number): ResourceStr {
-    if (code === SHORTCUT_ALREADY_EXISTS_CODE) {
-      return $r('app.string.settings_desktop_shortcut_exists');
-    }
+  private resolveFailureMessage(code: number, limit?: number): ResourceStr {
     if (code === SHORTCUT_LIMIT_REACHED_CODE) {
+      if (limit !== undefined && Number.isSafeInteger(limit) && limit > 0) {
+        return $r('app.string.settings_desktop_shortcut_limit_count', limit);
+      }
       return $r('app.string.settings_desktop_shortcut_limit');
     }
     if (code === SHORTCUT_REJECTED_CODE) {

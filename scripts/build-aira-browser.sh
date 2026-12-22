@@ -449,6 +449,8 @@ if [ ! -x "${SHORTCUT_STORE_HANDOFF_GUARD_SCRIPT}" ]; then
 fi
 
 "${SHORTCUT_STORE_HANDOFF_GUARD_SCRIPT}"
+node --test "${REPO_ROOT}/scripts/check-aira-desktop-shortcut-limit.cjs" || \
+  fail "Desktop shortcut quota checks failed."
 if [ ! -x "${APP_RECOMMENDATION_GUARD_SCRIPT}" ]; then
   fail "App Recommendation contract guard not executable: ${APP_RECOMMENDATION_GUARD_SCRIPT}"
 fi

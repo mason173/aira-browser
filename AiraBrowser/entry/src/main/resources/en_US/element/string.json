@@ -210,7 +210,7 @@
     },
     {
       "name": "settings_web_apps_limit_note",
-      "value": "HarmonyOS desktop shortcuts allow at most 2 web apps. This is a system limit, not an Aira limit."
+      "value": "The number of web shortcuts you can add to the home screen varies by device and system version."
     },
     {
       "name": "settings_web_apps_display",
@@ -5130,7 +5130,11 @@
     },
     {
       "name": "settings_desktop_shortcut_limit",
-      "value": "HarmonyOS allows at most 2 web apps."
+      "value": "Aira has reached the system limit. Remove an Aira shortcut from the home screen and try again."
+    },
+    {
+      "name": "settings_desktop_shortcut_limit_count",
+      "value": "Aira has reached the limit of %1$d home screen shortcuts. Remove one and try again."
     },
     {
       "name": "settings_desktop_shortcut_cancelled",
