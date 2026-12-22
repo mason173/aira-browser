@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.9.20 (1000614)
+
+2026-12-22
+
+You now have more control over dark mode and a clearer view of cache usage.
+
+- If colors look wrong on a website, you can turn off forced dark mode for that site.
+- See how much space each cache uses and compare storage before and after cleanup. Aira keeps the files needed to restore your tabs.
+- When you reach the home screen shortcut limit, Aira shows the number if your device provides it.
+
 ## 4.9.15 (1000608)
 
 2026-12-18

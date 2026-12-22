@@ -1,13 +1,13 @@
 {
   "enabled": true,
-  "noticeId": "aira-4.9.15-1000608",
-  "title": "Aira 4.9.15 update",
-  "updatedAt": "2026-12-18",
-  "summary": "Pages scroll more smoothly, especially while Aira syncs your data.",
+  "noticeId": "aira-4.9.20-1000614",
+  "title": "Aira 4.9.20 update",
+  "updatedAt": "2026-12-22",
+  "summary": "You now have more control over dark mode and a clearer view of cache usage.",
   "items": [
-    "Sign-in and verification work more reliably on some websites.",
-    "You can use the media sniffer and video takeover independently. Tap “Deep scan” to find more media on a page.",
-    "If a sync is interrupted, Aira picks up pending changes the next time it syncs."
+    "If colors look wrong on a website, you can turn off forced dark mode for that site.",
+    "See how much space each cache uses and compare storage before and after cleanup. Aira keeps the files needed to restore your tabs.",
+    "When you reach the home screen shortcut limit, Aira shows the number if your device provides it."
   ],
   "actionLabel": "View changelog"
 }
