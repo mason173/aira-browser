@@ -72,6 +72,7 @@ export class SiteControlsNavigationDecision {
       filterId === 'microphone' ||
       filterId === 'location' ||
       filterId === 'sensor' ||
-      filterId === 'clipboard';
+      filterId === 'clipboard' ||
+      filterId === 'popup';
   }
 }

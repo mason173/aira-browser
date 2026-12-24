@@ -1,3 +1,5 @@
+import { desktopWebEntryLaunchKey } from '../tabs/TabReusePolicyService';
+import { normalizeUrl } from '../../common/utils/UrlUtils';
 import { BrowserTabState } from '../../core/tabs/TabManager';
 import { WebAppActiveContext } from '../../core/webapps/WebAppSessionCoordinator';
 import { DesktopWebEntryRecord } from '../../data/webapps/WebAppInstallModels';
@@ -29,8 +31,9 @@ export class WebAppCurrentUrlService {
       return false;
     }
     try {
-      const record: DesktopWebEntryRecord | undefined =
-        await this.installRepository.updateCurrentUrl(activeContext.shortcutId, targetUrl);
+      const record: DesktopWebEntryRecord | undefined = await this.installRepository.updateCurrentUrl(
+        activeContext.shortcutId, targetUrl, activeContext.launchUrl, activeContext.launchRevision
+      );
       return record !== undefined && record.currentUrl === targetUrl;
     } catch (_error) {
       return false;
@@ -74,7 +77,9 @@ export class WebAppCurrentUrlService {
       return false;
     }
     return tab.launchContext.sourceType === 'desktop_web_entry' &&
-      tab.launchContext.sourceId === activeContext.shortcutId;
+      tab.launchContext.sourceId === activeContext.shortcutId &&
+      tab.launchContext.key === desktopWebEntryLaunchKey(activeContext.shortcutId, activeContext.launchRevision) &&
+      tab.launchContext.sourceUrl === normalizeUrl(activeContext.launchUrl);
   }
 
   private isWebUrl(url: string): boolean {

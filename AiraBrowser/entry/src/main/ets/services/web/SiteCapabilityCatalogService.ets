@@ -12,6 +12,7 @@ export type SiteCapabilityId =
   'location' |
   'sensor' |
   'clipboard' |
+  'popup' |
   'open_app';
 
 export type SiteCustomizationCapabilityFilterId =
@@ -58,7 +59,24 @@ export class SiteCapabilityCatalogService {
     return ['location', 'camera', 'microphone', 'sensor', 'clipboard'];
   }
 
+  listSitePermissionKinds(): SitePermissionKind[] {
+    return this.listDevicePermissionKinds().concat('popup');
+  }
+
   getDevicePermissionDefinition(kind: SitePermissionKind): SiteCapabilityDefinition {
+    if (kind === 'popup') {
+      const title = resolveAppResourceText($r('app.string.settings_site_capability_popup'));
+      return {
+        id: 'popup',
+        group: 'navigation_policy',
+        title: title,
+        objectLabel: title,
+        summaryLabel: title,
+        canSetDefault: false,
+        canSetSiteRule: true,
+        requiresSystemPermission: false
+      };
+    }
     if (kind === 'camera') {
       return {
         id: 'camera',
@@ -133,7 +151,8 @@ export class SiteCapabilityCatalogService {
   }
 
   resolvePermissionKind(value: string): SitePermissionKind {
-    if (value === 'microphone' || value === 'location' || value === 'sensor' || value === 'clipboard') {
+    if (value === 'microphone' || value === 'location' || value === 'sensor' ||
+      value === 'clipboard' || value === 'popup') {
       return value;
     }
     return 'camera';
@@ -157,7 +176,16 @@ export class SiteCapabilityCatalogService {
       .join(resolveAppResourceText($r('app.string.settings_site_capability_kinds_join')));
   }
 
-  getPermissionRuleLabel(rule: SitePermissionRule): string {
+  getPermissionRuleLabel(rule: SitePermissionRule, kind?: SitePermissionKind): string {
+    if (kind === 'popup') {
+      if (rule === 'allow') {
+        return resolveAppResourceText($r('app.string.settings_site_popup_rule_allow'));
+      }
+      if (rule === 'block') {
+        return resolveAppResourceText($r('app.string.settings_site_popup_rule_block'));
+      }
+      return resolveAppResourceText($r('app.string.settings_site_popup_rule_ask'));
+    }
     if (rule === 'allow') {
       return resolveAppResourceText($r('app.string.settings_site_capability_rule_allow'));
     }
@@ -168,6 +196,15 @@ export class SiteCapabilityCatalogService {
   }
 
   getPermissionRuleDescription(kind: SitePermissionKind, rule: SitePermissionRule): string {
+    if (kind === 'popup') {
+      if (rule === 'allow') {
+        return resolveAppResourceText($r('app.string.settings_site_popup_desc_allow'));
+      }
+      if (rule === 'block') {
+        return resolveAppResourceText($r('app.string.settings_site_popup_desc_block'));
+      }
+      return resolveAppResourceText($r('app.string.settings_site_popup_desc_ask'));
+    }
     if (rule === 'allow') {
       return resolveAppResourceText($r('app.string.settings_site_capability_rule_desc_allow'));
     }
@@ -178,6 +215,16 @@ export class SiteCapabilityCatalogService {
   }
 
   buildSitePermissionOptions(kind: SitePermissionKind): SitePermissionRuleOption[] {
+    if (kind === 'popup') {
+      const rules: SitePermissionRule[] = ['ask', 'allow', 'block'];
+      return rules.map((rule: SitePermissionRule): SitePermissionRuleOption => {
+        return {
+          value: rule,
+          label: this.getPermissionRuleLabel(rule, kind),
+          helperText: this.getPermissionRuleDescription(kind, rule)
+        };
+      });
+    }
     const objectLabel = this.getPermissionObjectLabel(kind);
     return [
       {

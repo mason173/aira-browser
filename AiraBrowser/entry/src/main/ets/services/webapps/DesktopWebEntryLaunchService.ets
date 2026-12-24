@@ -35,9 +35,13 @@ export class DesktopWebEntryLaunchService {
     if (targetUrl.length === 0) {
       return this.buildInvalidPlan();
     }
+    // The resume URL changes on navigation. A tab belongs to the configured
+    // launch address that created it, even after redirects or a later edit.
+    const launchUrl = record?.launchUrl.trim() ?? '';
     const launchContext = this.tabReusePolicyService.buildDesktopWebEntryLaunchContext(
       shortcut.shortcutId,
-      targetUrl
+      launchUrl.length > 0 ? launchUrl : targetUrl,
+      record?.launchRevision ?? 0
     );
     const options: BrowserCreateTabOptions = {
       profileId: payload.profileId,
@@ -46,7 +50,13 @@ export class DesktopWebEntryLaunchService {
       launchContext: launchContext,
       openSource: 'external'
     };
-    const entryScopedTabs = this.filterTabsForDesktopEntry(tabs, shortcut.shortcutId);
+    const entryScopedTabs = tabs.filter((tab: BrowserTabState) => {
+      return tab.launchContext.sourceType === 'desktop_web_entry' &&
+        launchContext.sourceId.length > 0 &&
+        tab.launchContext.sourceId === launchContext.sourceId &&
+        tab.launchContext.key === launchContext.key &&
+        tab.launchContext.sourceUrl === launchContext.sourceUrl;
+    });
     const reusable = this.tabReusePolicyService.findReusableTab(entryScopedTabs, {
       targetUrl: targetUrl,
       activeTabId: '',
@@ -67,17 +77,6 @@ export class DesktopWebEntryLaunchService {
         message: resolveAppResourceText($r('app.string.desktop_shortcut_returned'))
       };
     }
-    const entryScopedFallback = this.findMostRecentDesktopEntryTab(entryScopedTabs);
-    if (entryScopedFallback !== undefined) {
-      return {
-        action: 'activate_existing_tab',
-        targetUrl: targetUrl,
-        tabId: entryScopedFallback.id,
-        options: options,
-        reuseReason: 'launch_source_id',
-        message: resolveAppResourceText($r('app.string.desktop_shortcut_returned'))
-      };
-    }
     return {
       action: 'open_launch_url',
       targetUrl: targetUrl,
@@ -90,17 +89,6 @@ export class DesktopWebEntryLaunchService {
     };
   }
 
-  private filterTabsForDesktopEntry(tabs: BrowserTabState[], shortcutId: string): BrowserTabState[] {
-    const sourceId = shortcutId.trim();
-    if (sourceId.length === 0) {
-      return [];
-    }
-    return tabs.filter((tab: BrowserTabState) => {
-      return tab.launchContext.sourceType === 'desktop_web_entry' &&
-        tab.launchContext.sourceId === sourceId;
-    });
-  }
-
   private resolveLaunchUrl(record: DesktopWebEntryRecord | undefined, payloadUrl: string): string {
     const currentUrl = record?.currentUrl.trim() ?? '';
     if (record?.installState === 'installed' && currentUrl.length > 0) {
@@ -111,16 +99,6 @@ export class DesktopWebEntryLaunchService {
       return recordUrl;
     }
     return payloadUrl.trim();
-  }
-
-  private findMostRecentDesktopEntryTab(tabs: BrowserTabState[]): BrowserTabState | undefined {
-    let selected: BrowserTabState | undefined = undefined;
-    tabs.forEach((tab: BrowserTabState) => {
-      if (selected === undefined || tab.lastActiveAt > selected.lastActiveAt) {
-        selected = tab;
-      }
-    });
-    return selected;
   }
 
   private buildInvalidPlan(): DesktopWebEntryLaunchPlan {

@@ -213,8 +213,32 @@
       "value": "可新增到桌面的網頁捷徑數量依裝置和系統版本而異。"
     },
     {
-      "name": "settings_web_apps_display",
-      "value": "顯示"
+      "name": "settings_web_apps_startup",
+      "value": "啟動設定"
+    },
+    {
+      "name": "settings_web_app_launch_url",
+      "value": "啟動網址"
+    },
+    {
+      "name": "settings_web_app_url_edit",
+      "value": "編輯啟動網址"
+    },
+    {
+      "name": "settings_web_app_url_restore",
+      "value": "還原網址"
+    },
+    {
+      "name": "settings_web_app_url_hint",
+      "value": "下次從桌面開啟時生效。"
+    },
+    {
+      "name": "settings_web_app_url_site",
+      "value": "將使用 %1$s 的網站權限設定。"
+    },
+    {
+      "name": "settings_web_app_url_invalid",
+      "value": "請輸入有效的 HTTP 或 HTTPS 網址。"
     },
     {
       "name": "settings_web_apps_fullscreen",
@@ -5050,7 +5074,7 @@
     },
     {
       "name": "settings_web_app_install_title",
-      "value": "安裝網頁"
+      "value": "安裝網頁應用程式"
     },
     {
       "name": "settings_web_app_install_change_icon",
@@ -5078,7 +5102,7 @@
     },
     {
       "name": "settings_web_app_install_confirm",
-      "value": "安裝"
+      "value": "加入桌面"
     },
     {
       "name": "settings_web_app_install_cancel",
@@ -7949,6 +7973,10 @@
       "value": "missing_controller · Web 控制器不可用"
     },
     {
+      "name": "user_script_reason_execution_cooldown",
+      "value": "連續未收到執行結果，稍後開啟新頁面時會自動重試"
+    },
+    {
       "name": "user_script_reason_grant_denied",
       "value": "grant-denied · 指令碼未獲得該 GM 能力授權"
     },
@@ -8353,6 +8381,106 @@
       "value": "從檔案匯入"
     },
     {
+      "name": "user_script_edit_code",
+      "value": "編輯程式碼"
+    },
+    {
+      "name": "user_script_edit_review",
+      "value": "檢視修改"
+    },
+    {
+      "name": "user_script_edit_preview",
+      "value": "確認修改"
+    },
+    {
+      "name": "user_script_edit_update_note",
+      "value": "儲存後將保留指令碼資料和啟用狀態。日後安裝指令碼更新會覆寫本機修改。"
+    },
+    {
+      "name": "user_script_edit_saving",
+      "value": "正在儲存…"
+    },
+    {
+      "name": "user_script_edit_saved",
+      "value": "程式碼已儲存，重新整理網頁後生效。"
+    },
+    {
+      "name": "user_script_edit_identity_conflict",
+      "value": "修改後的指令碼與另一個已安裝的指令碼衝突。請檢查名稱和命名空間。"
+    },
+    {
+      "name": "user_script_edit_stale",
+      "value": "指令碼已被修改或刪除，請重新開啟編輯器。"
+    },
+    {
+      "name": "user_script_edit_discard_title",
+      "value": "放棄修改？"
+    },
+    {
+      "name": "user_script_edit_discard_message",
+      "value": "離開後，未儲存的程式碼將會遺失。"
+    },
+    {
+      "name": "user_script_edit_continue",
+      "value": "繼續編輯"
+    },
+    {
+      "name": "user_script_edit_discard",
+      "value": "放棄修改"
+    },
+    {
+      "name": "user_script_code_search",
+      "value": "尋找程式碼"
+    },
+    {
+      "name": "user_script_code_not_found",
+      "value": "找不到相符內容"
+    },
+    {
+      "name": "user_script_code_previous",
+      "value": "上一段"
+    },
+    {
+      "name": "user_script_code_next",
+      "value": "下一段"
+    },
+    {
+      "name": "user_script_code_previous_match",
+      "value": "上一個相符項目"
+    },
+    {
+      "name": "user_script_code_goto",
+      "value": "前往行"
+    },
+    {
+      "name": "user_script_code_line_range",
+      "value": "輸入行號 (1–%1$d)"
+    },
+    {
+      "name": "user_script_code_position",
+      "value": "第 %1$d 行，欄 %2$d"
+    },
+    {
+      "name": "user_script_code_total_lines",
+      "value": "共 %1$d 行"
+    },
+    {
+      "name": "user_script_code_wrap",
+      "value": "換行"
+    },
+    {
+      "name": "user_script_code_highlight",
+      "value": "高亮"
+    },
+    {
+      "name": "user_script_code_unsaved",
+      "value": "未儲存"
+    },
+    {
+      "name": "user_script_code_next_match",
+      "value": "下一個相符項目"
+    },
+    {
       "name": "user_script_edit_source",
       "value": "編輯或貼上原始碼"
     },
@@ -8711,6 +8839,34 @@
     {
       "name": "settings_site_capability_clipboard",
       "value": "剪貼簿"
+    },
+    {
+      "name": "settings_site_capability_popup",
+      "value": "彈出式視窗和重新導向"
+    },
+    {
+      "name": "settings_site_popup_rule_ask",
+      "value": "封鎖並提示"
+    },
+    {
+      "name": "settings_site_popup_rule_allow",
+      "value": "一律允許"
+    },
+    {
+      "name": "settings_site_popup_rule_block",
+      "value": "一律封鎖"
+    },
+    {
+      "name": "settings_site_popup_desc_ask",
+      "value": "預設封鎖此網站自動彈出的視窗，並提示你選擇是否開啟。"
+    },
+    {
+      "name": "settings_site_popup_desc_allow",
+      "value": "允許此網站自動開啟新視窗。"
+    },
+    {
+      "name": "settings_site_popup_desc_block",
+      "value": "封鎖此網站自動彈出的視窗且不再提示。你點選的連結仍可開啟。"
     },
     {
       "name": "settings_site_capability_sensor",
@@ -14174,7 +14330,7 @@
     },
     {
       "name": "user_script_dep_require_unsupported",
-      "value": "忽略不支援的 @require：%1$s"
+      "value": "不支援此 @require 網址：%1$s"
     },
     {
       "name": "user_script_dep_require_failed",
@@ -14182,7 +14338,7 @@
     },
     {
       "name": "user_script_dep_require_limit",
-      "value": "@require 超過 %1$s 個，已忽略後續依賴。"
+      "value": "腳本最多可宣告 %1$s 個 @require 依賴。"
     },
     {
       "name": "user_script_dep_resource_unsupported",
@@ -22925,6 +23081,14 @@
       "value": "請求開啟%1$s。"
     },
     {
+      "name": "external_nav_prompt_title",
+      "value": "此網站請求開啟 App"
+    },
+    {
+      "name": "external_nav_appgallery",
+      "value": "應用程式市場"
+    },
+    {
       "name": "external_nav_open_title",
       "value": "開啟其他應用"
     },
@@ -23099,6 +23263,38 @@
     {
       "name": "web_runtime_external_resource",
       "value": "嘗試處理外部資源：%1$s"
+    },
+    {
+      "name": "popup_prompt_title",
+      "value": "已攔截彈出式視窗，允許後請在網頁上重試"
+    },
+    {
+      "name": "popup_prompt_dismiss",
+      "value": "繼續攔截"
+    },
+    {
+      "name": "popup_prompt_once",
+      "value": "允許一次"
+    },
+    {
+      "name": "popup_prompt_always",
+      "value": "一律允許"
+    },
+    {
+      "name": "popup_prompt_session",
+      "value": "本次工作階段允許"
+    },
+    {
+      "name": "popup_retry_once",
+      "value": "已允許一次，請在原網頁上重試"
+    },
+    {
+      "name": "popup_retry_site",
+      "value": "已允許本網站的彈出式視窗，請在原網頁上重試"
+    },
+    {
+      "name": "popup_blocked_notice",
+      "value": "已攔截彈出式視窗"
     },
     {
       "name": "web_runtime_popup_opened",

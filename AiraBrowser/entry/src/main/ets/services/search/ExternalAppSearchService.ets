@@ -389,6 +389,26 @@ const EXTERNAL_APP_SEARCH_TARGETS: ExternalAppSearchTargetDescriptor[] = [
 ];
 
 export class ExternalAppSearchService {
+  // Reuse the bundled app identities for link presentation only. A generic web URL or
+  // an unrecognised store authority must never inherit an app's name and icon.
+  static resolveLinkTarget(url: string): ExternalAppSearchTarget | undefined {
+    const link = url.trim();
+    const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(link)?.[1].toLowerCase() ?? '';
+    if (scheme === 'store' || scheme === 'https') {
+      if (!/^(store|https):\/\/appgallery\.huawei\.com(?:[/?#]|$)/i.test(link)) {
+        return undefined;
+      }
+      return EXTERNAL_APP_SEARCH_TARGETS.find(target => target.id === 'appgallery');
+    }
+    if (scheme === 'qklink' || scheme === 'quark') {
+      return EXTERNAL_APP_SEARCH_TARGETS.find(target => target.id === 'quark');
+    }
+    if (scheme === 'zhihu') {
+      return EXTERNAL_APP_SEARCH_TARGETS.find(target => target.id === 'zhihu');
+    }
+    return EXTERNAL_APP_SEARCH_TARGETS.find(target => target.nativeRoute.schemes.includes(scheme));
+  }
+
   listAllTargets(targetOrder: ExternalAppSearchTargetId[] = ALL_EXTERNAL_APP_SEARCH_TARGET_IDS): ExternalAppSearchTarget[] {
     const targets: ExternalAppSearchTarget[] = [];
     const addedTargetIds: ExternalAppSearchTargetId[] = [];

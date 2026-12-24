@@ -7,7 +7,9 @@ import {
   SitePermissionDefaultSettings,
   SitePermissionKind,
   SitePermissionRule,
-  SitePermissionSettings
+  SitePermissionSettings,
+  hasSiteDevicePermissionOverride,
+  resolveSiteDevicePermissions
 } from '../../common/models/BrowserModels';
 import { PreferencesRepository } from '../../data/preferences/PreferencesRepository';
 import { SiteCapabilityCatalogService } from './SiteCapabilityCatalogService';
@@ -33,6 +35,7 @@ export interface SitePermissionDraft {
   location: SitePermissionRule;
   sensor: SitePermissionRule;
   clipboard: SitePermissionRule;
+  popup: SitePermissionRule;
 }
 
 export interface SitePermissionSessionCleanupResult {
@@ -115,7 +118,9 @@ export class SitePolicyService {
       const sessionSettings = this.sessionSitePermissionSettings.find((settings: SitePermissionSettings) => {
         return settings.primaryOrigin === normalizedOrigin && settings.profileId === profileId;
       });
-      return sessionSettings ?? this.buildDefaultSitePermissionSettings(normalizedOrigin, profileId);
+      return sessionSettings === undefined
+        ? this.buildDefaultSitePermissionSettings(normalizedOrigin, profileId)
+        : resolveSiteDevicePermissions(sessionSettings, this.preferencesRepository.getPreferences().sitePermissionDefaults);
     }
     const storedSettings = this.preferencesRepository.getSitePermissionSettings(normalizedOrigin, profileId);
     if (storedSettings.updatedAt > 0 || this.hasNonDefaultRule(storedSettings)) {
@@ -136,6 +141,9 @@ export class SitePolicyService {
     }
     if (kind === 'sensor') {
       return settings.sensor;
+    }
+    if (kind === 'popup') {
+      return settings.popup;
     }
     return settings.clipboard;
   }
@@ -210,6 +218,10 @@ export class SitePolicyService {
         continue;
       }
       for (let kindIndex = 0; kindIndex < kinds.length; kindIndex += 1) {
+        // Related origins are candidates for device permissions only. Popups belong to the exact opener.
+        if (kinds[kindIndex] === 'popup' && originIndex !== 0) {
+          continue;
+        }
         if (rule !== 'allow') {
           this.clearPermissionSessionGrants({
             origins: [origin],
@@ -237,6 +249,14 @@ export class SitePolicyService {
     dataScope: BrowserDataScope = 'profile_persistent'
   ): Promise<SitePermissionSettings> {
     let latestSettings: SitePermissionSettings = this.getEffectiveSitePermissionSettings(origins[0] ?? '', profileId, dataScope);
+    if (draft.popup !== latestSettings.popup) {
+      latestSettings = await this.persistPermissionRuleForOrigins(origins, ['popup'], draft.popup, profileId, dataScope);
+      if (draft.camera === latestSettings.camera && draft.microphone === latestSettings.microphone &&
+        draft.location === latestSettings.location && draft.sensor === latestSettings.sensor &&
+        draft.clipboard === latestSettings.clipboard) {
+        return latestSettings;
+      }
+    }
     for (let originIndex = 0; originIndex < origins.length; originIndex += 1) {
       const origin = this.normalizeOrigin(origins[originIndex]);
       if (origin.length === 0) {
@@ -321,16 +341,26 @@ export class SitePolicyService {
     };
   }
 
+  listSessionSitePermissionSettings(
+    profileId: BrowserProfileId = DEFAULT_BROWSER_PROFILE_ID
+  ): SitePermissionSettings[] {
+    return this.sessionSitePermissionSettings.filter((item: SitePermissionSettings) => {
+      return item.profileId === profileId;
+    }).map((item: SitePermissionSettings) => {
+      return resolveSiteDevicePermissions(item, this.preferencesRepository.getPreferences().sitePermissionDefaults);
+    });
+  }
+
   buildSessionSitePermissionSnapshot(
     profileId: BrowserProfileId = DEFAULT_BROWSER_PROFILE_ID
   ): SitePermissionSessionSnapshot {
-    const settings = this.sessionSitePermissionSettings.filter((item: SitePermissionSettings) => {
-      return item.profileId === profileId;
-    });
+    const settings = this.listSessionSitePermissionSettings(profileId);
     let allowRuleCount = 0;
     let blockRuleCount = 0;
     settings.forEach((item: SitePermissionSettings) => {
-      [item.camera, item.microphone, item.location, item.sensor, item.clipboard].forEach((rule: SitePermissionRule) => {
+      const rules: SitePermissionRule[] = item.inheritDeviceDefaults ? [item.popup] :
+        [item.camera, item.microphone, item.location, item.sensor, item.clipboard, item.popup];
+      rules.forEach((rule: SitePermissionRule) => {
         if (rule === 'allow') {
           allowRuleCount += 1;
         } else if (rule === 'block') {
@@ -501,15 +531,11 @@ export class SitePolicyService {
       location: kind === 'location' ? rule : currentSettings.location,
       sensor: kind === 'sensor' ? rule : currentSettings.sensor,
       clipboard: kind === 'clipboard' ? rule : currentSettings.clipboard,
+      popup: kind === 'popup' ? rule : currentSettings.popup,
       updatedAt: Date.now()
     };
-    this.sessionSitePermissionSettings = this.sessionSitePermissionSettings.filter((settings: SitePermissionSettings) => {
-      return settings.primaryOrigin !== identity.primaryOrigin || settings.profileId !== profileId;
-    });
-    if (!this.isDefaultSitePermissionSettings(nextSettings)) {
-      this.sessionSitePermissionSettings = this.sessionSitePermissionSettings.concat([nextSettings]);
-    }
-    return nextSettings;
+    const preserveDeviceRule = kind === 'popup' && currentSettings.inheritDeviceDefaults !== true;
+    return this.storeSessionPermissionSettings(nextSettings, preserveDeviceRule);
   }
 
   private updateSessionPermissionDraft(
@@ -529,13 +555,26 @@ export class SitePolicyService {
       location: draft.location,
       sensor: draft.sensor,
       clipboard: draft.clipboard,
+      popup: this.getEffectiveSitePermissionSettings(origin, profileId, 'session_ephemeral').popup,
       updatedAt: Date.now()
     };
+    return this.storeSessionPermissionSettings(nextSettings);
+  }
+
+  private storeSessionPermissionSettings(
+    nextSettings: SitePermissionSettings,
+    preserveDeviceRule: boolean = false
+  ): SitePermissionSettings {
     this.sessionSitePermissionSettings = this.sessionSitePermissionSettings.filter((settings: SitePermissionSettings) => {
-      return settings.primaryOrigin !== identity.primaryOrigin || settings.profileId !== profileId;
+      return settings.primaryOrigin !== nextSettings.primaryOrigin || settings.profileId !== nextSettings.profileId;
     });
-    if (!this.isDefaultSitePermissionSettings(nextSettings)) {
-      this.sessionSitePermissionSettings = this.sessionSitePermissionSettings.concat([nextSettings]);
+    const defaults = this.preferencesRepository.getPreferences().sitePermissionDefaults;
+    const hasDeviceRule = preserveDeviceRule || hasSiteDevicePermissionOverride(nextSettings, defaults);
+    if (hasDeviceRule || nextSettings.popup !== 'ask') {
+      if (!hasDeviceRule) {
+        nextSettings.inheritDeviceDefaults = true;
+      }
+      this.sessionSitePermissionSettings.push(nextSettings);
     }
     return nextSettings;
   }
@@ -554,20 +593,15 @@ export class SitePolicyService {
       location: defaults.location,
       sensor: defaults.sensor,
       clipboard: defaults.clipboard,
+      popup: 'ask',
+      inheritDeviceDefaults: true,
       updatedAt: 0
     };
   }
 
   private hasNonDefaultRule(settings: SitePermissionSettings): boolean {
     const defaults: SitePermissionDefaultSettings = this.preferencesRepository.getPreferences().sitePermissionDefaults;
-    return settings.camera !== defaults.camera || settings.microphone !== defaults.microphone ||
-      settings.location !== defaults.location || settings.sensor !== defaults.sensor ||
-      settings.clipboard !== defaults.clipboard;
-  }
-
-  private isDefaultSitePermissionSettings(settings: SitePermissionSettings): boolean {
-    return settings.camera === 'ask' && settings.microphone === 'ask' && settings.location === 'ask' &&
-      settings.sensor === 'ask' && settings.clipboard === 'ask';
+    return settings.popup !== 'ask' || hasSiteDevicePermissionOverride(settings, defaults);
   }
 
   private clearNonAllowDraftSessionGrants(
@@ -603,8 +637,8 @@ export class SitePolicyService {
     });
   }
 
-  private canCachePermissionForSession(_kind: SitePermissionKind): boolean {
-    return true;
+  private canCachePermissionForSession(kind: SitePermissionKind): boolean {
+    return kind !== 'popup';
   }
 
   resolveSitePermissionKinds(resources: string[]): SitePermissionKind[] {

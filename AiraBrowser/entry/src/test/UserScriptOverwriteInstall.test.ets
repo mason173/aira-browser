@@ -33,6 +33,10 @@ const INSTALLED_DOWNLOAD_URL: string = 'https://example.invalid/probe.user.js';
 class StatefulUserScriptRepository extends UserScriptRepository {
   private scripts: InstalledUserScriptState[] = [];
 
+  constructor(valueStore: UserScriptValueStateStore) {
+    super(valueStore);
+  }
+
   seed(script: InstalledUserScriptState): void {
     this.scripts = this.scripts
       .filter((value: InstalledUserScriptState): boolean => value.id !== script.id)
@@ -112,12 +116,12 @@ class StubLocalFileService extends UserScriptLocalFileService {
 }
 
 class OverwriteFixture {
-  readonly repository: StatefulUserScriptRepository = new StatefulUserScriptRepository();
   readonly valueStore: UserScriptValueStateStore = new UserScriptValueStateStore(
     new InMemoryValueBytesAdapter(),
     0,
     (): number => 1000
   );
+  readonly repository: StatefulUserScriptRepository = new StatefulUserScriptRepository(this.valueStore);
   readonly localFileService: StubLocalFileService = new StubLocalFileService();
   readonly lifecycle: UserScriptPackageLifecycleCoordinator = new UserScriptPackageLifecycleCoordinator(
     this.repository,

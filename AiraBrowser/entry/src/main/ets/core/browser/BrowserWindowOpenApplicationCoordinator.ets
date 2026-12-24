@@ -1,6 +1,7 @@
 import { webview } from '@kit.ArkWeb';
 import { BrowserCreateTabOptions, BrowserTabState, TabManager } from '../tabs/TabManager';
 import { WebRuntimeBridge } from '../web/WebRuntimeBridge';
+import { BrowserPopupPermissionCoordinator } from './BrowserPopupPermissionCoordinator';
 import { BrowserWindowOpenCoordinator } from './BrowserWindowOpenCoordinator';
 import { BrowserNewWindowPlan } from './BrowserNewWindowCoordinator';
 import { BrowserDeviceFormFactorInputService } from '../../services/browser/BrowserDeviceFormFactorInputService';
@@ -10,6 +11,7 @@ export interface BrowserWindowOpenApplicationHost {
   findTabById: (tabId: string) => BrowserTabState | undefined;
   buildCreateOptions: (tabId: string) => BrowserCreateTabOptions;
   hasRecentAction: (now: number) => boolean;
+  popupPermissions?: BrowserPopupPermissionCoordinator;
   shouldBlockAdPopup?: (tabId: string, targetUrl: string) => boolean;
   setHelperMessage: (message: string) => void;
   recordRuntimeEvent: (type: string, message: string, tabId: string) => void;
@@ -44,6 +46,7 @@ export class BrowserWindowOpenApplicationCoordinator {
   private readonly host: BrowserWindowOpenApplicationHost;
   private readonly deviceFormFactorInputService: BrowserDeviceFormFactorInputService;
   private windowOpenCoordinator: BrowserWindowOpenCoordinator;
+  private latestManagedTabId: string = '';
 
   constructor(
     tabManager: TabManager,
@@ -75,43 +78,68 @@ export class BrowserWindowOpenApplicationCoordinator {
 
   async handle(tabId: string, event: OnWindowNewEvent): Promise<void> {
     const host = this.host;
+    let rejected = false;
     try {
+      const targetLabel = this.targetLabel(event.targetUrl);
       host.recordRuntimeEvent(
         'window_new_received',
-        `target=${event.targetUrl} userTrigger=${event.isUserTrigger} isAlert=${event.isAlert}`,
+        `target=${targetLabel} userTrigger=${event.isUserTrigger} isAlert=${event.isAlert}`,
         tabId
       );
       // This is an explicit ArkWeb window-open event. Evaluate the popup type before any
       // download presentation, child creation or controller handoff, using the existing owner
       // to reject the event. Ordinary navigation never enters this rule-only gate.
       if (host.shouldBlockAdPopup?.(tabId, event.targetUrl) === true) {
-        host.recordRuntimeEvent('window_open_adblock_blocked', `target=${event.targetUrl}`, tabId);
+        host.recordRuntimeEvent('window_open_adblock_blocked', `target=${targetLabel}`, tabId);
         this.windowOpenCoordinator.rejectImmediateEvent(event);
         return;
       }
       const now = Date.now();
       const deviceFormFactorInput = this.deviceFormFactorInputService.resolveWindowOpenInputSync();
+      const popupRule = host.popupPermissions?.ruleForRequest(tabId, event.targetUrl, now) ?? 'ask';
       const plan = this.windowOpenCoordinator.buildPlan({
+        popupRule: popupRule,
         openerTab: host.findTabById(tabId),
         targetUrl: event.targetUrl,
         isAlert: event.isAlert,
         isUserTrigger: event.isUserTrigger,
-        hasRecentAction: host.hasRecentAction(now),
+        hasRecentAction: host.getActiveTabId() === tabId && host.hasRecentAction(now),
         createOptions: host.buildCreateOptions(tabId),
         deviceFormFactorInput: deviceFormFactorInput
       }, host.getWebRuntimeBridge());
       host.recordRuntimeEvent(
         'window_open_policy',
-        `type=${plan.type} target=${plan.targetUrl} userTrigger=${event.isUserTrigger} ` +
+        `type=${plan.type} target=${targetLabel} userTrigger=${event.isUserTrigger} ` +
           `form=${plan.deviceFormFactor} ui=${plan.deviceUiMode} surface=${plan.windowOpenSurface} ` +
           plan.deviceFormFactorSummary,
         tabId
       );
+      if (plan.type === 'blocked_popup') {
+        this.windowOpenCoordinator.rejectImmediateEvent(event);
+        rejected = true;
+        host.recordRuntimeEvent(plan.runtimeEventType, plan.helperMessage, tabId);
+        host.setHelperMessage(plan.helperMessage);
+        if (popupRule === 'ask') {
+          host.popupPermissions?.didBlock(tabId, event.targetUrl);
+        }
+        return;
+      }
       await this.applyPlan(tabId, event, plan, host);
     } catch (error) {
       host.recordRuntimeEvent('window_open_handler_failed', `新窗口处理异常 ${JSON.stringify(error)}`, tabId);
-      this.windowOpenCoordinator.rejectImmediateEvent(event);
+      if (!rejected) {
+        this.windowOpenCoordinator.rejectImmediateEvent(event);
+      }
     }
+  }
+
+  // Keep preview tickets, inline PDF data and URL credentials out of popup diagnostics.
+  private targetLabel(url: string): string {
+    const match = /^(https?:\/\/)([^/\\?#\s]+)/i.exec(url);
+    if (match !== null) {
+      return match[1] + match[2].substring(match[2].lastIndexOf('@') + 1);
+    }
+    return /^([a-z][a-z0-9+.-]*:)/i.exec(url)?.[1] ?? 'blank';
   }
 
   handleChildExit(tabId: string): void {
@@ -160,7 +188,7 @@ export class BrowserWindowOpenApplicationCoordinator {
     host: BrowserWindowOpenApplicationHost
   ): Promise<void> {
     host.recordRuntimeEvent(plan.runtimeEventType, plan.runtimeEventMessage, openerTabId);
-    if (plan.type === 'ignore' || plan.type === 'blocked_popup') {
+    if (plan.type === 'ignore') {
       host.setHelperMessage(plan.helperMessage);
       this.windowOpenCoordinator.rejectImmediateEvent(event);
       return;
@@ -181,8 +209,14 @@ export class BrowserWindowOpenApplicationCoordinator {
     plan: BrowserNewWindowPlan,
     host: BrowserWindowOpenApplicationHost
   ): Promise<void> {
-    let claimedTabId = '';
+    let claimed = false;
     try {
+      if (host.findTabById(openerTabId) === undefined) {
+        this.windowOpenCoordinator.rejectImmediateEvent(event);
+        return;
+      }
+      const activeTabId = host.getActiveTabId();
+      const targetLabel = this.targetLabel(plan.targetUrl);
       const openPlan = this.windowOpenCoordinator.openManagedTab({
         tabManager: this.tabManager,
         tabs: host.getTabs(),
@@ -196,14 +230,14 @@ export class BrowserWindowOpenApplicationCoordinator {
       const targetTabId = openPlan.targetTabId;
       host.recordRuntimeEvent(
         'target_tab_created',
-        `targetTab=${targetTabId} opener=${openerTabId} target=${plan.targetUrl}`,
+        `targetTab=${targetTabId} opener=${openerTabId} target=${targetLabel}`,
         targetTabId
       );
 
       if (openPlan.eventDisposition === 'failed') {
         host.recordRuntimeEvent(
           'window_open_event_completion_failed',
-          `targetTab=${openPlan.eventTargetTabId} target=${plan.targetUrl} plan=${plan.type}`,
+          `targetTab=${openPlan.eventTargetTabId} target=${targetLabel} plan=${plan.type}`,
           openerTabId
         );
         this.windowOpenCoordinator.rejectImmediateEvent(event);
@@ -211,47 +245,57 @@ export class BrowserWindowOpenApplicationCoordinator {
       }
       host.recordRuntimeEvent(
         'window_new_event_stored',
-        `targetTab=${targetTabId} target=${plan.targetUrl} plan=${plan.type}`,
+        `targetTab=${targetTabId} target=${targetLabel} plan=${plan.type}`,
         targetTabId
       );
+      // Reserve the id before ArkWeb can deliver another window.open in the same millisecond.
+      host.setTabSequence(transition.tabSequence);
       // ArkWeb on PC opens a chromeless page window if this callback returns before
       // setWebController. Claim the child controller before the preview await.
       const preparedTab = this.findTransitionTab(transition.tabs, targetTabId);
       const controller = preparedTab === undefined ? undefined : host.resolveManagedTabController(preparedTab);
-      const controllerClaimed = controller !== undefined &&
-        this.windowOpenCoordinator.claimStoredEvent(targetTabId, controller);
-      if (controllerClaimed) {
-        claimedTabId = targetTabId;
-      }
-      if (!controllerClaimed) {
+      if (preparedTab === undefined || controller === undefined ||
+        !this.windowOpenCoordinator.claimStoredEvent(targetTabId, controller)) {
         host.recordRuntimeEvent(
           'window_open_controller_claim_failed',
-          `targetTab=${targetTabId} target=${plan.targetUrl} plan=${plan.type}`,
+          `targetTab=${targetTabId} target=${targetLabel} plan=${plan.type}`,
           targetTabId
         );
         this.windowOpenCoordinator.rejectStoredEvent(targetTabId, 'controller_claim_failed');
         return;
       }
+      claimed = true;
       host.recordRuntimeEvent(
         'window_open_controller_claimed',
-        `targetTab=${targetTabId} target=${plan.targetUrl} plan=${plan.type}`,
+        `targetTab=${targetTabId} target=${targetLabel} plan=${plan.type}`,
         targetTabId
       );
-      const previewPromise = host.captureOpenerPreviewBeforeManagedTabOpen(openerTabId, targetTabId, 'window_open');
-      // The source card is a saved frame. Switching first detaches the page, the
-      // later capture is refused, and the original tab is blank in the tab manager.
-      await previewPromise;
-      host.retainWindowOpenOpener(openerTabId, targetTabId);
-      host.setTabs(transition.tabs);
+      // Publish only the child. The opener stays active and mounted until its preview is saved.
+      this.latestManagedTabId = targetTabId;
+      host.setTabs(this.tabManager.insertCreatedTab(host.getTabs(), preparedTab, openerTabId));
       host.syncTabPreviewCacheWithTabs();
-      host.setActiveTabId(targetTabId);
-      host.setTabSequence(transition.tabSequence);
-      host.requestCloseTabsOverview();
-      const targetTab = host.findTabById(targetTabId);
-      if (targetTab === undefined) {
-        this.windowOpenCoordinator.rejectStoredEvent(targetTabId, 'target_tab_missing_after_transition');
+      try {
+        const previewPromise = host.captureOpenerPreviewBeforeManagedTabOpen(openerTabId, targetTabId, 'window_open');
+        await previewPromise;
+      } catch (_error) {
+        // The preview is optional. ArkWeb already owns the child controller.
+        host.recordRuntimeEvent('window_open_preview_failed', `targetTab=${targetTabId}`, openerTabId);
+      }
+      if (host.findTabById(targetTabId) === undefined) {
+        // The tab was closed during capture. The handler has already been answered.
+        this.windowOpenCoordinator.takeStoredEvent(targetTabId);
         return;
       }
+      // A later open or a user switch takes priority. Never restore a pre-preview tab list.
+      if (this.latestManagedTabId !== targetTabId || host.getActiveTabId() !== activeTabId ||
+        host.findTabById(openerTabId) === undefined) {
+        host.persistTabs();
+        return;
+      }
+      host.retainWindowOpenOpener(openerTabId, targetTabId);
+      host.setTabs(this.tabManager.switchToTab(host.getTabs(), activeTabId, targetTabId).tabs);
+      host.setActiveTabId(targetTabId);
+      host.requestCloseTabsOverview();
 
       host.syncActiveTabToView();
       host.recordRuntimeEvent(
@@ -263,17 +307,17 @@ export class BrowserWindowOpenApplicationCoordinator {
       host.persistTabs();
       host.setHelperMessage(transition.helperMessage);
       host.recordRuntimeEvent('window_open_managed_tab_created',
-        `target=${plan.targetUrl} opener=${openerTabId}`, targetTabId);
+        `target=${targetLabel} opener=${openerTabId}`, targetTabId);
       host.recordRuntimeEvent(
         'window_open_controller_handoff_pending',
-        `targetTab=${targetTabId} reason=managed_${plan.type} target=${plan.targetUrl}`,
+        `targetTab=${targetTabId} reason=managed_${plan.type} target=${targetLabel}`,
         openerTabId
       );
       host.syncPrivateModeLockForCurrentBoundary();
     } catch (error) {
       host.recordRuntimeEvent('window_open_managed_tab_failed',
         `新窗口 managed tab 创建失败 ${JSON.stringify(error)}`, openerTabId);
-      if (!this.windowOpenCoordinator.wasStoredEventClaimed(claimedTabId)) {
+      if (!claimed) {
         this.windowOpenCoordinator.rejectImmediateEvent(event);
       }
     }

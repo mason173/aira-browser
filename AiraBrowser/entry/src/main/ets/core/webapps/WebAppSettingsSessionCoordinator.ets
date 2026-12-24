@@ -7,6 +7,7 @@ import {
   SitePermissionRule
 } from '../../common/models/BrowserModels';
 import { BrowserBoundaryRouteState } from '../../common/utils/RouteParamUtils';
+import { parseWebAppLaunchAddress, resolveWebAppLaunchTarget } from './WebAppLaunchAddress';
 import { WebAppInstallRepository } from '../../data/webapps/WebAppInstallRepository';
 import { AppServiceModeGateService } from '../../services/settings/AppServiceModeGateService';
 import { SiteCapabilityCatalogService } from '../../services/web/SiteCapabilityCatalogService';
@@ -38,6 +39,7 @@ export type WebAppSettingsSessionEntryKind =
 export type WebAppSettingsSessionStatus = 'ready' | 'loading' | 'error';
 export type WebAppSettingsSessionNavigationKind = 'none' | 'permission' | 'desktop_site';
 export type WebAppSettingsSessionActionKind =
+  'set_launch_url' |
   'set_default_fullscreen' |
   'set_private_site' |
   'set_preserve_cookies' |
@@ -82,6 +84,9 @@ export class WebAppSettingsSessionEntry {
 export class WebAppSettingsSessionAction {
   kind: WebAppSettingsSessionActionKind;
   enabled: boolean = false;
+  shortcutId: string = '';
+  expectedLaunchUrl: string = '';
+  launchUrl: string = '';
   permissionKind: SitePermissionKind = 'camera';
   permissionRule: SitePermissionRule = 'ask';
   desktopSiteMode: BrowserDesktopSiteMode = 'default';
@@ -306,6 +311,9 @@ export class WebAppSettingsSessionCoordinator {
     if (this.activeEntry.kind !== 'web_app_detail' || !this.detailState.exists) {
       return new WebAppSettingsSessionActionResult();
     }
+    if (action.kind === 'set_launch_url') {
+      return this.updateLaunchUrl(action);
+    }
     if (action.kind === 'set_default_fullscreen') {
       return this.runDetailMutation(async (): Promise<void> => {
         await this.repository.updateSettings(this.activeEntry.shortcutId, {
@@ -321,6 +329,43 @@ export class WebAppSettingsSessionCoordinator {
       return new WebAppSettingsSessionActionResult(false, true);
     }
     return this.runSiteDetailMutation(action);
+  }
+
+  private async updateLaunchUrl(action: WebAppSettingsSessionAction): Promise<WebAppSettingsSessionActionResult> {
+    const address = parseWebAppLaunchAddress(action.launchUrl);
+    const id = action.shortcutId;
+    const expected = action.expectedLaunchUrl;
+    if (this.currentStatus !== 'ready' || id !== this.activeEntry.shortcutId ||
+      id !== this.detailState.shortcutId || expected !== this.detailState.launchUrl ||
+      address === undefined || address.launchUrl === expected) {
+      return new WebAppSettingsSessionActionResult();
+    }
+    const serial = this.requestSerial;
+    this.operationBusy = true;
+    this.publish();
+    try {
+      const previous = await this.repository.findByShortcutId(id);
+      if (previous === undefined || !this.isCurrent(serial, 'web_app_detail')) {
+        return new WebAppSettingsSessionActionResult();
+      }
+      const updated = await this.repository.updateLaunchUrl(id, expected, resolveWebAppLaunchTarget(previous, address));
+      if (updated === undefined || !this.isCurrent(serial, 'web_app_detail')) {
+        return new WebAppSettingsSessionActionResult();
+      }
+      const detail = this.buildDetailSnapshot(this.viewModel.buildDetailState(updated), this.activeEntry.boundary);
+      this.detailState = detail.webAppState;
+      this.siteState = detail.siteState;
+      this.siteRenderVersion += 1;
+      return new WebAppSettingsSessionActionResult(true);
+    } catch (_error) {
+      // The editor keeps its draft and reports the failure inline.
+      return new WebAppSettingsSessionActionResult();
+    } finally {
+      if (this.isCurrent(serial, 'web_app_detail')) {
+        this.operationBusy = false;
+        this.publish();
+      }
+    }
   }
 
   private async loadList(serial: number): Promise<void> {
@@ -649,7 +694,9 @@ export class WebAppSettingsSessionCoordinator {
       kind: kind,
       title: this.capabilityCatalog.getPermissionTitle(kind),
       selectedRule: 'ask',
-      options: this.capabilityCatalog.buildDefaultPermissionOptions()
+      options: kind === 'popup'
+        ? this.capabilityCatalog.buildSitePermissionOptions(kind)
+        : this.capabilityCatalog.buildDefaultPermissionOptions()
     };
   }
 

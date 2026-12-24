@@ -56,6 +56,7 @@ export struct UserScriptInstallScreen {
     errorMessage: '',
     saveEnabled: false
   };
+  @Prop editingInstalledSource: boolean = false;
   @Prop importBusy: boolean = false;
   @Prop installBusy: boolean = false;
   @Prop existingTarget: UserScriptInstallExistingTarget = buildEmptyUserScriptInstallExistingTarget();
@@ -65,7 +66,9 @@ export struct UserScriptInstallScreen {
 
   build() {
     Column() {
-      this.buildCompactHeader()
+      if (!this.editingInstalledSource) {
+        this.buildCompactHeader()
+      }
 
       Stack({ alignContent: Alignment.Bottom }) {
         if (this.shouldShowInstallLoading()) {
@@ -237,7 +240,7 @@ export struct UserScriptInstallScreen {
         .borderRadius(22)
         .clip(true)
 
-        if (this.isUpdatingInstalledScript() && this.preview.errorMessage.length <= 0) {
+        if (this.isUpdatingInstalledScript() && !this.editingInstalledSource && this.preview.errorMessage.length <= 0) {
           Text($r('app.string.user_script_replace_note'))
             .width('100%')
             .fontSize(13)
@@ -251,6 +254,9 @@ export struct UserScriptInstallScreen {
   }
 
   private resolvePreviewSectionTitle(): ResourceStr {
+    if (this.editingInstalledSource) {
+      return $r('app.string.user_script_preview_info');
+    }
     if (this.shouldShowInstallConfirmation()) {
       return this.isUpdatingInstalledScript()
         ? $r('app.string.user_script_preview_update')
@@ -264,6 +270,9 @@ export struct UserScriptInstallScreen {
   }
 
   private resolveInstallActionLabel(): ResourceStr {
+    if (this.editingInstalledSource) {
+      return this.installBusy ? $r('app.string.user_script_edit_saving') : $r('app.string.ui_save');
+    }
     if (this.installBusy) {
       return this.isUpdatingInstalledScript()
         ? $r('app.string.user_script_updating')
@@ -301,7 +310,14 @@ export struct UserScriptInstallScreen {
         .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-      if (this.preview.description.length > 0) {
+      if (this.editingInstalledSource) {
+        Text($r('app.string.user_script_edit_update_note'))
+          .width('100%')
+          .fontSize(13)
+          .lineHeight(19)
+          .fontColor(this.storedSecondaryTextColor)
+          .textAlign(TextAlign.Center)
+      } else if (this.preview.description.length > 0) {
         Text(this.preview.description)
           .width('100%')
           .fontSize(13)
@@ -409,7 +425,7 @@ export struct UserScriptInstallScreen {
 
   private resolveVersionValue(): string {
     const installedVersion = this.existingTarget.version.trim();
-    if (!this.isUpdatingInstalledScript() || installedVersion.length === 0) {
+    if (!this.isUpdatingInstalledScript() || installedVersion.length === 0 || installedVersion === this.preview.version) {
       return this.preview.version;
     }
     return resolveAppResourceText($r('app.string.user_script_version_installed'), this.preview.version, installedVersion);

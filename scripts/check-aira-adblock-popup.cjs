@@ -89,7 +89,11 @@ function windowFixture(options = {}) {
     recordRecentCreate() {}, persistTabs() {}, syncPrivateModeLockForCurrentBoundary() {}
   };
   if (options.omitFilter) delete host.shouldBlockAdPopup;
-  const coordinator = new BrowserWindowOpenApplicationCoordinator({}, host, windowOwner, {
+  const tabManager = {
+    insertCreatedTab: (tabs, tab) => tabs.concat([tab]),
+    switchToTab: tabs => ({ tabs })
+  };
+  const coordinator = new BrowserWindowOpenApplicationCoordinator(tabManager, host, windowOwner, {
     resolveWindowOpenInputSync: () => ({})
   });
   return { coordinator, event, calls, records, getTabs: () => tabs };

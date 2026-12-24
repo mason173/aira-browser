@@ -1093,6 +1093,13 @@ import {
   HomeShortcutEditDialog,
   SiteReportDialog
 } from '../components/browser/BrowserShellDialogs';
+import {
+  BrowserPopupPermissionCoordinator,
+  BrowserPopupPromptState,
+  hiddenPopupPrompt
+} from '../../core/browser/BrowserPopupPermissionCoordinator';
+import { ExternalNavigationPromptPlacement } from '../../core/browser/BrowserTopFloatingPromptLayoutViewModel';
+import { BrowserPopupPermissionPrompt } from '../components/browser/BrowserPopupPermissionPrompt';
 import { BrowserSitePermissionPromptHost } from '../components/browser/BrowserSitePermissionPromptHost';
 import { BookmarkAddOverlay } from '../components/bookmarks/BookmarkAddOverlay';
 import { BrowserWebTextZoomSheet } from '../components/browser/BrowserWebTextZoomSheet';
@@ -1494,15 +1501,7 @@ struct BrowserShellPage {
       // otherwise an ad-frame or subresource download drags an unchanged page back to an older URL
       // (and re-loads it with clearHistory), which then survives every foreground resume.
       resolveLiveDocumentUrl: (tabId: string): string => {
-        const controller = this.browserRuntimeLifecyclePort.resolveController(tabId);
-        if (controller === undefined) {
-          return '';
-        }
-        try {
-          return `${controller.getUrl() ?? ''}`.trim();
-        } catch (_error) {
-          return '';
-        }
+        return this.resolveLiveDocumentUrl(tabId);
       },
       applyTabPatch: (tabId: string, patch: BrowserTabRuntimePatch, persistTabs: boolean): void => {
         this.browserTabSwitchCoordinator.applyTabPatch(tabId, patch, {
@@ -2019,7 +2018,19 @@ struct BrowserShellPage {
       this.tabScopedEventContextHost,
       this.browserPrivateProfileLifecycleCoordinator
     );
+  private popupPermissions: BrowserPopupPermissionCoordinator = new BrowserPopupPermissionCoordinator(
+    sharedSitePolicyService, {
+      activeTab: (): BrowserTabState | undefined => this.browserPageForeground && this.isWebPageVisible() ?
+        this.tabManager.getTab(this.tabs, this.activeTabId) : undefined,
+      liveUrl: (tabId: string): string => this.resolveLiveDocumentUrl(tabId),
+      publish: (state: BrowserPopupPromptState): void => {
+        this.popupPrompt = state;
+      },
+      toast: (message: ResourceStr): void => this.showNativeToast(message)
+    }
+  );
   private browserWindowOpenApplicationHost: BrowserWindowOpenApplicationHost = {
+    popupPermissions: this.popupPermissions,
     getWebRuntimeBridge: (): WebRuntimeBridge => this.webRuntimeBridge,
     findTabById: (tabId: string): BrowserTabState | undefined => this.tabManager.getTab(this.tabs, tabId),
     shouldBlockAdPopup: (tabId: string, targetUrl: string): boolean =>
@@ -6482,6 +6493,7 @@ struct BrowserShellPage {
   @State sitePermissionDialogPresentation: BrowserSitePermissionDialogPresentation =
     createEmptyBrowserSitePermissionDialogPresentation();
   @State sitePermissionPromptVisible: boolean = false;
+  @State popupPrompt: BrowserPopupPromptState = hiddenPopupPrompt();
   @State siteReportReasonId: SiteReportReasonId = this.siteReportDialogViewModel.getDefaultReasonId();
   @State siteReportRemark: string = '';
   @State documentViewerFileInfoDialogInfo: DocumentViewerFileInfo = {
@@ -6982,6 +6994,7 @@ struct BrowserShellPage {
   }
 
   aboutToDisappear(): void {
+    this.popupPermissions.reset();
     this.browserPageForeground = false;
     this.browserMediaDiscoveryCoordinator.cancelResourceScan(this.browserMediaDiscoveryHost);
     this.cancelWindowInsetRequests();
@@ -7049,6 +7062,7 @@ struct BrowserShellPage {
   }
 
   onPageHide(): void {
+    this.popupPermissions.reset();
     this.featureGatePurchaseCoordinator.cancelPurchaseConsent();
     this.browserPageShareCoordinator.close();
     this.browserBackgroundOpenPromptCoordinator.dismissAll();
@@ -7155,6 +7169,24 @@ struct BrowserShellPage {
       }
 
       this.buildNovelReaderSurface()
+
+      if (this.popupPrompt.visible && this.isWebPageVisible() && !this.showTabsSheet &&
+        !this.browserSearchSuggestionSnapshot.homeSearchOverlayVisible &&
+        !this.browserTransientSurfaceSnapshot.activeCustomBottomSurfaceVisible &&
+        this.browserTransientSurfaceSnapshot.systemSheet.type === 'none' && !this.externalNavigationPromptState.visible &&
+        !this.browserFullscreenSessionPresentation.fullScreenModeEnabled && !this.sitePermissionPromptVisible &&
+        !this.manualElementHideSelectionPresentation.active && !this.readerModeSessionSnapshot.state.visible &&
+        !this.webContextMenuPresentation.state.visible && this.pendingDownloadPrompt === undefined) {
+        BrowserPopupPermissionPrompt({
+          state: this.popupPrompt,
+          viewportWidth: this.rootViewportWidth,
+          minimumTop: this.resolveStoredEffectiveTopChromeInsetVp(),
+          placement: this.bottomPromptPlacement(),
+          onAction: (id, action): void => {
+            void this.popupPermissions.respond(id, action);
+          }
+        })
+      }
 
       if (this.buildTopFloatingPromptHostState().mounted) {
         this.buildTopFloatingPromptHost()
@@ -7559,6 +7591,7 @@ struct BrowserShellPage {
   private reconcileShellTabPresentation(): void {
     this.webContextMenuCoordinator?.handleActiveTabChanged(this.activeTabId);
     if (this.viewportTabId !== this.activeTabId) {
+      this.popupPermissions?.reset();
       this.viewportTabId = this.activeTabId;
       this.splitAddressBarImmersionScrollCoordinator.reset();
     }
@@ -7753,10 +7786,26 @@ struct BrowserShellPage {
   }
 
   private resolveTopFloatingPromptFrame(): BrowserTopFloatingPromptFrame {
+    const state = this.buildTopFloatingPromptHostState();
     return resolveBrowserTopFloatingPromptFrame(
-      this.buildTopFloatingPromptHostState(),
-      this.rootViewportWidth
+      state,
+      this.rootViewportWidth,
+      state.activeKind === 'external_navigation' ? this.bottomPromptPlacement() : undefined
     );
+  }
+
+  private bottomPromptPlacement(): ExternalNavigationPromptPlacement {
+    return {
+      viewportHeightVp: this.rootViewportHeight,
+      safeBottomVp: this.homeBottomSafeInsetVp,
+      keyboardVp: this.rootKeyboardInsetVp,
+      reservedBottomVp: this.webViewportPresentation.reservedBottomInsetPx,
+      toolbarOverlapVp: resolveWebToolbarClearanceVp({
+        overlayActive: this.isFloatingWebToolbarOverlayActive(),
+        viewportReserved: false,
+        bottomLiftVp: this.resolveCockpitFloatingChromeBottomLiftVp() + this.rootAddressKeyboardOverlayInsetVp
+      })
+    };
   }
 
   private buildTopFloatingPromptHostState(): BrowserTopFloatingPromptHostState {
@@ -12878,6 +12927,7 @@ struct BrowserShellPage {
         this.browserWebToolbarClearanceCoordinator.apply(tabId, true);
       },
       onPageBegin: (tabId: string, event: OnPageBeginEvent) => {
+        this.popupPermissions.reset(tabId);
         this.webContextMenuCoordinator.handleDocumentBegin(tabId);
         this.browserTabSwitchCoordinator.applyTabAudioPolicy(tabId,
           sharedPreferencesRepository.getPreferences().general.privateModeAutoMuteEnabled === true, true);
@@ -13086,6 +13136,7 @@ struct BrowserShellPage {
     syncBrowserThemeAppStorage();
     this.browserTabHomeCoordinator.refreshAppearance();
     if (!wasShowingHomePage && state.showHomePage) {
+      this.popupPermissions.reset();
       this.browserHomePresentationSessionCoordinator.handleHomeBecameVisible();
     }
     const shouldForceErrorSurface = this.browserWebLoadFailureSurfaceCoordinator.shouldShow(this.activeTabId);
@@ -13407,6 +13458,15 @@ struct BrowserShellPage {
     this.cancelRootBottomPanelAddressFocusBackdropTransition();
     this.rootBottomAddressPanelDetent = detent;
     this.syncBottomPanelStatusBarStyle();
+  }
+
+  private resolveLiveDocumentUrl(tabId: string): string {
+    try {
+      const controller = this.browserRuntimeLifecyclePort.resolveController(tabId);
+      return controller === undefined ? '' : (controller.getUrl() ?? '').trim();
+    } catch (_error) {
+      return '';
+    }
   }
 
   private isWebPageVisible(): boolean {

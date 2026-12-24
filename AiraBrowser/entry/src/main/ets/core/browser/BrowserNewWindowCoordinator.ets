@@ -1,5 +1,5 @@
 import { BrowserCreateTabOptions, BrowserTabState } from '../tabs/TabManager';
-import { BrowserDataBoundaryInput } from '../../common/models/BrowserModels';
+import { BrowserDataBoundaryInput, SitePermissionRule } from '../../common/models/BrowserModels';
 import { WebRuntimeBridge } from '../web/WebRuntimeBridge';
 import {
   BrowserNewWindowPolicyDecision,
@@ -26,6 +26,7 @@ export interface BrowserNewWindowRequest {
   targetUrl: string;
   isAlert: boolean;
   isUserTrigger: boolean;
+  popupRule?: SitePermissionRule;
   hasRecentAction: boolean;
   createOptions: BrowserCreateTabOptions;
   deviceFormFactorInput?: BrowserDeviceFormFactorInput;
@@ -57,9 +58,9 @@ export class BrowserNewWindowCoordinator {
     const decision = this.policyService.buildDecision({
       targetUrl: request.targetUrl,
       isAlert: request.isAlert,
-      isUserTriggered: request.isUserTrigger ||
-        request.hasRecentAction ||
-        this.isTrustedGoogleIdentityPopupContinuation(request),
+      isUserTriggered: request.isUserTrigger || (request.popupRule !== 'block' &&
+        (request.hasRecentAction || this.isTrustedGoogleIdentityPopupContinuation(request))),
+      popupAllowed: request.popupRule === 'allow',
       deviceFormFactorProfile: deviceFormFactorProfile
     }, webRuntimeBridge);
     return this.toPlan(request, decision);

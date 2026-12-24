@@ -4,6 +4,7 @@ import {
   DesktopWebEntryRecord,
   DesktopWebEntrySettings,
   DesktopWebEntryUpsertInput,
+  WebAppLaunchTarget,
   buildDesktopWebEntryRecord,
   normalizeDesktopWebEntryInstallState,
   normalizeDesktopWebEntrySettings
@@ -76,6 +77,7 @@ export class WebAppInstallRepository {
       title: record.title,
       iconPath: record.iconPath,
       launchUrl: record.launchUrl,
+      launchRevision: record.launchRevision,
       currentUrl: record.currentUrl,
       origin: record.origin,
       manifestUrl: record.manifestUrl,
@@ -92,7 +94,50 @@ export class WebAppInstallRepository {
     return next;
   }
 
-  async updateCurrentUrl(shortcutId: string, currentUrl: string): Promise<DesktopWebEntryRecord | undefined> {
+  async updateLaunchUrl(
+    shortcutId: string,
+    expectedLaunchUrl: string,
+    target: WebAppLaunchTarget
+  ): Promise<DesktopWebEntryRecord | undefined> {
+    const store = await this.getStore();
+    const cache = await this.ensureLoaded();
+    const record = cache[shortcutId];
+    if (store === undefined || record?.installState !== 'installed' || record.launchUrl !== expectedLaunchUrl) {
+      return undefined;
+    }
+    // Retain the pinned ID and user settings. Move the resume location with the launch address.
+    const next = this.mergeRecord(record, {
+      shortcutId: shortcutId,
+      title: record.title,
+      iconPath: record.iconPath,
+      launchUrl: target.launchUrl,
+      currentUrl: target.launchUrl,
+      origin: target.origin,
+      scope: target.scope,
+      manifestUrl: target.manifestUrl,
+      display: target.display,
+      themeColor: target.themeColor,
+      backgroundColor: target.backgroundColor
+    }, Date.now());
+    next.launchRevision = (record.launchRevision ?? 0) + 1;
+    cache[shortcutId] = next;
+    try {
+      await this.persist(cache);
+      return next;
+    } catch (_error) {
+      if (cache[shortcutId] === next) {
+        cache[shortcutId] = record;
+      }
+      return undefined;
+    }
+  }
+
+  async updateCurrentUrl(
+    shortcutId: string,
+    currentUrl: string,
+    expectedLaunchUrl: string,
+    expectedLaunchRevision: number = 0
+  ): Promise<DesktopWebEntryRecord | undefined> {
     const normalizedShortcutId = shortcutId.trim();
     const normalizedCurrentUrl = currentUrl.trim();
     if (normalizedShortcutId.length === 0 || normalizedCurrentUrl.length === 0) {
@@ -100,7 +145,8 @@ export class WebAppInstallRepository {
     }
     const cache = await this.ensureLoaded();
     const record = cache[normalizedShortcutId];
-    if (record === undefined) {
+    if (record === undefined || record.launchUrl !== expectedLaunchUrl ||
+      (record.launchRevision ?? 0) !== expectedLaunchRevision) {
       return undefined;
     }
     const next: DesktopWebEntryRecord = {
@@ -109,6 +155,7 @@ export class WebAppInstallRepository {
       title: record.title,
       iconPath: record.iconPath,
       launchUrl: record.launchUrl,
+      launchRevision: record.launchRevision,
       currentUrl: normalizedCurrentUrl,
       origin: record.origin,
       manifestUrl: record.manifestUrl,
@@ -176,14 +223,15 @@ export class WebAppInstallRepository {
       installState: input.installState ?? existing.installState,
       title: input.title.length > 0 ? input.title : existing.title,
       iconPath: input.iconPath.length > 0 ? input.iconPath : existing.iconPath,
+      launchRevision: existing.launchRevision,
       launchUrl: input.launchUrl.length > 0 ? input.launchUrl : existing.launchUrl,
       currentUrl: input.currentUrl.length > 0 ? input.currentUrl : existing.currentUrl,
       origin: input.origin.length > 0 ? input.origin : existing.origin,
-      manifestUrl: (input.manifestUrl ?? '').length > 0 ? (input.manifestUrl ?? '') : existing.manifestUrl,
-      scope: (input.scope ?? '').length > 0 ? (input.scope ?? '') : existing.scope,
-      display: (input.display ?? '').length > 0 ? (input.display ?? '') : existing.display,
-      themeColor: (input.themeColor ?? '').length > 0 ? (input.themeColor ?? '') : existing.themeColor,
-      backgroundColor: (input.backgroundColor ?? '').length > 0 ? (input.backgroundColor ?? '') : existing.backgroundColor,
+      manifestUrl: input.manifestUrl ?? existing.manifestUrl,
+      scope: input.scope ?? existing.scope,
+      display: input.display ?? existing.display,
+      themeColor: input.themeColor ?? existing.themeColor,
+      backgroundColor: input.backgroundColor ?? existing.backgroundColor,
       settings: input.settings !== undefined ? normalizeDesktopWebEntrySettings(input.settings) :
         normalizeDesktopWebEntrySettings(existing.settings),
       createdAt: existing.createdAt,
@@ -233,6 +281,7 @@ export class WebAppInstallRepository {
           title: String(record.title ?? ''),
           iconPath: String(record.iconPath ?? ''),
           launchUrl: String(record.launchUrl ?? ''),
+          launchRevision: Number(record.launchRevision ?? 0),
           currentUrl: String(record.currentUrl ?? ''),
           origin: String(record.origin ?? ''),
           manifestUrl: String(record.manifestUrl ?? ''),

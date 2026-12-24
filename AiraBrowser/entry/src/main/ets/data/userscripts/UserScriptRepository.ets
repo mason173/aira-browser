@@ -1,6 +1,8 @@
 import { preferences } from '@kit.ArkData';
 import { UserScriptPackageStorage } from './UserScriptPackageStorage';
+import { UserScriptValueStateStore } from './UserScriptValueStateStore';
 import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
+import { resolveAppResourceText } from '../../core/resources/AppResourceText';
 import {
   cloneInstalledUserScriptState,
   InstalledUserScriptState,
@@ -25,6 +27,8 @@ interface UserScriptStartupHint {
 }
 
 export class UserScriptRepository {
+  private readonly valueStore: UserScriptValueStateStore;
+  private removingScriptId: string = '';
   private packageStorage: UserScriptPackageStorage = new UserScriptPackageStorage();
   private mutationQueue: Promise<void> = Promise.resolve();
   private capabilityContract: UserScriptCapabilityContractService = new UserScriptCapabilityContractService();
@@ -35,11 +39,27 @@ export class UserScriptRepository {
   private startupStorePromise?: Promise<preferences.Preferences>;
   private initializationPromise?: Promise<void>;
   private initialized: boolean = false;
+  private packageRevision: number = 0;
   private settings: UserScriptSettings = {
     scripts: [],
     autoUpdateEnabled: false,
     updatedAt: 0
   };
+
+  constructor(valueStore: UserScriptValueStateStore) {
+    this.valueStore = valueStore;
+  }
+
+  isRemovingScript(scriptId: string): boolean {
+    return this.removingScriptId === scriptId;
+  }
+
+  // Only committed package lists can validate a preview. Multiple writes in
+  // one millisecond still represent distinct lists.
+  getPackageRevision(): number {
+    return this.initialized ? this.packageRevision : 0;
+  }
+
   async initialize(): Promise<UserScriptSettings> {
     if (this.initialized) {
       return this.getSettings();
@@ -83,11 +103,14 @@ export class UserScriptRepository {
       this.settings = this.normalizeSettings(undefined);
       await this.persistSettings(this.settings);
     } else {
-      const loaded = await this.packageStorage.read(rawSettings);
+      const loaded = await this.packageStorage.read(rawSettings,
+        (id: string): Promise<boolean> => this.valueStore.recoverPackageRemoval(id),
+        (serialized: string): void => this.writeIndex(store, serialized));
       this.validateSettings(loaded);
       this.settings = this.normalizeSettings(loaded);
       this.packageStorage.acceptLoaded(this.settings);
       if (this.packageStorage.usesSplitLayout()) {
+        this.packageRevision += 1;
         await this.refreshStartupHint();
       } else {
         await this.persistSettings(this.settings);
@@ -113,11 +136,23 @@ export class UserScriptRepository {
     return record === undefined ? undefined : cloneInstalledUserScriptState(record);
   }
 
-  async saveInstalledState(state: InstalledUserScriptState): Promise<UserScriptSettings> {
+  async saveInstalledState(
+    state: InstalledUserScriptState,
+    expected?: InstalledUserScriptState
+  ): Promise<UserScriptSettings> {
     await this.initialize();
     return this.enqueueMutation(async (): Promise<UserScriptSettings> => {
       const now = Date.now();
       const nextState = cloneInstalledUserScriptState(state);
+      if (expected !== undefined) {
+        // Downloads, dependency resolution and GM initialization can span an edit
+        // in another window. Check inside the queue, just before writing the index.
+        const current = this.settings.scripts.find((script: InstalledUserScriptState) => script.id === state.id);
+        if (current === undefined || current.source !== expected.source || current.updatedAt !== expected.updatedAt) {
+          throw new Error(resolveAppResourceText($r('app.string.user_script_edit_stale')));
+        }
+        nextState.lastCheckedAt = Math.max(current.lastCheckedAt, nextState.lastCheckedAt);
+      }
       const nextScripts = this.settings.scripts
         .filter((script: InstalledUserScriptState) => script.id !== nextState.id)
         .concat(nextState)
@@ -147,12 +182,47 @@ export class UserScriptRepository {
   async deleteScript(scriptId: string): Promise<UserScriptSettings> {
     await this.initialize();
     return this.enqueueMutation(async (): Promise<UserScriptSettings> => {
-      const deletedAt = Date.now();
-      return this.persistSettings({
+      if (!this.settings.scripts.some((script: InstalledUserScriptState): boolean => script.id === scriptId)) {
+        return this.getSettings();
+      }
+      await this.valueStore.initialize();
+      const store = await this.getStore();
+      const startup = await this.getStartupStore();
+      const next: UserScriptSettings = {
         scripts: this.settings.scripts.filter((script: InstalledUserScriptState) => script.id !== scriptId),
         autoUpdateEnabled: this.settings.autoUpdateEnabled,
-        updatedAt: deletedAt
-      });
+        updatedAt: Date.now()
+      };
+      const intent = await this.packageStorage.prepare(this.settings, scriptId);
+      const prepared = await this.packageStorage.prepare(next);
+      const previous = String(store.getSync(USER_SCRIPT_SETTINGS_KEY, ''));
+      this.writeStartupHint(startup);
+      // Until the manifest acknowledges removal, the old package and its payload
+      // are recoverable. The intent also makes a crash after that ACK replayable.
+      this.writeIndex(store, intent.serialized);
+      this.removingScriptId = scriptId;
+      try {
+        await this.valueStore.deletePackageValues(scriptId);
+      } catch (error) {
+        this.writeIndex(store, previous);
+        if (error instanceof Error) {
+          throw error;
+        }
+        throw new Error('userscript-value-deletion-failed');
+      } finally {
+        this.removingScriptId = '';
+      }
+      try {
+        this.writeIndex(store, prepared.serialized);
+      } catch (_error) {
+        // The manifest is already committed. The durable intent is equivalent
+        // to the new index and will be folded into it on reopen or next write.
+      }
+      this.packageStorage.acceptCommitted(prepared);
+      this.settings = next;
+      this.packageRevision += 1;
+      await this.refreshStartupHint();
+      return this.getSettings();
     });
   }
 
@@ -384,27 +454,31 @@ export class UserScriptRepository {
     // enabled script behind an old all-disabled hint.
     this.writeStartupHint(startupStore);
     const prepared = await this.packageStorage.prepare(nextSettings);
-    const previous = String(store.getSync(USER_SCRIPT_SETTINGS_KEY, ''));
-    try {
-      store.putSync(USER_SCRIPT_SETTINGS_KEY, prepared.serialized);
-      store.flushSync();
-    } catch (error) {
-      // Preferences caches putSync before flush. Keep a failed commit out of later
-      // operations in this process; unpublished immutable files remain recoverable.
-      store.putSync(USER_SCRIPT_SETTINGS_KEY, previous);
-      if (error instanceof Error) {
-        throw error;
-      }
-      throw new Error('User script package index persistence failed.');
-    }
+    this.writeIndex(store, prepared.serialized);
     this.packageStorage.acceptCommitted(prepared);
     this.settings = nextSettings;
+    this.packageRevision += 1;
     try {
       this.writeStartupHint(startupStore, nextSettings);
     } catch (_error) {
       // The payload is already committed and the durable hint remains unknown.
     }
     return this.getSettings();
+  }
+
+  private writeIndex(store: preferences.Preferences, serialized: string): void {
+    const previous = String(store.getSync(USER_SCRIPT_SETTINGS_KEY, ''));
+    try {
+      store.putSync(USER_SCRIPT_SETTINGS_KEY, serialized);
+      store.flushSync();
+    } catch (error) {
+      // Roll back the cached put as well as the in-memory package list.
+      store.putSync(USER_SCRIPT_SETTINGS_KEY, previous);
+      if (error instanceof Error) {
+        throw error;
+      }
+      throw new Error('User script package index persistence failed.');
+    }
   }
 
   private async refreshStartupHint(): Promise<void> {

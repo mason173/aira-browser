@@ -164,7 +164,7 @@ export class SettingsSitePermissionsCoordinator {
       kind: kind,
       title: this.getDefaultPageTitle(kind),
       selectedRule: this.getDefaultRule(defaults, kind),
-      options: this.capabilityCatalog.buildDefaultPermissionOptions()
+      options: kind === 'popup' ? [] : this.capabilityCatalog.buildDefaultPermissionOptions()
     };
   }
 
@@ -173,7 +173,8 @@ export class SettingsSitePermissionsCoordinator {
     rule: SitePermissionRule,
     boundary: SettingsSitePermissionsBoundary
   ): Promise<SitePermissionDefaultSettings> {
-    if (!this.canWriteDevicePreference(boundary)) {
+    if (!this.capabilityCatalog.getDevicePermissionDefinition(kind).canSetDefault ||
+      !this.canWriteDevicePreference(boundary)) {
       throw new Error('Site permission default write privacy effect was not allowed.');
     }
     const currentDefaults = this.preferencesRepository.getPreferences().sitePermissionDefaults;
@@ -282,6 +283,9 @@ export class SettingsSitePermissionsCoordinator {
     }
     if (kind === 'sensor') {
       return defaults.sensor;
+    }
+    if (kind === 'popup') {
+      return 'ask';
     }
     return defaults.clipboard;
   }

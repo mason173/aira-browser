@@ -4,6 +4,8 @@ export interface UserScriptExecutionReport {
   scriptId: string;
   success: boolean;
   errorMessage: string;
+  /** Set only by the native submitter when the page did not return a report. */
+  submissionFailure?: 'independent_no_report' | 'batch_no_report';
   /** Best-effort page-side execution duration used only for performance diagnostics. */
   durationMs?: number;
 }

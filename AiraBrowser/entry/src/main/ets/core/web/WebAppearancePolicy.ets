@@ -60,9 +60,10 @@ export function resolveWebContentAppearance(
   backgroundColor: string,
   siteDisabled: boolean = false
 ): WebAppearancePolicy {
-  const preferDark = mode === 'dark' && forceDarkEnabled;
   return createWebAppearancePolicy(
-    preferDark ? WebDarkMode.On : WebDarkMode.Off, !siteDisabled, backgroundColor
+    mode === 'dark' ? WebDarkMode.On : WebDarkMode.Off,
+    forceDarkEnabled && !siteDisabled,
+    backgroundColor
   );
 }
 

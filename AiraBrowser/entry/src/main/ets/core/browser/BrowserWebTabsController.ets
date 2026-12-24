@@ -179,11 +179,18 @@ export class BrowserWebTabsController {
     });
 
     const previousOrder = this.orderedTabIds.join(',');
-    this.orderedTabIds = nextOrderedTabIds;
-    const nextOrder = this.orderedTabIds.join(',');
+    const nextOrder = nextOrderedTabIds.join(',');
     if (previousOrder !== nextOrder) {
+      // A superseded popup can close before a page is built. Drop its already-answered
+      // event even when there is no page controller to prune.
+      this.orderedTabIds.forEach((tabId: string) => {
+        if (!retainedTabIds[tabId] && this.windowOpenApplicationCoordinator.wasStoredEventClaimed(tabId)) {
+          this.windowOpenApplicationCoordinator.takeStoredEventForPageController(tabId);
+        }
+      });
       host.recordRuntimeEvent('web_tabs_page_reordered', `order=${nextOrder}`, activeTabId);
     }
+    this.orderedTabIds = nextOrderedTabIds;
 
     const previousActiveTabId = this.activeTabIdState;
     this.activeTabIdState = normalizedActiveTabId;

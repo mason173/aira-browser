@@ -27,6 +27,13 @@ export interface TabReuseResult {
   reason: TabReuseMatchReason;
 }
 
+export function desktopWebEntryLaunchKey(id: string, revision: number): string {
+  if (id.length === 0) {
+    return '';
+  }
+  return revision > 0 ? `desktop_web_entry:${id}:${revision}` : `desktop_web_entry:${id}`;
+}
+
 export class TabReusePolicyService {
   findReusableTab(tabs: BrowserTabState[], request: TabReuseRequest): TabReuseResult {
     const normalizedTarget = this.normalizeComparableUrl(request.targetUrl);
@@ -72,14 +79,18 @@ export class TabReusePolicyService {
     };
   }
 
-  buildDesktopWebEntryLaunchContext(shortcutId: string, sourceUrl: string): TabLaunchContext {
+  buildDesktopWebEntryLaunchContext(
+    shortcutId: string,
+    sourceUrl: string,
+    revision: number = 0
+  ): TabLaunchContext {
     const sourceId = shortcutId.trim();
     const normalizedUrl = normalizeUrl(sourceUrl).trim();
     return {
       sourceType: sourceId.length > 0 ? 'desktop_web_entry' : '',
       sourceId: sourceId,
       sourceUrl: normalizedUrl,
-      key: sourceId.length > 0 ? `desktop_web_entry:${sourceId}` : ''
+      key: desktopWebEntryLaunchKey(sourceId, revision)
     };
   }
 

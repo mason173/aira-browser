@@ -213,8 +213,32 @@
       "value": "可添加到桌面的网页快捷方式数量因设备和系统版本而异。"
     },
     {
-      "name": "settings_web_apps_display",
-      "value": "显示"
+      "name": "settings_web_apps_startup",
+      "value": "启动设置"
+    },
+    {
+      "name": "settings_web_app_launch_url",
+      "value": "启动网址"
+    },
+    {
+      "name": "settings_web_app_url_edit",
+      "value": "编辑启动网址"
+    },
+    {
+      "name": "settings_web_app_url_restore",
+      "value": "还原网址"
+    },
+    {
+      "name": "settings_web_app_url_hint",
+      "value": "下次从桌面打开时生效。"
+    },
+    {
+      "name": "settings_web_app_url_site",
+      "value": "将使用 %1$s 的网站权限设置。"
+    },
+    {
+      "name": "settings_web_app_url_invalid",
+      "value": "请输入有效的 HTTP 或 HTTPS 网址。"
     },
     {
       "name": "settings_web_apps_fullscreen",
@@ -5050,7 +5074,7 @@
     },
     {
       "name": "settings_web_app_install_title",
-      "value": "安装网页"
+      "value": "安装网页应用"
     },
     {
       "name": "settings_web_app_install_change_icon",
@@ -5078,7 +5102,7 @@
     },
     {
       "name": "settings_web_app_install_confirm",
-      "value": "安装"
+      "value": "添加到桌面"
     },
     {
       "name": "settings_web_app_install_cancel",
@@ -7949,6 +7973,10 @@
       "value": "missing_controller · Web 控制器不可用"
     },
     {
+      "name": "user_script_reason_execution_cooldown",
+      "value": "连续未收到执行结果，稍后打开新页面时会自动重试"
+    },
+    {
       "name": "user_script_reason_grant_denied",
       "value": "grant-denied · 脚本未获得该 GM 能力授权"
     },
@@ -8353,6 +8381,106 @@
       "value": "从文件导入"
     },
     {
+      "name": "user_script_edit_code",
+      "value": "编辑代码"
+    },
+    {
+      "name": "user_script_edit_review",
+      "value": "查看修改"
+    },
+    {
+      "name": "user_script_edit_preview",
+      "value": "确认修改"
+    },
+    {
+      "name": "user_script_edit_update_note",
+      "value": "保存后将保留脚本数据和启用状态。以后安装脚本更新会覆盖本地修改。"
+    },
+    {
+      "name": "user_script_edit_saving",
+      "value": "正在保存…"
+    },
+    {
+      "name": "user_script_edit_saved",
+      "value": "代码已保存，刷新网页后生效。"
+    },
+    {
+      "name": "user_script_edit_identity_conflict",
+      "value": "修改后的脚本与另一个已安装的脚本冲突。请检查脚本名称和命名空间。"
+    },
+    {
+      "name": "user_script_edit_stale",
+      "value": "脚本已被修改或删除，请重新打开编辑器。"
+    },
+    {
+      "name": "user_script_edit_discard_title",
+      "value": "放弃修改？"
+    },
+    {
+      "name": "user_script_edit_discard_message",
+      "value": "退出后，未保存的代码将丢失。"
+    },
+    {
+      "name": "user_script_edit_continue",
+      "value": "继续编辑"
+    },
+    {
+      "name": "user_script_edit_discard",
+      "value": "放弃修改"
+    },
+    {
+      "name": "user_script_code_search",
+      "value": "查找代码"
+    },
+    {
+      "name": "user_script_code_not_found",
+      "value": "未找到匹配内容"
+    },
+    {
+      "name": "user_script_code_previous",
+      "value": "上一段"
+    },
+    {
+      "name": "user_script_code_next",
+      "value": "下一段"
+    },
+    {
+      "name": "user_script_code_previous_match",
+      "value": "上一个匹配项"
+    },
+    {
+      "name": "user_script_code_goto",
+      "value": "跳转行"
+    },
+    {
+      "name": "user_script_code_line_range",
+      "value": "输入行号 (1–%1$d)"
+    },
+    {
+      "name": "user_script_code_position",
+      "value": "第 %1$d 行，列 %2$d"
+    },
+    {
+      "name": "user_script_code_total_lines",
+      "value": "共 %1$d 行"
+    },
+    {
+      "name": "user_script_code_wrap",
+      "value": "换行"
+    },
+    {
+      "name": "user_script_code_highlight",
+      "value": "高亮"
+    },
+    {
+      "name": "user_script_code_unsaved",
+      "value": "未保存"
+    },
+    {
+      "name": "user_script_code_next_match",
+      "value": "下一个匹配项"
+    },
+    {
       "name": "user_script_edit_source",
       "value": "编辑或粘贴源码"
     },
@@ -8711,6 +8839,34 @@
     {
       "name": "settings_site_capability_clipboard",
       "value": "剪贴板"
+    },
+    {
+      "name": "settings_site_capability_popup",
+      "value": "弹出窗口和重定向"
+    },
+    {
+      "name": "settings_site_popup_rule_ask",
+      "value": "拦截并提示"
+    },
+    {
+      "name": "settings_site_popup_rule_allow",
+      "value": "始终允许"
+    },
+    {
+      "name": "settings_site_popup_rule_block",
+      "value": "始终拦截"
+    },
+    {
+      "name": "settings_site_popup_desc_ask",
+      "value": "默认拦截此网站的自动弹窗，并提示你选择是否打开。"
+    },
+    {
+      "name": "settings_site_popup_desc_allow",
+      "value": "允许此网站自动打开新窗口。"
+    },
+    {
+      "name": "settings_site_popup_desc_block",
+      "value": "静默拦截此网站的自动弹窗。你点击的链接仍可打开。"
     },
     {
       "name": "settings_site_capability_sensor",
@@ -14174,7 +14330,7 @@
     },
     {
       "name": "user_script_dep_require_unsupported",
-      "value": "忽略不支持的 @require：%1$s"
+      "value": "不支持此 @require 地址：%1$s"
     },
     {
       "name": "user_script_dep_require_failed",
@@ -14182,7 +14338,7 @@
     },
     {
       "name": "user_script_dep_require_limit",
-      "value": "@require 超过 %1$s 个，已忽略后续依赖。"
+      "value": "脚本最多可声明 %1$s 个 @require 依赖。"
     },
     {
       "name": "user_script_dep_resource_unsupported",
@@ -22925,6 +23081,14 @@
       "value": "请求打开%1$s。"
     },
     {
+      "name": "external_nav_prompt_title",
+      "value": "此网站请求打开 App"
+    },
+    {
+      "name": "external_nav_appgallery",
+      "value": "应用市场"
+    },
+    {
       "name": "external_nav_open_title",
       "value": "打开其他应用"
     },
@@ -23099,6 +23263,38 @@
     {
       "name": "web_runtime_external_resource",
       "value": "尝试处理外部资源：%1$s"
+    },
+    {
+      "name": "popup_prompt_title",
+      "value": "已拦截弹窗，允许后请在网页上重试"
+    },
+    {
+      "name": "popup_prompt_dismiss",
+      "value": "继续拦截"
+    },
+    {
+      "name": "popup_prompt_once",
+      "value": "允许一次"
+    },
+    {
+      "name": "popup_prompt_always",
+      "value": "始终允许"
+    },
+    {
+      "name": "popup_prompt_session",
+      "value": "本次会话允许"
+    },
+    {
+      "name": "popup_retry_once",
+      "value": "已允许一次，请在原网页上重试"
+    },
+    {
+      "name": "popup_retry_site",
+      "value": "已允许本站弹窗，请在原网页上重试"
+    },
+    {
+      "name": "popup_blocked_notice",
+      "value": "已拦截弹窗"
     },
     {
       "name": "web_runtime_popup_opened",

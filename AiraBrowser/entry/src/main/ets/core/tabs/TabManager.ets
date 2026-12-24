@@ -394,7 +394,7 @@ export class TabManager implements BrowserTabManagerPort {
     };
   }
 
-  private insertCreatedTab(
+  insertCreatedTab(
     tabs: BrowserTabState[],
     tab: BrowserTabState,
     insertAfterTabId: string | undefined

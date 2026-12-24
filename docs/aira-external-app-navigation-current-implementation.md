@@ -14,7 +14,7 @@ Aira 现在把“网页请求打开 App”做成一条 **browser-first external 
 - 如果 URL scheme 是 ArkWeb 可加载的 `http` / `https` / `file` / `about` / `data` / `blob` / `javascript`，默认继续在 WebView 内加载，不走外部 App 打开。
 - 只有 WebView 不支持的 scheme，例如 `quark://`、`baiduboxapp://`、`bilibili://`、`mailto:`、`tel:` 一类，才进入外部应用策略。
 - 进入外部策略后，会经过主框架、页面/窗口可见性、用户手势或近期用户动作、重复提示抑制、用户取消后的短期静默、全局/站点策略这些门禁。
-- 默认策略是 `ask`：用户触发时显示顶部 InfoBar；没有用户触发时静默拒绝或消费加载。
+- 默认策略为 `ask`。用户触发时显示底部 InfoBar，没有用户触发时静默拒绝或消费加载。
 - 真正打开外部应用时，Aira 目前调用的是 `UIAbilityContext.openLink(url)`，不做华为浏览器那种 `queryAbilityInfo -> 目标 bundle 信息 -> App 图标/Ability 启动` 的完整目标 App 解析。
 
 所以用户看到的“已阻止子框架自动打开外部应用。”，在 Aira 里不是权限弹窗，而是 `BrowserUnifiedLinkLogic` 对 **subframe deeplink / external protocol launch** 的安全拦截。普通网页 URL 仍然优先留在浏览器里。
@@ -180,14 +180,14 @@ siteRules: []
 - `allow`：如果用户触发，直接 `open_external`；如果不是用户触发，仍静默阻止网页自动打开。
 - `ask`：用户触发时显示 InfoBar；短时间重复或用户刚取消过，则静默抑制。
 
-App 名称当前主要由 scheme 推断：
+策略层主要根据 scheme 推断默认应用名。
 
 - `baiduboxapp` -> `百度 App`
 - `bilibili` -> `哔哩哔哩 App`
 - 其他非空 scheme -> `${scheme} 应用`
 - 无法识别 -> `其他应用`
 
-这说明 Aira 目前没有真实查询目标 App 的 bundle 名、应用名和图标。提示里的 App 名是 scheme 级推断。
+提示层还会匹配内置应用资料，例如 `store://appgallery.huawei.com/` 对应“应用市场”。这些信息不代表应用已安装。
 
 ## 决策副作用
 
@@ -215,40 +215,16 @@ ExternalNavigationPolicyService.openExternalLink(...)
 
 ## InfoBar 和图标链路
 
-外跳提示由 subordinate `BrowserExternalNavigationInfoBarApplicationCoordinator` 创建；它自己持有
-`BrowserInfoBarQueue` 和 canonical prompt state，再把不可变 state 发布给页面一级 `@State`。
+`BrowserExternalNavigationInfoBarApplicationCoordinator` 持有提示队列和当前状态。外跳请求沿用共享提示队列的优先级，在网页底部显示“此网站请求打开 App”，第二行显示目标应用名。卡片使用当前主题的实心浮层底色，避让系统手势区、底部工具栏和键盘。其他提示仍在顶部。
 
-提示文案来自 `ExternalNavigationPromptViewModel`：
+点“打开”才会交给系统处理。点关闭按钮、下滑或按返回键都会取消并短时抑制重复请求。3 秒超时仅收起卡片。切换标签或离开发起页面后，原有请求失效。
 
-- title：`此网站请求打开 ${appName}`
-- subtitle：`${originLabel} 想切换到其他应用`
+`ExternalNavigationPromptViewModel` 根据目标链接匹配内置的应用资料。应用市场等已识别的目标复用 `AppIconResources.externalAppSearch` 的图标。匹配只影响展示，不查询安装列表，也不改变外跳策略或实际跳转地址。
 
-图标链路是站点图标，不是目标 App 图标：
+其余目标沿用来源网站图标。
 
-```text
-current origin
-  -> SiteIconService.getMemoryIconUri(origin)
-  -> prompt state iconUri
-  -> shell.readPromptPresentationContext(tabId) 取 source page URL 和当前 tab preview favicon PixelMap
-  -> SiteIconService.getCachedIconUri(origin) 异步补 cached iconUri
-  -> BrowserExternalNavigationPromptCard
-  -> BrowserTopPromptIcon
-  -> SiteIconView
-     -> iconUri
-     -> iconPixelMap
-     -> fallbackLabel 首字母
-```
-
-这里正好复用了书签、历史、最近关闭、离线页面等列表用的 `SiteIconService` / `WebsiteIconView` / `SiteIconView` 体系。
-
-因此，Aira 当前合理的兜底顺序应该是：
-
-1. 当前 tab 的 ArkWeb favicon PixelMap
-2. `SiteIconService` memory cache icon URI
-3. `SiteIconService` disk cache icon URI
-4. `BrowserTopPromptIcon` / `SiteIconView` 的站点首字母 fallback
-
-当前代码已经按这个方向串了：`BrowserExternalNavigationInfoBarApplicationCoordinator` 会传 `iconUri` 和 `favicon`，`BrowserExternalNavigationPromptCard` 经 `BrowserTopPromptIcon` 复用 `SiteIconView`，在 URI 不可用或加载失败时落到 PixelMap 或首字母。也就是说，外跳提示不应该出现完全空白的 icon slot；如果真实设备上空白，优先查的是 prompt state 是否传入了空 `originLabel/appName` 或 `BrowserTopPromptIcon/SiteIconView` 的 fallback 绘制条件，而不是另起一套图标系统。
+1. `SiteIconService` 提供内存缓存的图标 URI，并异步补充磁盘缓存。
+2. `BrowserTopPromptIcon` 通过 `SiteIconView` 展示图标。URI 不可用时回退到当前标签的 favicon，再回退到站点首字母。
 
 ## Favicon 如何进入统一缓存
 
@@ -299,7 +275,7 @@ Aira 有两类设置入口：
 
 - 华为侧同时处理 `http(s)` AppLinking 和 Deeplink；Aira 当前更保守，普通 `http(s)` 留在 WebView。
 - 华为侧有 `queryAbilityInfo`、bundle resource info、白名单、fallback URL、AppGallery/market fallback 等更完整的系统能力链路；Aira 当前主要依赖 `context.openLink(url)`。
-- 华为侧外跳提示更偏目标 App 图标；Aira 当前提示更偏发起网站图标，因为还不知道目标 App bundle。
+- Aira 根据内置资料展示已识别应用的图标，未识别时使用发起网站的图标。
 - 华为侧有更强的 AppLinking 白名单/预渲染延后/Ability 查询路径；Aira 当前的重点是非 Web scheme 的安全拦截和用户确认。
 
 ## 对当前问题的解释
@@ -312,11 +288,7 @@ Aira 有两类设置入口：
 - 如果后续同样的外跳由 iframe/subframe、自动脚本、隐藏页、重复触发或没有用户激活触发，Aira 会消费加载并阻止。
 - “已阻止子框架自动打开外部应用。”对应的就是非主框架 deeplink 被拦截。
 
-图标问题则应按当前实现这样理解：
-
-- 这个提示拿不到“夸克 App 图标”是正常的，因为 Aira 目前没有查询目标 App bundle/resource。
-- 但提示不应该空白，因为它应该显示发起网站 favicon 或站点首字母 fallback。
-- 修复方向应该继续走现有 `SiteIconService` / `WebsiteIconView` / `SiteIconView`，不要新建一套外跳图标路径。
+`quark://` 和 `qklink://` 链接使用内置夸克图标，无需读取其他应用的资源。
 
 ## 证据索引
 
@@ -351,8 +323,9 @@ Aira 有两类设置入口：
 | confirm/dismiss side effects | `AiraBrowser/entry/src/main/ets/core/browser/BrowserExternalNavigationInfoBarApplicationCoordinator.ets:115`、`:312` |
 | open failure toast | `AiraBrowser/entry/src/main/ets/core/browser/BrowserExternalNavigationInfoBarApplicationCoordinator.ets:361` |
 | InfoBar queue | `AiraBrowser/entry/src/main/ets/core/browser/BrowserInfoBarQueue.ets:51` |
-| prompt 文案 | `AiraBrowser/entry/src/main/ets/core/browser/ExternalNavigationPromptViewModel.ets:68` |
-| prompt card 使用 BrowserTopPromptIcon | `AiraBrowser/entry/src/main/ets/app/components/browser/BrowserExternalNavigationPromptCard.ets:43` |
+| 提示卡片布局和操作 | `AiraBrowser/entry/src/main/ets/app/components/browser/BrowserExternalNavigationPromptCard.ets:29` |
+| 应用名称和图标匹配 | `AiraBrowser/entry/src/main/ets/core/browser/ExternalNavigationPromptViewModel.ets:69`、`AiraBrowser/entry/src/main/ets/services/search/ExternalAppSearchService.ets:394` |
+| 内置图标和站点图标回退 | `AiraBrowser/entry/src/main/ets/app/components/browser/BrowserExternalNavigationPromptCard.ets:92` |
 | WebsiteIconView 转 SiteIconView | `AiraBrowser/entry/src/main/ets/app/components/common/WebsiteIconView.ets:35` |
 | SiteIconView URI / PixelMap / fallback 三层渲染 | `AiraBrowser/entry/src/main/ets/app/components/common/SiteIconView.ets:29` |
 | SiteIconService memory/cache icon URI | `AiraBrowser/entry/src/main/ets/services/siteicons/SiteIconService.ets:271`、`:306` |
@@ -368,4 +341,4 @@ Aira 有两类设置入口：
 
 - 本文只描述 Aira 当前代码，不代表最终应实现的完整 AppLinking 能力。
 - `context.openLink(url)` 的平台行为细节没有在本文重新查 Huawei 官方文档；华为侧调研已确认浏览器可以在白名单 AppLinking 场景使用 `openLink(... appLinkingOnly)`，但 Aira 当前没有采用这条路径。
-- 如果后续要补目标 App 图标，需要新增 Ability 查询/bundle resource owner；在那之前，外跳提示图标应继续使用站点图标统一链路。
+- 内置图标只标识链接对应的常见应用。系统实际选择的处理应用可能不同。

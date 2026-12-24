@@ -12,6 +12,7 @@ export interface SitePermissionDraftState {
   location: SitePermissionRule;
   sensor: SitePermissionRule;
   clipboard: SitePermissionRule;
+  popup: SitePermissionRule;
 }
 
 export class SiteInteractionLogicService {
@@ -98,7 +99,8 @@ export class SiteInteractionLogicService {
       microphone: draft.microphone,
       location: draft.location,
       sensor: draft.sensor,
-      clipboard: draft.clipboard
+      clipboard: draft.clipboard,
+      popup: draft.popup
     };
     if (kind === 'camera') {
       nextDraft.camera = rule;
@@ -108,6 +110,8 @@ export class SiteInteractionLogicService {
       nextDraft.location = rule;
     } else if (kind === 'sensor') {
       nextDraft.sensor = rule;
+    } else if (kind === 'popup') {
+      nextDraft.popup = rule;
     } else {
       nextDraft.clipboard = rule;
     }
@@ -121,7 +125,8 @@ export class SiteInteractionLogicService {
       microphone: settings.microphone,
       location: settings.location,
       sensor: settings.sensor,
-      clipboard: settings.clipboard
+      clipboard: settings.clipboard,
+      popup: settings.popup
     };
   }
 
@@ -130,6 +135,7 @@ export class SiteInteractionLogicService {
       current.microphone !== saved.microphone ||
       current.location !== saved.location ||
       current.sensor !== saved.sensor ||
-      current.clipboard !== saved.clipboard;
+      current.clipboard !== saved.clipboard ||
+      current.popup !== saved.popup;
   }
 }

@@ -9,6 +9,7 @@ import { isPrivateBoundaryRoute } from '../../../common/utils/RouteParamUtils';
 import { SiteIconView } from '../common/SiteIconView';
 import { SiteCustomizationDetailSections } from '../sitecustomization/SiteCustomizationDetailScreen';
 import {
+  BROWSER_THEME_STORAGE_ACCENT_KEY,
   BROWSER_THEME_STORAGE_DIVIDER_KEY,
   BROWSER_THEME_STORAGE_OUTLINE_KEY,
   BROWSER_THEME_STORAGE_PAGE_BACKGROUND_KEY,
@@ -23,6 +24,7 @@ import { isHdsMaterialAvailable } from '../common/HdsImmersiveMaterialTokens';
 import {
   SettingsFooterText,
   SettingsGroupCard,
+  SettingsGroupDivider,
   SettingsPresentationScrollBody,
   SettingsSection
 } from './SettingsLayout';
@@ -32,6 +34,7 @@ export type WebAppDetailSettingsPresentationMode = 'standalone' | 'embedded';
 
 @Component
 export struct WebAppDetailSettingsScreen {
+  @StorageProp(BROWSER_THEME_STORAGE_ACCENT_KEY) private storedAccentColor: string = '#0A59F7';
   @StorageProp(BROWSER_THEME_STORAGE_DIVIDER_KEY) private storedDividerColor: string = '#E3E8EF';
   @StorageProp(BROWSER_THEME_STORAGE_OUTLINE_KEY) private storedOutlineColor: string = '#26000000';
   @StorageProp(BROWSER_THEME_STORAGE_PAGE_BACKGROUND_KEY) private storedPageBackgroundColor: string = DEFAULT_THEME_PALETTE.light.pageBackground;
@@ -41,6 +44,7 @@ export struct WebAppDetailSettingsScreen {
   @StorageProp(BROWSER_THEME_STORAGE_TEXT_SECONDARY_KEY) private storedSecondaryTextColor: string = '#5F6875';
   @Prop state: WebAppSettingsDetailState = {
     shortcutId: '',
+    launchUrl: '',
     title: resolveAppResourceText($r('app.string.settings_web_apps')),
     subtitle: '',
     iconPath: '',
@@ -77,6 +81,8 @@ export struct WebAppDetailSettingsScreen {
   @Prop presentationMode: WebAppDetailSettingsPresentationMode = 'standalone';
   @Prop desktopPresentation: boolean = false;
   onBack?: () => void;
+  @Prop canEditUrl: boolean = false;
+  onEditUrl?: () => void;
   onDefaultFullscreenChange?: (enabled: boolean) => void;
   onToggleForceDarkDisabled?: (disabled: boolean) => void;
   onTogglePrivateSite?: (enabled: boolean) => void;
@@ -174,7 +180,7 @@ export struct WebAppDetailSettingsScreen {
     }) {
       this.buildHero()
       if (this.state.exists) {
-        this.buildDisplaySection()
+        this.buildStartupSection()
         this.buildSiteControls()
       } else {
         this.buildMissingState()
@@ -207,16 +213,6 @@ export struct WebAppDetailSettingsScreen {
         .textAlign(TextAlign.Center)
         .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-      if (this.state.subtitle.trim().length > 0) {
-        Text(this.state.subtitle)
-          .width('100%')
-          .fontSize(13)
-          .fontColor(this.storedSecondaryTextColor)
-          .textAlign(TextAlign.Center)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -224,17 +220,53 @@ export struct WebAppDetailSettingsScreen {
   }
 
   @Builder
-  private buildDisplaySection() {
-    SettingsSection({ title: $r('app.string.settings_web_apps_display') }) {
+  private buildLaunchUrlRow() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        Column({ space: 4 }) {
+          Text($r('app.string.settings_web_app_launch_url'))
+            .fontSize(this.desktopPresentation ? 15 : 16)
+            .fontWeight(this.desktopPresentation ? FontWeight.Regular : FontWeight.Medium)
+            .fontColor(this.storedPrimaryTextColor)
+          Text(this.state.launchUrl)
+            .width('100%')
+            .fontSize(13)
+            .fontColor(this.storedSecondaryTextColor)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Text($r('app.string.ui_edit'))
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.storedAccentColor)
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+    }
+    .width('100%')
+    .padding(0)
+    .backgroundColor(Color.Transparent)
+    .borderRadius(this.desktopPresentation ? 8 : 16)
+    .enabled(this.canEditUrl)
+    .onClick(() => this.onEditUrl?.())
+  }
+
+  @Builder
+  private buildStartupSection() {
+    SettingsSection({ title: $r('app.string.settings_web_apps_startup') }) {
       SettingsGroupCard({
         surfaceColor: this.storedSurfaceBackgroundColor,
         desktopPresentation: this.desktopPresentation
       }) {
+        this.buildLaunchUrlRow()
+        SettingsGroupDivider({ dividerColor: this.storedDividerColor })
         SettingsSwitchRow({
           title: $r('app.string.settings_web_apps_fullscreen'),
           desktopPresentation: this.desktopPresentation,
           checked: this.state.defaultFullscreen,
-          rowPosition: 'single',
+          rowPosition: 'last',
           primaryTextColor: this.storedPrimaryTextColor,
           secondaryTextColor: this.storedSecondaryTextColor,
           pressedBackgroundColor: this.storedPressedBackgroundColor,

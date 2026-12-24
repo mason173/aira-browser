@@ -1,51 +1,63 @@
-import { DEFAULT_THEME_PALETTE } from '../../features/theme/palettes/DefaultThemePalette';
 import router from '@ohos.router';
-import { UserScriptSourceEditScreen } from '../components/userscripts/UserScriptSourceEditScreen';
+import { DEFAULT_THEME_PALETTE } from '../../features/theme/palettes/DefaultThemePalette';
+import { UserScriptEditorController, UserScriptSourceEditScreen } from '../components/userscripts/UserScriptSourceEditScreen';
 import { BROWSER_THEME_STORAGE_PAGE_BACKGROUND_KEY } from '../../core/theme/BrowserThemeStorageKeys';
-import {
-  sharedPreferencesRepository,
-  sharedUserScriptInstallSessionCoordinator
-} from '../bootstrap/BrowserAppRuntime';
-import { SettingsNavigationCoordinator } from '../router/SettingsNavigationCoordinator';
+import { sharedPreferencesRepository } from '../bootstrap/BrowserAppRuntime';
 import { AppServiceModeGateService } from '../../services/settings/AppServiceModeGateService';
+import { readBrowserBoundaryRouteState } from '../../common/utils/RouteParamUtils';
+import { BrowserWindowRuntime } from '../runtime/BrowserWindowRuntime';
+import { UserScriptManualSourceEditOwner } from '../../core/userscripts/UserScriptInstallSessionCoordinator';
 
 @Entry
 @Component
 struct UserScriptSourceEditPage {
   @StorageProp(BROWSER_THEME_STORAGE_PAGE_BACKGROUND_KEY) private storedPageBackgroundColor: string = DEFAULT_THEME_PALETTE.light.pageBackground;
-  private navigationCoordinator: SettingsNavigationCoordinator = new SettingsNavigationCoordinator();
+  private editor: UserScriptEditorController = new UserScriptEditorController();
   private appServiceModeGateService: AppServiceModeGateService =
     new AppServiceModeGateService(sharedPreferencesRepository);
-  @State private source: string = '';
-  private manualSourceEditToken: string = '';
+  private editToken: string = '';
+  private scriptId: string = '';
+  private owner: UserScriptManualSourceEditOwner = {
+    windowId: '', surface: 'page', dataScope: '', privacyMode: '', boundarySource: '', hostSessionId: ''
+  };
 
   aboutToAppear(): void {
-    if (!this.ensureOptionalServiceRoute()) {
-      return;
-    }
     const params = router.getParams() as Record<string, string | undefined> | undefined;
-    this.manualSourceEditToken = params?.manualSourceEditToken ?? '';
-    this.source = sharedUserScriptInstallSessionCoordinator.getManualSourceEditSource(
-      this.manualSourceEditToken
-    );
+    const boundary = readBrowserBoundaryRouteState();
+    this.owner = {
+      windowId: BrowserWindowRuntime.resolveWindowIdFromStorage(this.getUIContext().getSharedLocalStorage()),
+      surface: 'page',
+      dataScope: boundary.dataScope,
+      privacyMode: boundary.privacyMode,
+      boundarySource: boundary.boundarySource,
+      hostSessionId: ''
+    };
+    this.editToken = params?.manualSourceEditToken ?? '';
+    this.scriptId = params?.scriptId ?? '';
+    this.ensureOptionalServiceRoute();
   }
 
-  aboutToDisappear(): void {
-    sharedUserScriptInstallSessionCoordinator.abandonManualSourceEdit(
-      this.manualSourceEditToken
-    );
+  onBackPress(): boolean {
+    if (this.editor.back === undefined) {
+      return false;
+    }
+    this.editor.back();
+    return true;
   }
 
   build() {
     Column() {
       UserScriptSourceEditScreen({
-        source: this.source,
-        onSourceChange: (source: string) => {
-          this.source = source;
-          sharedUserScriptInstallSessionCoordinator.editManualSource(this.manualSourceEditToken, source);
-        },
-        onSave: () => {
-          this.saveSource();
+        editor: this.editor,
+        owner: this.owner,
+        editToken: this.editToken,
+        scriptId: this.scriptId,
+        canEdit: () => this.ensureOptionalServiceRoute(),
+        onClose: (saved: boolean) => {
+          if (saved) {
+            this.getUIContext().getPromptAction().showToast({ message: $r('app.string.user_script_edit_saved') });
+          }
+          router.back();
         }
       })
         .width('100%')
@@ -57,28 +69,11 @@ struct UserScriptSourceEditPage {
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 
-  private saveSource(): void {
-    if (!this.ensureOptionalServiceRoute()) {
-      return;
-    }
-    if (!sharedUserScriptInstallSessionCoordinator.completeManualSourceEdit(
-      this.manualSourceEditToken,
-      this.source
-    )) {
-      this.getUIContext().getPromptAction().showToast({
-        message: $r('app.string.user_script_edit_session_expired'),
-        duration: 1800
-      });
-      return;
-    }
-    router.back();
-  }
-
   private ensureOptionalServiceRoute(): boolean {
     if (this.appServiceModeGateService.canUseOptionalService()) {
       return true;
     }
-    this.navigationCoordinator.back();
+    router.back();
     return false;
   }
 }

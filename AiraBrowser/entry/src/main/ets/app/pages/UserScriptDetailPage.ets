@@ -14,7 +14,7 @@ import {
   createUserScriptManagementSessionCoordinator,
   sharedPreferencesRepository
 } from '../bootstrap/BrowserAppRuntime';
-import { USER_SCRIPTS_ROUTE } from '../router/AppRoutes';
+import { USER_SCRIPTS_ROUTE, USER_SCRIPT_SOURCE_EDIT_ROUTE } from '../router/AppRoutes';
 import { BROWSER_THEME_STORAGE_PAGE_BACKGROUND_KEY } from '../../core/theme/BrowserThemeStorageKeys';
 import { SettingsNavigationCoordinator } from '../router/SettingsNavigationCoordinator';
 import { AppServiceModeGateService } from '../../services/settings/AppServiceModeGateService';
@@ -67,6 +67,9 @@ struct UserScriptDetailPage {
         onOpenExtensionsPage: () => {
           this.openExtensionsPage();
         },
+        onEditScript: () => {
+          this.editScript();
+        },
         onDeleteScript: () => {
           this.confirmDeleteScript();
         }
@@ -108,6 +111,23 @@ struct UserScriptDetailPage {
       return;
     }
     this.managementSession.action(UserScriptManagementAction.toggleScript(this.scriptId, enabled));
+  }
+
+  private editScript(): void {
+    if (!this.state.actions.editEnabled || !this.ensureOptionalServiceRoute()) {
+      return;
+    }
+    router.pushUrl({
+      url: USER_SCRIPT_SOURCE_EDIT_ROUTE,
+      params: {
+        scriptId: this.scriptId,
+        dataScope: this.dataScope,
+        privacyMode: this.privacyMode,
+        boundarySource: this.boundarySource
+      }
+    }).catch((_error: Error) => {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.user_script_read_failed') });
+    });
   }
 
   private openExtensionsPage(): void {

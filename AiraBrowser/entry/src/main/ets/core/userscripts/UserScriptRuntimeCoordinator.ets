@@ -13,7 +13,6 @@ import {
   UserScriptResourceRecord,
   UserScriptRunAt
 } from '../../features/userscripts/UserScriptMetadataModels';
-import { UserScriptRuntimeStateRecord } from '../../features/userscripts/UserScriptRuntimeStateModels';
 import {
   UserScriptExecutionReport,
   UserScriptInjectionSummary,
@@ -22,6 +21,7 @@ import {
   UserScriptRuntimeEligibility
 } from '../../features/userscripts/UserScriptRuntimeModels';
 import {
+  USER_SCRIPT_RUNTIME_MISSING_RESULT,
   UserScriptInjectionRequest,
   UserScriptInjectionService
 } from '../../services/userscripts/UserScriptInjectionService';
@@ -40,6 +40,7 @@ import {
 } from './UserScriptNativeBridgeCoordinator';
 import { DownloadV2TaskEntity } from '../../domain/downloadv2/DownloadV2TaskEntity';
 import { UserScriptPageActionsViewModel } from './UserScriptPageActionsViewModel';
+import { UserScriptExecutionPolicy } from './UserScriptExecutionPolicy';
 import { UserScriptRuntimeReadinessCoordinator } from './UserScriptRuntimeReadinessCoordinator';
 import { BrowserRuntimeLifecyclePort } from '../../services/web/BrowserRuntimeLifecyclePort';
 import { PreferencesRepository } from '../../data/preferences/PreferencesRepository';
@@ -47,6 +48,18 @@ import { PreferencesRepository } from '../../data/preferences/PreferencesReposit
 interface RawUserScriptMenuCommandResult {
   success?: boolean;
   errorMessage?: string;
+}
+
+interface UserScriptDocumentClaim {
+  scriptIds: string[];
+  runtimeReady: boolean;
+}
+
+interface UserScriptDocumentSubmission {
+  controller: webview.WebviewController;
+  isCurrentDocument: () => boolean;
+  expectedDocumentToken: string;
+  runtimeReady: boolean;
 }
 
 interface UserScriptDocumentStartItemCacheEntry {
@@ -93,6 +106,7 @@ const USER_SCRIPT_HOME_SUBMIT_DIAGNOSTIC_TAG: string = 'HomeSearchDiag';
 const USER_SCRIPT_PERF_DIAGNOSTIC_TAG: string = 'UserScriptPerfDiag';
 const USER_SCRIPT_NO_REPORT_FAILURE: string = 'javascript-execution-failed-without-report';
 const USER_SCRIPT_BATCH_NO_REPORT_FAILURE: string = 'javascript-batch-execution-failed-without-report';
+const USER_SCRIPT_EXECUTION_COOLDOWN: string = 'execution_cooldown';
 const USER_SCRIPT_STALE_DOCUMENT_FAILURE: string = 'userscript-stale-document';
 const USER_SCRIPT_STALE_DOCUMENT_RESULT: string = '{"staleDocument":true}';
 const USER_SCRIPT_DOCUMENT_START_WARMUP_DELAY_MS: number = 280;
@@ -111,6 +125,7 @@ export class UserScriptRuntimeCoordinator {
   private urlCompatibilityService: UserScriptUrlCompatibilityService = new UserScriptUrlCompatibilityService();
   private injectionService: UserScriptInjectionService = new UserScriptInjectionService();
   private executionReportCodec: UserScriptExecutionReportCodec = new UserScriptExecutionReportCodec();
+  private executionPolicy: UserScriptExecutionPolicy = new UserScriptExecutionPolicy();
   private compatibilityService: UserScriptRuntimeCompatibilityService = new UserScriptRuntimeCompatibilityService();
   private nativeBridgeCoordinator: UserScriptNativeBridgeCoordinator;
   private pageActionsViewModel: UserScriptPageActionsViewModel;
@@ -251,10 +266,9 @@ export class UserScriptRuntimeCoordinator {
       return this.emptySummary(url, 'stale_document');
     }
     const documentLifecycleScripts = documentStartScripts.concat(documentEndScripts);
-    const documentLifecycleFallbackScripts = this.resolveMissingExecutionReports(
-      documentLifecycleScripts,
-      reports
-    );
+    const lifecyclePlan = this.executionPolicy.planFallbacks(documentLifecycleScripts, reports);
+    const documentLifecycleFallbackScripts = lifecyclePlan.runnable;
+    const pausedScripts = lifecyclePlan.paused;
     if (documentLifecycleFallbackScripts.length > 0) {
       reports = reports.concat(
         await this.executeAutomaticScripts(
@@ -279,10 +293,12 @@ export class UserScriptRuntimeCoordinator {
         await this.readExecutionReports(controller, url, expectedDocumentToken),
         documentIdleScripts
       ));
-      const documentIdleFallbackScripts = this.resolveMissingExecutionReports(
-        documentIdleScripts,
-        reports
-      );
+      if (!isCurrentDocument()) {
+        return this.emptySummary(url, 'stale_document');
+      }
+      const idlePlan = this.executionPolicy.planFallbacks(documentIdleScripts, reports);
+      pausedScripts.push(...idlePlan.paused);
+      const documentIdleFallbackScripts = idlePlan.runnable;
       documentIdleFallbackCount = documentIdleFallbackScripts.length;
       if (documentIdleFallbackScripts.length > 0) {
         reports = reports.concat(
@@ -346,6 +362,9 @@ export class UserScriptRuntimeCoordinator {
     const runtimeResults: UserScriptRuntimeExecutionResultInput[] = [];
     for (let index = 0; index < reports.length; index++) {
       const script = scriptMap[reports[index].scriptId];
+      if (script !== undefined) {
+        this.executionPolicy.observe(script, reports[index]);
+      }
       const injectionPhase = script?.runAt ?? 'unknown';
       hilog.info(
         USER_SCRIPT_RUNTIME_LOG_DOMAIN,
@@ -365,17 +384,25 @@ export class UserScriptRuntimeCoordinator {
         errorMessage: reports[index].errorMessage
       });
     }
-    if (runtimeResults.length > 0 && isCurrentDocument()) {
-      await this.runtimeStateRepository.recordExecutionResults(runtimeResults);
+    if ((runtimeResults.length > 0 || pausedScripts.length > 0) && isCurrentDocument()) {
+      try {
+        await this.runtimeStateRepository.recordExecutionResults(
+          runtimeResults,
+          this.buildSkippedResults(pausedScripts, url, USER_SCRIPT_EXECUTION_COOLDOWN)
+        );
+      } catch (_error) {
+        // Retrying a completed submission cannot repair a diagnostics write.
+        hilog.warn(USER_SCRIPT_RUNTIME_LOG_DOMAIN, USER_SCRIPT_RUNTIME_LOG_TAG, 'Failed to persist execution diagnostics');
+      }
     }
     const failedReports = reports.filter((report: UserScriptExecutionReport) => !report.success);
     return {
-      injectedScriptCount: autoScripts.length,
+      injectedScriptCount: reports.length,
       executionReportCount: reports.length,
       failedScriptCount: failedReports.length,
       failedScriptNames: this.resolveFailedScriptNames(failedReports, autoScripts),
       url: url,
-      skipReason: ''
+      skipReason: reports.length > 0 ? '' : (pausedScripts.length > 0 ? USER_SCRIPT_EXECUTION_COOLDOWN : 'already_claimed')
     };
   }
 
@@ -623,6 +650,7 @@ export class UserScriptRuntimeCoordinator {
       return bundle;
     }
     const runtimeScripts = this.readinessCoordinator.listExecutionReadyScripts();
+    this.executionPolicy.retainInstalled(runtimeScripts);
     this.pruneDocumentStartItemCache(runtimeScripts);
     this.pruneDocumentEndPreparedSourceCache(runtimeScripts);
     const hasEnabledScripts = runtimeScripts.some((script: InstalledUserScriptState): boolean => script.enabled);
@@ -1153,26 +1181,24 @@ export class UserScriptRuntimeCoordinator {
 
   private async executeScriptsIndependently(
     scripts: InstalledUserScriptState[],
-    url: string,
-    controller: webview.WebviewController,
-    isCurrentDocument: () => boolean,
-    expectedDocumentToken: string
+    submission: UserScriptDocumentSubmission
   ): Promise<UserScriptExecutionReport[]> {
     const reports: UserScriptExecutionReport[] = [];
     for (let index = 0; index < scripts.length; index += 1) {
-      if (!isCurrentDocument()) {
+      if (!submission.isCurrentDocument()) {
         break;
       }
       const script = scripts[index];
-      const injectionSource = this.buildPreparedDocumentEndSource([script], expectedDocumentToken);
       let report: UserScriptExecutionReport | undefined;
       try {
-        const rawResult = await controller.runJavaScript(injectionSource);
-        if (this.isStaleDocumentJavaScriptResult(rawResult)) {
-          throw new Error(USER_SCRIPT_STALE_DOCUMENT_FAILURE);
-        }
+        const rawResult = await this.submitDocumentScripts([script], submission);
         report = this.resolveLatestReports(this.executionReportCodec.parse(rawResult))
           .find((candidate: UserScriptExecutionReport) => candidate.scriptId === script.id);
+        // A first cold submission can supply the factory for later independent
+        // scripts in this same claim. Never cache readiness across documents.
+        if (report !== undefined) {
+          submission.runtimeReady = true;
+        }
       } catch (error) {
         if (this.isStaleDocumentError(error)) {
           throw this.normalizeThrowable(error as Object);
@@ -1180,6 +1206,7 @@ export class UserScriptRuntimeCoordinator {
         report = {
           scriptId: script.id,
           success: false,
+          submissionFailure: 'independent_no_report',
           errorMessage: `${USER_SCRIPT_NO_REPORT_FAILURE}:${this.normalizeJavaScriptExecutionFailure(error)}`
         };
       }
@@ -1187,6 +1214,7 @@ export class UserScriptRuntimeCoordinator {
         report = {
           scriptId: script.id,
           success: false,
+          submissionFailure: 'independent_no_report',
           errorMessage: USER_SCRIPT_NO_REPORT_FAILURE
         };
       }
@@ -1205,48 +1233,13 @@ export class UserScriptRuntimeCoordinator {
     if (!isCurrentDocument()) {
       return [];
     }
-    const quarantinedScripts = scripts.filter((script: InstalledUserScriptState): boolean => {
-      return this.isExecutionQuarantined(script);
-    });
-    const runnableScripts = scripts.filter((script: InstalledUserScriptState): boolean => {
-      return !this.isExecutionQuarantined(script);
-    });
-    const quarantineReports = quarantinedScripts.map((script: InstalledUserScriptState): UserScriptExecutionReport => {
-      return {
-        scriptId: script.id,
-        success: false,
-        errorMessage: USER_SCRIPT_NO_REPORT_FAILURE
-      };
-    });
-    if (runnableScripts.length === 0) {
-      return quarantineReports;
-    }
-    const claimedScripts = await this.claimDocumentExecution(
-      runnableScripts,
-      url,
-      controller,
-      expectedDocumentToken
-    );
-    if (!isCurrentDocument()) {
+    const claim = await this.claimDocumentExecution(scripts, controller, expectedDocumentToken);
+    const claimedScripts = scripts.filter((script: InstalledUserScriptState): boolean => claim.scriptIds.includes(script.id));
+    if (!isCurrentDocument() || claimedScripts.length === 0) {
       return [];
     }
-    const duplicateReports = runnableScripts
-      .filter((script: InstalledUserScriptState): boolean => {
-        return !claimedScripts.some((claimed: InstalledUserScriptState): boolean => claimed.id === script.id);
-      })
-      .map((script: InstalledUserScriptState): UserScriptExecutionReport => {
-        return {
-          scriptId: script.id,
-          success: true,
-          errorMessage: ''
-        };
-      });
-    if (claimedScripts.length === 0) {
-      return duplicateReports.concat(quarantineReports);
-    }
-    const needsIndependentVerification = claimedScripts.some((script: InstalledUserScriptState): boolean => {
-      return !this.isExecutionBoundaryVerified(script);
-    });
+    const needsIndependentVerification = claimedScripts.length === 1 ||
+      claimedScripts.some((script: InstalledUserScriptState): boolean => !this.executionPolicy.canBatch(script));
     const executionMode = needsIndependentVerification ? 'independent' : 'batch';
     const executionStartedAt = Date.now();
     hilog.info(
@@ -1257,15 +1250,15 @@ export class UserScriptRuntimeCoordinator {
       claimedScripts.length,
       this.resolveLogHost(url)
     );
+    const submission: UserScriptDocumentSubmission = {
+      controller: controller,
+      isCurrentDocument: isCurrentDocument,
+      expectedDocumentToken: expectedDocumentToken,
+      runtimeReady: claim.runtimeReady
+    };
     const executionReports = needsIndependentVerification
-      ? await this.executeScriptsIndependently(
-        claimedScripts,
-        url,
-        controller,
-        isCurrentDocument,
-        expectedDocumentToken
-      )
-      : await this.executeVerifiedScriptsAsBatch(claimedScripts, url, controller, expectedDocumentToken);
+      ? await this.executeScriptsIndependently(claimedScripts, submission)
+      : await this.executeVerifiedScriptsAsBatch(claimedScripts, submission);
     hilog.info(
       USER_SCRIPT_RUNTIME_LOG_DOMAIN,
       USER_SCRIPT_HOME_SUBMIT_DIAGNOSTIC_TAG,
@@ -1276,94 +1269,72 @@ export class UserScriptRuntimeCoordinator {
       Date.now() - executionStartedAt,
       this.resolveLogHost(url)
     );
-    return executionReports.concat(duplicateReports).concat(quarantineReports);
+    return executionReports;
   }
 
   private async claimDocumentExecution(
     scripts: InstalledUserScriptState[],
-    url: string,
     controller: webview.WebviewController,
     expectedDocumentToken: string
-  ): Promise<InstalledUserScriptState[]> {
+  ): Promise<UserScriptDocumentClaim> {
+    const scriptIds = scripts.map((script: InstalledUserScriptState): string => script.id);
     try {
-      const rawResult = await controller.runJavaScript(
-        this.injectionService.buildDocumentExecutionClaimScript(
-          scripts.map((script: InstalledUserScriptState): string => script.id),
-          expectedDocumentToken
-        )
-      );
-      if (this.isStaleDocumentJavaScriptResult(rawResult)) {
+      const normalized = normalizeUserScriptJavaScriptResult(await controller.runJavaScript(
+        this.injectionService.buildDocumentExecutionClaimScript(scriptIds, expectedDocumentToken)
+      ));
+      if (normalized === USER_SCRIPT_STALE_DOCUMENT_RESULT) {
         throw new Error(USER_SCRIPT_STALE_DOCUMENT_FAILURE);
       }
-      const claimedIds = this.parseClaimedScriptIds(rawResult);
-      if (claimedIds === undefined) {
+      const parsed = JSON.parse(normalized) as UserScriptDocumentClaim | string[];
+      if (Array.isArray(parsed)) {
+        return { scriptIds: parsed, runtimeReady: false };
+      }
+      if (!Array.isArray(parsed?.scriptIds)) {
         throw new Error('invalid-document-claim-result');
       }
-      return scripts.filter((script: InstalledUserScriptState): boolean => {
-        return claimedIds.includes(script.id);
-      });
+      return { scriptIds: parsed.scriptIds, runtimeReady: parsed.runtimeReady === true };
     } catch (error) {
       if (this.isStaleDocumentError(error)) {
         throw this.normalizeThrowable(error as Object);
       }
-      return scripts;
+      return { scriptIds: scriptIds, runtimeReady: false };
     }
   }
 
-  private parseClaimedScriptIds(
-    rawResult: Object | string | number | boolean | undefined
-  ): string[] | undefined {
-    const normalized = normalizeUserScriptJavaScriptResult(rawResult);
-    if (normalized.length === 0) {
-      return undefined;
-    }
-    try {
-      const parsed = JSON.parse(normalized) as string[];
-      if (!Array.isArray(parsed)) {
-        return undefined;
+  private async submitDocumentScripts(
+    scripts: InstalledUserScriptState[],
+    submission: UserScriptDocumentSubmission
+  ): Promise<string> {
+    const token = submission.expectedDocumentToken;
+    const reuseRuntime = submission.runtimeReady && token.length > 0;
+    let result = normalizeUserScriptJavaScriptResult(await submission.controller.runJavaScript(
+      this.buildPreparedDocumentEndSource(scripts, token, reuseRuntime)
+    ));
+    // A missing response or a thrown call may have already executed. Only the
+    // explicit pre-execution guard permits a single, token-checked full retry.
+    if (reuseRuntime && result === USER_SCRIPT_RUNTIME_MISSING_RESULT) {
+      if (!submission.isCurrentDocument()) {
+        throw new Error(USER_SCRIPT_STALE_DOCUMENT_FAILURE);
       }
-      const results: string[] = [];
-      parsed.forEach((value: string): void => {
-        const scriptId = String(value ?? '').trim();
-        if (scriptId.length > 0 && !results.includes(scriptId)) {
-          results.push(scriptId);
-        }
-      });
-      return results;
-    } catch (_error) {
-      return undefined;
+      result = normalizeUserScriptJavaScriptResult(await submission.controller.runJavaScript(
+        this.buildPreparedDocumentEndSource(scripts, token)
+      ));
     }
-  }
-
-  private isExecutionQuarantined(script: InstalledUserScriptState): boolean {
-    const record = this.runtimeStateRepository.findRecord(script.id);
-    return record !== undefined && record.status === 'failed' &&
-      record.lastErrorMessage.startsWith(USER_SCRIPT_NO_REPORT_FAILURE);
-  }
-
-  private isExecutionBoundaryVerified(script: InstalledUserScriptState): boolean {
-    const record: UserScriptRuntimeStateRecord | undefined = this.runtimeStateRepository.findRecord(script.id);
-    if (record === undefined || record.status === 'never_run' || record.status === 'skipped') {
-      return false;
+    if (result === USER_SCRIPT_STALE_DOCUMENT_RESULT) {
+      throw new Error(USER_SCRIPT_STALE_DOCUMENT_FAILURE);
     }
-    return !record.lastErrorMessage.startsWith(USER_SCRIPT_BATCH_NO_REPORT_FAILURE);
+    return result;
   }
 
   private async executeVerifiedScriptsAsBatch(
     scripts: InstalledUserScriptState[],
-    url: string,
-    controller: webview.WebviewController,
-    expectedDocumentToken: string
+    submission: UserScriptDocumentSubmission
   ): Promise<UserScriptExecutionReport[]> {
     const scriptIds = scripts.map((script: InstalledUserScriptState): string => script.id);
-    const source = this.buildVerifiedBatchExecutionSource(scripts, expectedDocumentToken);
     let reports: UserScriptExecutionReport[] = [];
     let failureMessage = USER_SCRIPT_BATCH_NO_REPORT_FAILURE;
     try {
-      const rawResult = await controller.runJavaScript(source);
-      if (this.isStaleDocumentJavaScriptResult(rawResult)) {
-        throw new Error(USER_SCRIPT_STALE_DOCUMENT_FAILURE);
-      }
+      const rawResult = await this.submitDocumentScripts(scripts, submission);
       reports = this.resolveLatestReports(this.executionReportCodec.parse(rawResult))
         .filter((report: UserScriptExecutionReport): boolean => scriptIds.includes(report.scriptId));
     } catch (error) {
@@ -1377,6 +1348,7 @@ export class UserScriptRuntimeCoordinator {
         reports.push({
           scriptId: script.id,
           success: false,
+          submissionFailure: 'batch_no_report',
           errorMessage: failureMessage
         });
       }
@@ -1384,16 +1356,10 @@ export class UserScriptRuntimeCoordinator {
     return reports;
   }
 
-  private buildVerifiedBatchExecutionSource(
-    scripts: InstalledUserScriptState[],
-    expectedDocumentToken: string
-  ): string {
-    return this.buildPreparedDocumentEndSource(scripts, expectedDocumentToken);
-  }
-
   private buildPreparedDocumentEndSource(
     scripts: InstalledUserScriptState[],
-    expectedDocumentToken: string = ''
+    expectedDocumentToken: string = '',
+    reuseRuntime: boolean = false
   ): string {
     const preparedScripts = scripts.map((script: InstalledUserScriptState): string => {
       const cacheKey = this.buildPreparedDocumentEndSourceCacheKey(script);
@@ -1406,7 +1372,7 @@ export class UserScriptRuntimeCoordinator {
       this.documentEndPreparedSourceCache[script.id] = source;
       return source;
     }).join('\n');
-    return this.injectionService.buildPreparedDocumentEndBatch(preparedScripts, expectedDocumentToken);
+    return this.injectionService.buildPreparedDocumentEndBatch(preparedScripts, expectedDocumentToken, reuseRuntime);
   }
 
   private buildPreparedDocumentEndSourceCacheKey(script: InstalledUserScriptState): string {
@@ -1449,17 +1415,6 @@ export class UserScriptRuntimeCoordinator {
 
   private isStaleDocumentError(error: Object): boolean {
     return error instanceof Error && error.message === USER_SCRIPT_STALE_DOCUMENT_FAILURE;
-  }
-
-  private resolveMissingExecutionReports(
-    scripts: InstalledUserScriptState[],
-    reports: UserScriptExecutionReport[]
-  ): InstalledUserScriptState[] {
-    return scripts.filter((script: InstalledUserScriptState) => {
-      return !reports.some((report: UserScriptExecutionReport) => {
-        return report.scriptId === script.id;
-      });
-    });
   }
 
   private buildExecuteMenuCommandScript(scriptId: string, commandId: string): string {
@@ -1537,7 +1492,15 @@ export class UserScriptRuntimeCoordinator {
     if (scripts.length === 0) {
       return;
     }
-    const results: UserScriptRuntimeSkippedResultInput[] = scripts.map(
+    await this.runtimeStateRepository.recordSkippedResults(this.buildSkippedResults(scripts, url, skipReason));
+  }
+
+  private buildSkippedResults(
+    scripts: InstalledUserScriptState[],
+    url: string,
+    skipReason: string
+  ): UserScriptRuntimeSkippedResultInput[] {
+    return scripts.map(
       (script: InstalledUserScriptState): UserScriptRuntimeSkippedResultInput => {
         return {
           scriptId: script.id,
@@ -1547,7 +1510,6 @@ export class UserScriptRuntimeCoordinator {
         };
       }
     );
-    await this.runtimeStateRepository.recordSkippedResults(results);
   }
 
   private buildScriptMap(scripts: InstalledUserScriptState[]): Record<string, InstalledUserScriptState> {

@@ -1,4 +1,5 @@
 import { webview } from '@kit.ArkWeb';
+import { WebAppLaunchTarget } from '../../data/webapps/WebAppInstallModels';
 import { WebAppManifest } from '../../features/webapps/WebAppManifestParser';
 import { BrowserRuntimeLifecyclePort } from '../web/BrowserRuntimeLifecyclePort';
 import { WebAppManifestDiscoveryService, WebAppManifestDiscoveryResult } from './WebAppManifestDiscoveryService';
@@ -14,15 +15,8 @@ export interface WebAppManifestFetcher {
   fetchAndParse(manifestUrl: string, documentUrl: string): Promise<WebAppManifestFetchResult>;
 }
 
-export interface WebAppInstallDraft {
+export interface WebAppInstallDraft extends WebAppLaunchTarget {
   defaultTitle: string;
-  launchUrl: string;
-  origin: string;
-  scope: string;
-  display: string;
-  themeColor: string;
-  backgroundColor: string;
-  manifestUrl: string;
   iconUrl: string;
   manifestDiagnostics: string;
 }

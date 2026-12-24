@@ -959,6 +959,28 @@ Identity preparation, address preview and native traversal use the same target. 
 history root, Back follows the existing terminal path, including child-to-opener return. The observation belongs to
 the current tab and controller. It does not trigger an automatic Back or reload.
 
+## Delayed pop-ups and concurrent child windows
+
+Document previews can finish generating after the user gesture expires. The default policy blocks the automatic
+window and offers a retry on the active page. Subscription filtering still runs first. The normal new-window owner
+answers ArkWeb immediately, as an unanswered [ControllerHandler](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/arkts-basic-components-web-controllerhandler)
+blocks rendering. The prompt keeps the source identity and destination origin or kind. Only the originating page can
+issue a fresh request with its form body, opener and temporary document intact.
+
+One-time permission covers one matching request within 60 seconds on the same active document, profile and data
+scope. A saved rule belongs to the opener's exact HTTP(S) origin. Private rules live in the private session. A block
+rule silently rejects automatic windows while direct user gestures still work. Popup exceptions do not authorize
+external app launches, local files or script URLs.
+
+An empty window target follows the same child-controller path as `about:blank`. Each child reserves its id and
+claims its controller synchronously. The opener stays active for preview capture. Activation then uses the live
+tab list, preserving intervening opens, closes and user tab switches. Closing a never-displayed child releases its
+claimed event without a second native response.
+
+The build runs the permission, site-storage and concurrency tests alongside the ad-filter checks. Device acceptance
+should include a delayed preview and retry, an initially empty child populated later, two rapid windows, a private
+session and ordinary login completion.
+
 ## Change process
 
 Window-Open/BFCache owners and adapters may be changed during ordinary in-scope feature, repair, diagnosis, or

@@ -113,6 +113,7 @@ export struct TopFloatingSwipeDismissContainer {
   @Prop active: boolean = true;
   @Watch('resetSwipeState')
   @Prop resetKey: string = '';
+  @Prop dismissDownward: boolean = false;
   entryVisible: boolean = true;
   entryOffsetYVp: number = 0;
   flyoutOffsetYVp: number = TOP_FLOATING_SWIPE_DEFAULT_FLYOUT_OFFSET_Y;
@@ -230,7 +231,7 @@ export struct TopFloatingSwipeDismissContainer {
   }
 
   private notifyDismissed(): void {
-    if (this.dismissedNotified) {
+    if (!this.swipeClosing || this.dismissedNotified) {
       return;
     }
     this.dismissedNotified = true;
@@ -245,7 +246,9 @@ export struct TopFloatingSwipeDismissContainer {
     }
   }
 
-  private clampSwipeOffsetY(offsetY: number): number {
+  private clampSwipeOffsetY(gestureY: number): number {
+    // Use the same negative dismissal distance for both edges. Mirror only input and drawing.
+    const offsetY = this.dismissDownward ? -gestureY : gestureY;
     if (offsetY > 0) {
       return Math.min(TOP_FLOATING_SWIPE_DOWN_LIMIT, offsetY * TOP_FLOATING_SWIPE_DOWN_RESISTANCE);
     }
@@ -254,7 +257,7 @@ export struct TopFloatingSwipeDismissContainer {
 
   private resolveTranslateY(): number {
     const entryOffsetY = this.entryVisible ? 0 : this.entryOffsetYVp;
-    return entryOffsetY + this.swipeOffsetY;
+    return entryOffsetY + (this.dismissDownward ? -this.swipeOffsetY : this.swipeOffsetY);
   }
 
   private resolveOpacity(): number {

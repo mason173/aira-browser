@@ -40,6 +40,7 @@ import { applyDesktopDialogSheetChrome } from '../common/DesktopDialogSheetChrom
 import { UserScriptDetailDialog } from './UserScriptDetailDialog';
 import { UserScriptInstallSheetContent } from './UserScriptInstallSheetContent';
 import { UserScriptManualUrlDialog } from './UserScriptManualUrlDialog';
+import { UserScriptEditorController } from './UserScriptSourceEditScreen';
 import { UserScriptSourceEditDialog } from './UserScriptSourceEditDialog';
 import { UserScriptRiskConsentSheet } from './UserScriptRiskConsentSheet';
 import { UserScriptUpdateSheet } from './UserScriptUpdateSheet';
@@ -88,11 +89,10 @@ export struct UserScriptManagementHost {
   @State private selectedScriptId: string = '';
   @State private detailState: UserScriptDetailState = this.managementSession.detailSnapshot('');
   @State private manualUrlDraft: string = '';
-  @State private sourceEditDraft: string = '';
   private detailDialogOpen: boolean = false;
-  private sourceEditDialogOpen: boolean = false;
-  private sourceEditToken: string = '';
+  private sourceEditDialogController?: CustomDialogController;
   @State private manualSourceInstallClaimToken: string = '';
+  private pendingImportToken: string = '';
   private manualSourceEditWindowId: string = '';
   private manualSourceEditSurface: UserScriptManagementPresentationMode = 'page';
   private manualSourceEditDataScope: string = '';
@@ -124,6 +124,13 @@ export struct UserScriptManagementHost {
       onToggleScript: (enabled: boolean): void => {
         this.toggleSelectedScript(enabled);
       },
+      onEditScript: (): void => {
+        const scriptId = this.selectedScriptId;
+        if (scriptId.length > 0) {
+          this.closeDetailDialog();
+          this.openManualSourceEditor(scriptId);
+        }
+      },
       onDeleteScript: (): void => {
         this.requestSelectedScriptDelete();
       },
@@ -140,31 +147,6 @@ export struct UserScriptManagementHost {
     onWillDismiss: (dismissDialogAction: DismissDialogAction): void => {
       this.detailDialogOpen = false;
       this.selectedScriptId = '';
-      dismissDialogAction.dismiss();
-    }
-  });
-  private sourceEditDialogController: CustomDialogController = new CustomDialogController({
-    alignment: DialogAlignment.Center,
-    builder: UserScriptSourceEditDialog({
-      source: $sourceEditDraft,
-      onSourceChange: (source: string): void => {
-        this.editManualSourceDraft(source);
-      },
-      onSave: (): void => {
-        this.completeManualSourceEditor();
-      },
-      onClose: (): void => {
-        this.closeManualSourceEditor();
-      }
-    }),
-    customStyle: false,
-    backgroundColor: resolveCenteredDialogSurfaceColor(),
-    backgroundBlurStyle: BlurStyle.NONE,
-    cornerRadius: CENTERED_DIALOG_CORNER_RADIUS_VP,
-    width: resolveCenteredDialogControllerWidth('l'),
-    autoCancel: true,
-    onWillDismiss: (dismissDialogAction: DismissDialogAction): void => {
-      this.abandonManualSourceEditor();
       dismissDialogAction.dismiss();
     }
   });
@@ -211,6 +193,10 @@ export struct UserScriptManagementHost {
     if (!this.hasManualSourceHostBoundaryChanged()) {
       return;
     }
+    if (this.sourceEditDialogController !== undefined) {
+      this.closeManualSourceEditor();
+      this.showToast($r('app.string.user_script_boundary_changed'));
+    }
     if (this.activeSurface === 'install' && this.activeSurfaceVisible) {
       if (!this.isInstallCommitBusy()) {
         this.dismissActiveSurface(this.manualSourceInstallClaimToken);
@@ -218,14 +204,13 @@ export struct UserScriptManagementHost {
       }
       return;
     }
-    if (sharedUserScriptInstallSessionCoordinator.getState().importBusy) {
-      sharedUserScriptInstallSessionCoordinator.cancelImport();
-    }
+    this.releasePendingImport();
     this.refreshManualSourceHostBoundaryIfIdle();
   }
 
   aboutToDisappear(): void {
     this.closeManualSourceEditor();
+    this.releasePendingImport();
     if (this.activeSurface === 'install' && this.activeSurfaceVisible &&
       this.manualSourceInstallClaimToken.length > 0) {
       sharedUserScriptInstallSessionCoordinator.releaseManualSourceInstall(
@@ -268,9 +253,7 @@ export struct UserScriptManagementHost {
           dismissDialogAction.dismiss();
         }
       },
-      onDisappear: () => {
-        this.handleActiveSurfaceDisappear();
-      }
+      onDisappear: this.buildSurfaceDisappearHandler()
     })
   }
 
@@ -313,6 +296,9 @@ export struct UserScriptManagementHost {
           this.managementSession.action(UserScriptManagementAction.toggleScript(scriptId, enabled));
         },
         onEditScript: (scriptId: string) => {
+          this.openManualSourceEditor(scriptId);
+        },
+        onOpenScriptDetail: (scriptId: string) => {
           this.openScriptDetail(scriptId);
         },
         onUpdateScript: (scriptId: string) => {
@@ -373,13 +359,13 @@ export struct UserScriptManagementHost {
         }
       })
     } else if (this.activeSurface === 'install') {
-      ForEach([this.buildInstallSurfaceRenderKey()], (_renderKey: string) => {
+      ForEach([this.manualSourceInstallClaimToken], (token: string) => {
         UserScriptInstallSheetContent({
           entryMode: 'prepared_manual_install',
           dataScope: this.dataScope,
           privacyMode: this.privacyMode,
           manualSourceInstallOwner: this.buildManualSourceEditOwner(),
-          manualSourceInstallToken: this.manualSourceInstallClaimToken,
+          manualSourceInstallToken: token,
           onRequestCloseWithAccess: (manualSourceInstallToken: string) => {
             this.dismissActiveSurface(manualSourceInstallToken);
           },
@@ -387,7 +373,7 @@ export struct UserScriptManagementHost {
             this.handleInstallCommitSettled();
           },
           onInstalled: () => {
-            this.dismissActiveSurface(this.manualSourceInstallClaimToken);
+            this.dismissActiveSurface(token);
             this.activateManagementSession();
             this.onSettingsChanged();
           }
@@ -412,9 +398,7 @@ export struct UserScriptManagementHost {
           dismissDialogAction.dismiss();
         }
       },
-      onDisappear: () => {
-        this.handleActiveSurfaceDisappear();
-      }
+      onDisappear: this.buildSurfaceDisappearHandler()
     }, this.resolveNativeTabDialogTier(), true, installSurface);
   }
 
@@ -434,6 +418,10 @@ export struct UserScriptManagementHost {
   }
 
   private consumePendingExternalImport(): void {
+    const owner = this.buildManualSourceEditOwner();
+    if (!sharedUserScriptInstallSessionCoordinator.isActiveManualSourceInstallHost(owner)) {
+      return;
+    }
     const envelope = UserScriptExternalImportRuntime.consume();
     if (envelope === undefined) {
       return;
@@ -443,15 +431,16 @@ export struct UserScriptManagementHost {
       return;
     }
     if (envelope.status === 'failed') {
-      sharedUserScriptInstallSessionCoordinator.reset();
       this.showToast(envelope.errorMessage);
       return;
     }
-    if (sharedUserScriptInstallSessionCoordinator.getState().source.trim().length === 0) {
+    const token = sharedUserScriptInstallSessionCoordinator.adoptSourceImport(owner, envelope.importToken);
+    if (token.length === 0) {
+      sharedUserScriptInstallSessionCoordinator.releaseSourceImport(envelope.importToken);
       this.showToast($r('app.string.user_script_preview_unavailable'));
       return;
     }
-    this.openInstallSurface();
+    this.openInstallSurface(token);
   }
 
   private applyManagementTransition(transition: UserScriptManagementTransition): void {
@@ -511,15 +500,10 @@ export struct UserScriptManagementHost {
     }
   }
 
-  private openInstallSurface(manualSourceInstallToken: string = ''): void {
+  private openInstallSurface(manualSourceInstallToken: string): void {
     this.manualSourceInstallClaimToken = manualSourceInstallToken.trim();
     this.activeSurface = 'install';
     this.activeSurfaceVisible = true;
-  }
-
-  private buildInstallSurfaceRenderKey(): string {
-    return this.manualSourceInstallClaimToken.length > 0 ?
-      `manual-${this.manualSourceInstallClaimToken}` : 'direct';
   }
 
   private openManualUrlDialog(): void {
@@ -547,30 +531,46 @@ export struct UserScriptManagementHost {
   }
 
   private loadManualSource(request: UserScriptInstallSourceRequest): void {
-    sharedUserScriptInstallSessionCoordinator.reset();
-    void sharedUserScriptInstallSessionCoordinator.loadSource(request)
+    const owner = this.buildManualSourceEditOwner();
+    const token = sharedUserScriptInstallSessionCoordinator.beginSourceImport(owner);
+    if (token.length === 0) {
+      this.showToast($r('app.string.user_script_busy_another_window_install'));
+      return;
+    }
+    this.pendingImportToken = token;
+    void sharedUserScriptInstallSessionCoordinator.loadSource(request, owner, token)
       .then((result: UserScriptInstallSourceResult) => {
-        this.handleManualSourceResult(result);
+        if (this.pendingImportToken !== token) {
+          return;
+        }
+        if (sharedUserScriptInstallSessionCoordinator.isCurrentSourceImport(owner, token)) {
+          if (result.status === 'loaded') {
+            this.pendingImportToken = '';
+            this.openInstallSurface(token);
+            return;
+          }
+          if (result.status === 'failed') {
+            this.showToast(result.errorMessage);
+          }
+        }
+        this.releasePendingImport();
       })
       .catch((error: Error) => {
-        this.showToast(error.message.length > 0 ? error.message : $r('app.string.user_script_read_failed'));
+        if (this.pendingImportToken === token) {
+          if (sharedUserScriptInstallSessionCoordinator.isCurrentSourceImport(owner, token)) {
+            this.showToast(error.message.length > 0 ? error.message : $r('app.string.user_script_read_failed'));
+          }
+          this.releasePendingImport();
+        }
       });
   }
 
-  private handleManualSourceResult(result: UserScriptInstallSourceResult): void {
-    switch (result.status) {
-      case 'cancelled':
-        return;
-      case 'failed':
-        this.showToast(result.errorMessage);
-        return;
-      case 'loaded':
-        this.openInstallSurface();
-        return;
-    }
+  private releasePendingImport(): void {
+    sharedUserScriptInstallSessionCoordinator.releaseSourceImport(this.pendingImportToken);
+    this.pendingImportToken = '';
   }
 
-  private openManualSourceEditor(): void {
+  private openManualSourceEditor(scriptId: string = ''): void {
     if (!this.ensureOptionalServiceAvailable()) {
       return;
     }
@@ -578,78 +578,76 @@ export struct UserScriptManagementHost {
       this.showToast($r('app.string.user_script_edit_boundary_stale'));
       return;
     }
-    const editToken = sharedUserScriptInstallSessionCoordinator.beginManualSourceEdit(
-      this.buildManualSourceEditOwner()
-    );
-    if (editToken.length === 0) {
+    if (this.sourceEditDialogController !== undefined) {
+      return;
+    }
+    const owner = this.buildManualSourceEditOwner();
+    // New source returns to this host. An installed script owns its preview inside the editor.
+    const editToken = scriptId.length > 0 ? '' : sharedUserScriptInstallSessionCoordinator.beginManualSourceEdit(owner);
+    if (scriptId.length === 0 && editToken.length === 0) {
       this.showToast($r('app.string.user_script_busy_another_window_edit'));
       return;
     }
     if (this.presentationMode === 'native_tab') {
-      this.openManualSourceEditDialog(editToken);
+      this.openManualSourceEditDialog(owner, scriptId, editToken);
       return;
     }
     router.pushUrl({
       url: USER_SCRIPT_SOURCE_EDIT_ROUTE,
       params: {
-        dataScope: this.manualSourceEditDataScope,
-        privacyMode: this.manualSourceEditPrivacyMode,
-        boundarySource: this.manualSourceEditBoundarySource,
-        manualSourceEditToken: editToken
+        dataScope: owner.dataScope,
+        privacyMode: owner.privacyMode,
+        boundarySource: owner.boundarySource,
+        manualSourceEditToken: editToken,
+        scriptId: scriptId
       }
     }).catch((_error: Error) => {
       sharedUserScriptInstallSessionCoordinator.cancelManualSourceEdit(editToken);
+      this.showToast($r('app.string.user_script_read_failed'));
     });
   }
 
-  private openManualSourceEditDialog(editToken: string): void {
-    if (this.sourceEditDialogOpen) {
-      sharedUserScriptInstallSessionCoordinator.cancelManualSourceEdit(editToken);
-      return;
-    }
-    this.sourceEditToken = editToken;
-    this.sourceEditDraft = sharedUserScriptInstallSessionCoordinator.getManualSourceEditSource(editToken);
-    this.sourceEditDialogOpen = true;
+  private openManualSourceEditDialog(owner: UserScriptManualSourceEditOwner, scriptId: string, editToken: string): void {
+    const editor = new UserScriptEditorController();
+    this.sourceEditDialogController = new CustomDialogController({
+      alignment: DialogAlignment.Center,
+      builder: UserScriptSourceEditDialog({
+        editor: editor,
+        owner: owner,
+        scriptId: scriptId,
+        editToken: editToken,
+        canEdit: () => this.ensureOptionalServiceAvailable() && !this.hasManualSourceHostBoundaryChanged(),
+        onClose: (saved: boolean): void => {
+          this.closeManualSourceEditor();
+          if (saved) {
+            this.activateManagementSession();
+            this.onSettingsChanged();
+            this.showToast($r('app.string.user_script_edit_saved'));
+          }
+        }
+      }),
+      customStyle: false,
+      backgroundColor: resolveCenteredDialogSurfaceColor(),
+      backgroundBlurStyle: BlurStyle.NONE,
+      cornerRadius: CENTERED_DIALOG_CORNER_RADIUS_VP,
+      width: resolveCenteredDialogControllerWidth('xl'),
+      autoCancel: true,
+      onWillDismiss: (action: DismissDialogAction): void => {
+        if (editor.back !== undefined) {
+          editor.back();
+        } else {
+          this.sourceEditDialogController = undefined;
+          action.dismiss();
+        }
+      }
+    });
     this.sourceEditDialogController.open();
   }
 
-  private editManualSourceDraft(source: string): void {
-    sharedUserScriptInstallSessionCoordinator.editManualSource(this.sourceEditToken, source);
-  }
-
-  private completeManualSourceEditor(): void {
-    if (!this.ensureOptionalServiceAvailable()) {
-      return;
-    }
-    if (!sharedUserScriptInstallSessionCoordinator.completeManualSourceEdit(
-      this.sourceEditToken,
-      this.sourceEditDraft
-    )) {
-      this.showToast($r('app.string.user_script_edit_session_expired'));
-      return;
-    }
-    this.closeManualSourceEditor();
-  }
-
   private closeManualSourceEditor(): void {
-    const wasOpen = this.sourceEditDialogOpen;
-    this.abandonManualSourceEditor();
-    if (!wasOpen) {
-      return;
-    }
-    try {
-      this.sourceEditDialogController.close();
-    } catch (_error) {
-    }
-  }
-
-  private abandonManualSourceEditor(): void {
-    const token = this.sourceEditToken;
-    this.sourceEditDialogOpen = false;
-    this.sourceEditToken = '';
-    if (token.length > 0) {
-      sharedUserScriptInstallSessionCoordinator.abandonManualSourceEdit(token);
-    }
+    const dialog = this.sourceEditDialogController;
+    this.sourceEditDialogController = undefined;
+    dialog?.close();
   }
 
   private resumeManualSourceEditIfNeeded(): void {
@@ -716,7 +714,7 @@ export struct UserScriptManagementHost {
     if (targetUrl.length <= 0) {
       return;
     }
-    sharedUserScriptInstallSessionCoordinator.reset();
+    this.releasePendingImport();
     if (this.presentationMode === 'native_tab') {
       this.onRequestOpenGallerySource(targetUrl);
       return;
@@ -739,17 +737,13 @@ export struct UserScriptManagementHost {
     this.activeSurfaceVisible = false;
     this.activeSurface = 'none';
     if (dismissedSurface === 'install') {
-      const releasedManualInstall = this.manualSourceInstallClaimToken.length > 0 &&
+      if (!sharedUserScriptInstallSessionCoordinator.releaseSourceImport(this.manualSourceInstallClaimToken)) {
         sharedUserScriptInstallSessionCoordinator.releaseManualSourceInstall(
           this.buildManualSourceEditOwner(),
           this.manualSourceInstallClaimToken
         );
-      this.manualSourceInstallClaimToken = '';
-      if (releasedManualInstall) {
-        this.refreshManualSourceHostBoundaryIfIdle();
-        return;
       }
-      sharedUserScriptInstallSessionCoordinator.reset();
+      this.manualSourceInstallClaimToken = '';
       this.refreshManualSourceHostBoundaryIfIdle();
       return;
     }
@@ -760,7 +754,9 @@ export struct UserScriptManagementHost {
 
   private isInstallCommitBusy(): boolean {
     return this.activeSurface === 'install' &&
-      sharedUserScriptInstallSessionCoordinator.getState().commitBusy;
+      sharedUserScriptInstallSessionCoordinator.isInstallCommitBusy(
+        this.buildManualSourceEditOwner(), this.manualSourceInstallClaimToken
+      );
   }
 
   private handleInstallCommitSettled(): void {
@@ -769,8 +765,15 @@ export struct UserScriptManagementHost {
     }
   }
 
-  private handleActiveSurfaceDisappear(): void {
-    this.dismissActiveSurface(this.manualSourceInstallClaimToken);
+  private buildSurfaceDisappearHandler(): () => void {
+    // An outgoing sheet may finish its transition after a new draft opens.
+    const token = this.manualSourceInstallClaimToken;
+    const surface = this.activeSurface;
+    return (): void => {
+      if (surface === this.activeSurface) {
+        this.dismissActiveSurface(token);
+      }
+    };
   }
 
   private openScriptDetail(scriptId: string): void {

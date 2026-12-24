@@ -289,7 +289,6 @@ export const sharedSearchEngineRepository: SearchEngineRepository = new SearchEn
       .then((): void => undefined);
   }
 );
-const sharedUserScriptRepository: UserScriptRepository = new UserScriptRepository();
 const sharedUserScriptRiskConsentRepository: UserScriptRiskConsentRepository =
   new UserScriptRiskConsentRepository();
 const sharedUserScriptRuntimeStateRepository: UserScriptRuntimeStateRepository =
@@ -297,6 +296,7 @@ const sharedUserScriptRuntimeStateRepository: UserScriptRuntimeStateRepository =
 const sharedUserScriptValueStateStore: UserScriptValueStateStore =
   new UserScriptValueStateStore(new UserScriptValueFileAdapter());
 sharedUserScriptValueStateStore.attachDiagnosticSink(sharedUserScriptRuntimeStateRepository);
+const sharedUserScriptRepository: UserScriptRepository = new UserScriptRepository(sharedUserScriptValueStateStore);
 const sharedUserScriptRuntimeReadinessCoordinator: UserScriptRuntimeReadinessCoordinator =
   new UserScriptRuntimeReadinessCoordinator(
     sharedUserScriptRepository,

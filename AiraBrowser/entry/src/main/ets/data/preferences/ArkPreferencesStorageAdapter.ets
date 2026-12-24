@@ -317,8 +317,19 @@ export class ArkPreferencesStorageAdapter implements PreferencesStorageAdapter {
 
   async writeSitePermissionSettings(settings: SitePermissionSettings[]): Promise<void> {
     const store = await this.getStore();
+    const previous = store.hasSync(SITE_PERMISSIONS_KEY) ? store.getSync(SITE_PERMISSIONS_KEY, '[]') : undefined;
     store.putSync(SITE_PERMISSIONS_KEY, JSON.stringify(settings));
-    store.flushSync();
+    try {
+      store.flushSync();
+    } catch (error) {
+      // A later flush of another preference must not commit a failed permission change.
+      if (previous === undefined) {
+        store.deleteSync(SITE_PERMISSIONS_KEY);
+      } else {
+        store.putSync(SITE_PERMISSIONS_KEY, previous);
+      }
+      throw error as Error;
+    }
   }
 
   async flush(): Promise<void> {
@@ -1148,6 +1159,8 @@ export class ArkPreferencesStorageAdapter implements PreferencesStorageAdapter {
             location: this.normalizeSitePermissionRule(settings.location),
             sensor: this.normalizeSitePermissionRule(settings.sensor),
             clipboard: this.normalizeSitePermissionRule(settings.clipboard),
+            popup: this.normalizeSitePermissionRule(settings.popup),
+            inheritDeviceDefaults: settings.inheritDeviceDefaults === true,
             updatedAt: Number(settings.updatedAt) > 0 ? Number(settings.updatedAt) : 0
           };
           return normalizedSettings;

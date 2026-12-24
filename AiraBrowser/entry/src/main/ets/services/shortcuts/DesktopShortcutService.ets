@@ -14,6 +14,7 @@ import {
 } from '../../data/webapps/WebAppInstallModels';
 import {
   WebAppInstallRepository,
+  WebAppInstallRepositorySnapshot,
   sharedWebAppInstallRepository
 } from '../../data/webapps/WebAppInstallRepository';
 
@@ -102,9 +103,10 @@ export class DesktopShortcutService {
       };
     }
     const label = this.resolveShortcutLabel(target.title, normalizedUrl);
-    const shortcutId = this.buildShortcutId(normalizedUrl);
+    const installs = await this.installRepository.snapshot();
+    const shortcutId = this.resolveInstallShortcutId(normalizedUrl, installs);
     const createdAt = Date.now();
-    const previousRecord = await this.installRepository.findByShortcutId(shortcutId);
+    const previousRecord = installs.byShortcutId[shortcutId];
     try {
       const foregroundIcon = await this.resolveShortcutIconFile(
         context,
@@ -351,6 +353,24 @@ export class DesktopShortcutService {
       return 'absent';
     }
     return 'unknown';
+  }
+
+  private resolveInstallShortcutId(url: string, installs: WebAppInstallRepositorySnapshot): string {
+    // Editing preserves the pinned ID. Its original URL hash can now belong to a different destination.
+    const baseId = this.buildShortcutId(url);
+    if (installs.byShortcutId[baseId]?.launchUrl === url) {
+      return baseId;
+    }
+    const matching = installs.records.find((record: DesktopWebEntryRecord) => record.launchUrl === url);
+    if (matching !== undefined) {
+      return matching.shortcutId;
+    }
+    let candidate = baseId;
+    let suffix = 1;
+    while (installs.byShortcutId[candidate] !== undefined) {
+      candidate = `${baseId}_${suffix++}`;
+    }
+    return candidate;
   }
 
   private buildShortcutId(url: string): string {

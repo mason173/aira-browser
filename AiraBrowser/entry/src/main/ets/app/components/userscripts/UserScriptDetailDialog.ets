@@ -25,6 +25,7 @@ export struct UserScriptDetailDialog {
   @StorageProp(BROWSER_THEME_STORAGE_TEXT_SECONDARY_KEY) private storedSecondaryTextColor: string = '#5F6875';
   @Link state: UserScriptDetailState;
   onToggleScript: (enabled: boolean) => void = (_enabled: boolean): void => {};
+  onEditScript: () => void = (): void => {};
   onDeleteScript: () => void = (): void => {};
   onClose: () => void = (): void => {};
 
@@ -56,12 +57,23 @@ export struct UserScriptDetailDialog {
       .edgeEffect(EdgeEffect.None)
 
       if (this.state.found) {
-        Row() {
+        Column({ space: 8 }) {
+          BrowserSheetActionButton({
+            label: $r('app.string.user_script_edit_code'),
+            emphasis: 'primary',
+            accentColor: this.storedAccentColor,
+            stacked: true,
+            buttonHeight: 40,
+            fontSize: 14,
+            actionEnabled: this.state.actions.editEnabled,
+            onAction: (): void => {
+              this.onEditScript();
+            }
+          })
           BrowserSheetActionButton({
             label: $r('app.string.user_script_delete'),
             emphasis: 'destructive',
-            fillAvailableWidth: false,
-            buttonWidth: 120,
+            stacked: true,
             buttonHeight: 40,
             fontSize: 14,
             actionEnabled: this.state.actions.deleteEnabled,
@@ -72,7 +84,6 @@ export struct UserScriptDetailDialog {
         }
         .width('100%')
         .padding({ left: 24, right: 24, top: 8, bottom: 20 })
-        .justifyContent(FlexAlign.End)
       }
     }
     .attributeModifier(CENTERED_DIALOG_SYSTEM_TALL_SURFACE_MODIFIER)

@@ -12,6 +12,7 @@ import { SETTINGS_DESKTOP_SCROLLBAR_GUTTER } from '../settings/SettingsLayout';
 import {
   BROWSER_THEME_STORAGE_ACCENT_KEY,
   BROWSER_THEME_STORAGE_DIVIDER_KEY,
+  BROWSER_THEME_STORAGE_ON_PRIMARY_KEY,
   BROWSER_THEME_STORAGE_PAGE_BACKGROUND_KEY,
   BROWSER_THEME_STORAGE_PRESSED_BACKGROUND_KEY,
   BROWSER_THEME_STORAGE_SURFACE_BACKGROUND_KEY,
@@ -23,6 +24,7 @@ import { resolveAppResourceText } from '../../../core/resources/AppResourceText'
 @Component
 export struct UserScriptDetailScreen {
   @StorageProp(BROWSER_THEME_STORAGE_ACCENT_KEY) private storedAccentColor: string = '#0A59F7';
+  @StorageProp(BROWSER_THEME_STORAGE_ON_PRIMARY_KEY) private storedOnPrimaryColor: string = '#FFFFFF';
   @StorageProp(BROWSER_THEME_STORAGE_DIVIDER_KEY) private storedDividerColor: string = '#E3E8EF';
   @StorageProp(BROWSER_THEME_STORAGE_PAGE_BACKGROUND_KEY) private storedPageBackgroundColor: string = DEFAULT_THEME_PALETTE.light.pageBackground;
   @StorageProp(BROWSER_THEME_STORAGE_PRESSED_BACKGROUND_KEY) private storedPressedBackgroundColor: string = '#DDE4EC';
@@ -47,6 +49,7 @@ export struct UserScriptDetailScreen {
   };
   onToggleScript: (enabled: boolean) => void = (_enabled: boolean) => {};
   onOpenExtensionsPage: () => void = () => {};
+  onEditScript: () => void = () => {};
   onDeleteScript: () => void = () => {};
   onBack: () => void = () => {
     router.back();
@@ -172,22 +175,37 @@ export struct UserScriptDetailScreen {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
 
-      Button($r('app.string.user_script_open_extensions_page'))
-        .width('100%')
-        .height(40)
-        .type(ButtonType.Normal)
-        .fontSize(15)
-        .fontColor(this.storedAccentColor)
-        .backgroundColor(this.storedPressedBackgroundColor)
-        .borderRadius(this.desktopPresentation ? 8 : 20)
-        .onClick(() => {
-          this.onOpenExtensionsPage();
-        })
+      Column({ space: 8 }) {
+        if (this.state.actions.editEnabled) {
+          this.buildStatusAction($r('app.string.user_script_edit_code'), true)
+        }
+        this.buildStatusAction($r('app.string.user_script_open_extensions_page'), false)
+      }
+      .width('100%')
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 16, bottom: 16 })
     .backgroundColor(this.storedSurfaceBackgroundColor)
     .borderRadius(this.resolveGroupRadius())
+  }
+
+  @Builder
+  private buildStatusAction(label: ResourceStr, edit: boolean) {
+    Button(label)
+      .width('100%')
+      .height(40)
+      .type(ButtonType.Normal)
+      .fontSize(15)
+      .fontColor(edit ? this.storedOnPrimaryColor : this.storedAccentColor)
+      .backgroundColor(edit ? this.storedAccentColor : this.storedPressedBackgroundColor)
+      .borderRadius(this.desktopPresentation ? 8 : 20)
+      .onClick(() => {
+        if (edit) {
+          this.onEditScript();
+        } else {
+          this.onOpenExtensionsPage();
+        }
+      })
   }
 
   @Builder

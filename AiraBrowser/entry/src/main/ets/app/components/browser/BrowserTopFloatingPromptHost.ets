@@ -28,7 +28,9 @@ import {
   BROWSER_THEME_STORAGE_PRESSED_BACKGROUND_KEY
 } from '../../../core/theme/BrowserThemeStorageKeys';
 import {
-  BrowserTopFloatingPromptLayoutViewModel
+  BrowserTopFloatingPromptLayoutViewModel,
+  EXTERNAL_NAVIGATION_PROMPT_HEIGHT_VP,
+  ExternalNavigationPromptPlacement
 } from '../../../core/browser/BrowserTopFloatingPromptLayoutViewModel';
 
 const HIDDEN_TOP_FLOATING_PROMPT_STATE: BrowserTopFloatingPromptHostState = {
@@ -94,15 +96,13 @@ const HIDDEN_TOP_FLOATING_PROMPT_STATE: BrowserTopFloatingPromptHostState = {
       tabId: '',
       url: '',
       sourcePageUrl: '',
-      title: '',
-      subtitle: '',
       appName: '',
       originLabel: '',
       iconUri: '',
       trigger: 'automatic',
       createdAt: 0
     },
-    topOffsetVp: 0
+    minimumTopVp: 0
   },
   webpageTranslation: {
     visible: false,
@@ -133,9 +133,6 @@ export function resolveBrowserTopFloatingPromptTopOffsetVp(state: BrowserTopFloa
   if (state.activeKind === 'url_threat') {
     return state.urlThreat.topOffsetVp;
   }
-  if (state.activeKind === 'external_navigation') {
-    return state.externalNavigation.topOffsetVp;
-  }
   if (state.activeKind === 'offline_save') {
     return state.offlineSave.topOffsetVp;
   }
@@ -156,12 +153,22 @@ export function resolveBrowserTopFloatingPromptTopOffsetVp(state: BrowserTopFloa
 
 export function resolveBrowserTopFloatingPromptFrame(
   state: BrowserTopFloatingPromptHostState,
-  containerWidthVp: number
+  containerWidthVp: number,
+  placement: ExternalNavigationPromptPlacement | undefined
 ): BrowserTopFloatingPromptFrame {
-  const layout = new BrowserTopFloatingPromptLayoutViewModel().resolve({
+  const viewModel = new BrowserTopFloatingPromptLayoutViewModel();
+  const layout = viewModel.resolve({
     containerWidthVp: containerWidthVp,
     horizontalMarginVp: FLOATING_PROMPT_CARD_HORIZONTAL_MARGIN
   });
+  if (state.activeKind === 'external_navigation' && placement !== undefined) {
+    return {
+      widthVp: layout.surfaceWidthVp,
+      heightVp: EXTERNAL_NAVIGATION_PROMPT_HEIGHT_VP,
+      leftVp: layout.surfaceLeftVp,
+      topVp: viewModel.resolveExternalNavigationTopVp(placement, state.externalNavigation.minimumTopVp)
+    };
+  }
   return {
     widthVp: layout.surfaceWidthVp,
     heightVp: FLOATING_PROMPT_CARD_HEIGHT,
@@ -198,6 +205,7 @@ export struct BrowserTopFloatingPromptHost {
           }) {
             TopFloatingSwipeDismissContainer({
               active: this.isPromptPresentationReady(),
+              dismissDownward: this.state.activeKind === 'external_navigation',
               resetKey: this.resolveSwipeResetKey(),
               flyoutOffsetYVp: BROWSER_TOP_FLOATING_PROMPT_SWIPE_FLYOUT_OFFSET_Y,
               onDismissed: () => {
@@ -210,7 +218,8 @@ export struct BrowserTopFloatingPromptHost {
         }
         .width('100%')
         .opacity(this.promptEntered ? 1 : 0)
-        .translate({ y: this.promptEntered ? 0 : FLOATING_PROMPT_CARD_HIDDEN_OFFSET_Y })
+        .translate({ y: this.promptEntered ? 0 : (this.state.activeKind === 'external_navigation' ?
+          -FLOATING_PROMPT_CARD_HIDDEN_OFFSET_Y : FLOATING_PROMPT_CARD_HIDDEN_OFFSET_Y) })
         .animation({
           duration: FLOATING_PROMPT_CARD_ANIMATION_MS,
           curve: TOP_FLOATING_OVERLAY_ENTRY_CURVE
@@ -264,8 +273,8 @@ export struct BrowserTopFloatingPromptHost {
     } else if (this.state.activeKind === 'external_navigation') {
       BrowserExternalNavigationPromptCard({
         state: this.state.externalNavigation.state,
-        onOpen: () => {
-          this.onAction({ type: 'external_navigation', externalNavigationAction: 'open' });
+        onAction: (action) => {
+          this.onAction({ type: 'external_navigation', externalNavigationAction: action });
         }
       })
     } else if (this.state.activeKind === 'background_open') {

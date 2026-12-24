@@ -28,8 +28,14 @@ function load(name, dependencies) {
 // Exercise the installation flow and repository. Only the platform and icon I/O are simulated.
 function setup(check, request = async () => {}) {
   const requests = [];
+  const stored = new Map();
   const deps = {
-    AppRuntimeContext: { hasApplicationContext: () => false },
+    AppRuntimeContext: { hasApplicationContext: () => true, getApplicationContext: () => ({}) },
+    preferences: { getPreferences: async () => ({
+      get: async (key, fallback) => stored.get(key) ?? fallback,
+      put: async (key, value) => { stored.set(key, value); },
+      flush: async () => {}
+    }) },
     productViewManager: {
       checkPinShortcutPermitted: check,
       requestNewPinShortcut: async (context, tid) => { requests.push(tid); await request(tid); }
@@ -42,9 +48,9 @@ function setup(check, request = async () => {}) {
   const repository = new deps.WebAppInstallRepository();
   const service = new deps.DesktopShortcutService(repository, { prepare: async (source, dest) => dest });
   const context = { filesDir: '/test' };
-  const add = id => service.addWebPageShortcut(context, {
+  const add = (id, metadata = {}) => service.addWebPageShortcut(context, {
     url: 'https://site' + id + '.test/', title: 'Site ' + id, preparedIconPath: '/test/source.png',
-    bundleName: 'org.aira.browser', moduleName: 'entry', abilityName: 'EntryAbility'
+    bundleName: 'org.aira.browser', moduleName: 'entry', abilityName: 'EntryAbility', ...metadata
   });
   return { add, requests, repository, view: new deps.WebAppSettingsViewModel() };
 }
@@ -96,6 +102,38 @@ test('an existing shortcut stays installed without a new pin request', async () 
   assert.equal(result.ok, true);
   assert.equal(result.record.installState, 'installed');
   assert.equal(s.requests.length, 0);
+});
+
+const emptyMetadata = { scope: '', manifestUrl: '', display: '', themeColor: '', backgroundColor: '' };
+
+test('reinstalling the original URL keeps the edited shortcut and its icon separate', async () => {
+  const s = setup(async (_, id, want) => {
+    assert.equal(want.parameters['aira.shortcutId'], id);
+    return s.requests.includes(id) ? { code: existsCode } : { code: 0, tid: id };
+  });
+  const first = (await s.add(1)).record;
+  const edited = await s.repository.updateLaunchUrl(first.shortcutId, first.launchUrl, {
+    launchUrl: 'https://site2.test/', origin: 'https://site2.test', ...emptyMetadata
+  });
+  assert.equal(edited.shortcutId, first.shortcutId);
+  const second = (await s.add(1)).record;
+  assert.notEqual(second.shortcutId, first.shortcutId);
+  assert.notEqual(second.iconPath, first.iconPath);
+  await s.repository.refresh();
+  assert.deepEqual(await s.repository.findByShortcutId(first.shortcutId), edited);
+  assert.equal((await s.add(2)).shortcutId, first.shortcutId);
+  assert.equal((await s.add(1)).shortcutId, second.shortcutId);
+  assert.equal(s.requests.length, 2);
+  assert.equal((await s.repository.getAll()).length, 2);
+});
+
+test('empty metadata on reinstall clears obsolete manifest fields', async () => {
+  const s = setup(async (_, id) => s.requests.includes(id) ? { code: existsCode } : { code: 0, tid: id });
+  const first = await s.add(1, { scope: 'https://site1.test/', manifestUrl: 'https://site1.test/app.json',
+    display: 'standalone', themeColor: '#123456', backgroundColor: '#654321' });
+  const updated = await s.add(1, emptyMetadata);
+  assert.equal(updated.shortcutId, first.shortcutId);
+  for (const key of Object.keys(emptyMetadata)) assert.equal(updated.record[key], '', key);
 });
 
 test('a quota change before confirmation uses the limit supplied by this check', async () => {

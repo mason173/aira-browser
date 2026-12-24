@@ -208,15 +208,10 @@ export class WebRuntimeBridge {
   }
 
   buildWindowOpenAction(targetUrl: string, isAlert: boolean): WebWindowOpenAction {
-    const trimmedUrl = targetUrl.trim();
-    if (trimmedUrl.length === 0) {
-      return {
-        type: 'ignore',
-        targetUrl: '',
-        helperMessage: resolveAppResourceText($r('app.string.web_runtime_no_address')),
-        title: ''
-      };
-    }
+    // A page can create a blank child first and populate it via the returned window.
+    // Keep the original ArkWeb event for the controller handoff.
+    const address = targetUrl.trim();
+    const trimmedUrl = address.length === 0 ? 'about:blank' : address;
 
     if (!this.canLoadInWebView(trimmedUrl)) {
       return {

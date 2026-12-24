@@ -81,7 +81,9 @@ export class UserScriptUpdateService {
     );
   }
 
-  async updateScript(
+  // Source availability is provisional until the lifecycle coordinator has
+  // materialized all dependencies and persisted the replacement package.
+  async prepareUpdate(
     record: InstalledUserScriptState,
     checkedAt: number = Date.now()
   ): Promise<UserScriptUpdatePackageResult> {
@@ -133,13 +135,13 @@ export class UserScriptUpdateService {
     return {
       scriptId: record.id,
       scriptName: parsed.candidate.name,
-      status: 'updated',
+      status: 'available',
       previousVersion: record.version,
       nextVersion: parsed.candidate.version,
       checkedAt: checkedAt,
       message: needsResourceRematerialization && parsed.candidate.version === record.version
-        ? resolveAppResourceText($r('app.string.user_script_update_resources_refreshed'))
-        : resolveAppResourceText($r('app.string.user_script_update_updated_to'), parsed.candidate.version),
+        ? resolveAppResourceText($r('app.string.user_script_update_resource_compat'))
+        : resolveAppResourceText($r('app.string.user_script_update_found_version'), record.version, parsed.candidate.version),
       warnings: parsed.warnings,
       candidate: parsed.candidate
     };

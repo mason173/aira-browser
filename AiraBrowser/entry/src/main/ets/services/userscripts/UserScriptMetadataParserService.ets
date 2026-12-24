@@ -48,13 +48,15 @@ export class UserScriptMetadataParserService {
   parse(
     source: string,
     installSource: UserScriptPackageSource = 'paste',
-    sourceUrl: string = ''
+    sourceUrl: string = '',
+    preserveSource: boolean = false
   ): UserScriptMetadataParseResult {
     const normalizedSource = source.trim();
     if (normalizedSource.length === 0) {
       return this.fail(resolveAppResourceText($r('app.string.user_script_parse_empty')));
     }
-    if (normalizedSource.length > MAX_USER_SCRIPT_SOURCE_LENGTH) {
+    const packageSource = preserveSource ? source : normalizedSource;
+    if (packageSource.length > MAX_USER_SCRIPT_SOURCE_LENGTH) {
       return this.fail(resolveAppResourceText($r('app.string.user_script_source_too_large')));
     }
     const header = this.extractHeader(normalizedSource);
@@ -83,7 +85,7 @@ export class UserScriptMetadataParserService {
       version: this.firstNonEmpty(fields.versions) || '0.0.0',
       description: this.firstNonEmpty(fields.descriptions),
       iconUrl: this.iconService.resolveIconUrl(this.firstNonEmpty(fields.icons), sourceUrl),
-      source: normalizedSource,
+      source: packageSource,
       sourceUrl: sourceUrl.trim(),
       updateUrl: this.firstNonEmpty(fields.updateUrls),
       downloadUrl: this.firstNonEmpty(fields.downloadUrls),

@@ -84,6 +84,7 @@ export struct UserScriptsScreen {
   };
   onToggleScript: (scriptId: string, enabled: boolean) => void = (_scriptId: string, _enabled: boolean) => {};
   onEditScript: (scriptId: string) => void = (_scriptId: string) => {};
+  onOpenScriptDetail: (scriptId: string) => void = (_scriptId: string) => {};
   onUpdateScript: (scriptId: string) => void = (_scriptId: string) => {};
   onExportScript: (scriptId: string) => void = (_scriptId: string) => {};
   onUpdateAllScripts: () => void = () => {};
@@ -690,7 +691,7 @@ export struct UserScriptsScreen {
       .stateEffect(true)
       .onClick(() => {
         if (action === 'detail') {
-          this.onEditScript(scriptId);
+          this.onOpenScriptDetail(scriptId);
           return;
         }
         this.onDeleteScript(scriptId);
@@ -745,7 +746,7 @@ export struct UserScriptsScreen {
             }),
           TapGesture()
             .onAction(() => {
-              this.onEditScript(row.id);
+              this.onOpenScriptDetail(row.id);
             })
         )
       )
@@ -808,6 +809,10 @@ export struct UserScriptsScreen {
     Menu() {
       MenuItem({ content: $r('app.string.user_script_menu_view_detail') })
         .onClick(() => {
+          this.onOpenScriptDetail(row.id);
+        })
+      MenuItem({ content: $r('app.string.user_script_edit_code') })
+        .onClick(() => {
           this.onEditScript(row.id);
         })
       MenuItem({ content: $r('app.string.user_script_check_updates') })
@@ -839,6 +844,12 @@ export struct UserScriptsScreen {
       MenuItemGroup() {
         BrowserDesktopContextMenuItem({
           label: $r('app.string.user_script_menu_view_detail'),
+          onAction: (): void => {
+            this.onOpenScriptDetail(row.id);
+          }
+        })
+        BrowserDesktopContextMenuItem({
+          label: $r('app.string.user_script_edit_code'),
           onAction: (): void => {
             this.onEditScript(row.id);
           }

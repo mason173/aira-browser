@@ -335,6 +335,10 @@ class InMemoryUserScriptRepository implements LocalBackupUserScriptRepository {
 class StatefulUserScriptRepository extends UserScriptRepository {
   private scripts: InstalledUserScriptState[] = [];
 
+  constructor(valueStore: UserScriptValueStateStore) {
+    super(valueStore);
+  }
+
   initialize(): Promise<UserScriptSettings> {
     return Promise.resolve(this.getSettings());
   }
@@ -402,12 +406,12 @@ class InMemoryValueBytesAdapter implements UserScriptValueCommittedBytesAdapter 
 }
 
 class ScriptFixture {
-  readonly repository: StatefulUserScriptRepository = new StatefulUserScriptRepository();
   readonly valueStore: UserScriptValueStateStore = new UserScriptValueStateStore(
     new InMemoryValueBytesAdapter(),
     0,
     (): number => 1000
   );
+  readonly repository: StatefulUserScriptRepository = new StatefulUserScriptRepository(this.valueStore);
   readonly lifecycle: UserScriptPackageLifecycleCoordinator = new UserScriptPackageLifecycleCoordinator(
     this.repository,
     this.valueStore,

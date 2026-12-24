@@ -77,6 +77,26 @@ const USER_SCRIPT_CAPABILITIES: UserScriptCapabilityDescriptor[] = [
   capability('unsafeWindow', 'unsafeWindow', [], ['unsafeWindow'], true, $r('app.string.user_script_cap_unsafe_window'))
 ];
 
+// The runtime provides a binding even when its grant is absent. The implementation
+// checks the grant on invocation. Cookie operations share the GM_cookie object.
+function collectRuntimeBindings(): string {
+  const names: string[] = ['GM', 'GM_script', 'GM_webextPref', 'GM_xmlHttpRequestPromise'];
+  USER_SCRIPT_CAPABILITIES.forEach((descriptor: UserScriptCapabilityDescriptor) => {
+    if (!descriptor.runtimeExposed || descriptor.grant === 'GM_cookieSet' || descriptor.grant === 'GM_cookieDelete') {
+      return;
+    }
+    const exposedNames: string[] = [descriptor.grant, ...descriptor.aliases];
+    exposedNames.forEach((name: string) => {
+      if (name === 'unsafeWindow' || /^GM_\w+$/.test(name)) {
+        names.push(name);
+      }
+    });
+  });
+  return names.join(', ');
+}
+
+export const USER_SCRIPT_RUNTIME_BINDINGS: string = collectRuntimeBindings();
+
 function capability(
   grant: UserScriptGrant,
   flagName: string,

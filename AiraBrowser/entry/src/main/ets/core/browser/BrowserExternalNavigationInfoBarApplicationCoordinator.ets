@@ -167,7 +167,9 @@ export class BrowserExternalNavigationInfoBarApplicationCoordinator {
       }
     }, EXTERNAL_NAVIGATION_PROMPT_DURATION_MS);
     this.publishPromptState(plan.promptState);
-    this.hydratePromptPresentation(origin, request, promptId, iconUri);
+    if (plan.promptState.appIconId === undefined) {
+      this.hydratePromptPresentation(origin, request, promptId, iconUri);
+    }
     return plan.promptState;
   }
 
@@ -211,8 +213,6 @@ export class BrowserExternalNavigationInfoBarApplicationCoordinator {
       tabId: currentState.tabId,
       url: currentState.url,
       sourcePageUrl: currentState.sourcePageUrl,
-      title: `此网站请求打开 ${normalizedAppName}`,
-      subtitle: currentState.subtitle,
       appName: normalizedAppName,
       originLabel: currentState.originLabel,
       iconUri: currentState.iconUri,
@@ -240,8 +240,6 @@ export class BrowserExternalNavigationInfoBarApplicationCoordinator {
       tabId: currentState.tabId,
       url: currentState.url,
       sourcePageUrl: currentState.sourcePageUrl,
-      title: currentState.title,
-      subtitle: currentState.subtitle,
       appName: currentState.appName,
       originLabel: currentState.originLabel,
       iconUri: iconUri,

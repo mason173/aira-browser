@@ -160,9 +160,10 @@ export class UserScriptRuntimeStateRepository implements UserScriptValueDiagnost
   }
 
   async recordExecutionResults(
-    results: UserScriptRuntimeExecutionResultInput[]
+    results: UserScriptRuntimeExecutionResultInput[],
+    skipped: UserScriptRuntimeSkippedResultInput[] = []
   ): Promise<UserScriptRuntimeStateSettings> {
-    if (results.length === 0 || !await this.ensureInitializedForMutation()) {
+    if ((results.length === 0 && skipped.length === 0) || !await this.ensureInitializedForMutation()) {
       return this.getSettings();
     }
     let nextSettings = this.settings;
@@ -174,6 +175,17 @@ export class UserScriptRuntimeStateRepository implements UserScriptValueDiagnost
         injectionPhase: result.injectionPhase,
         errorMessage: result.success ? '' : result.errorMessage,
         skipReason: '',
+        bridgeCapability: '',
+        bridgeRejectReason: ''
+      }, now);
+    });
+    skipped.forEach((result: UserScriptRuntimeSkippedResultInput): void => {
+      nextSettings = this.buildUpsertedSettings(nextSettings, result.scriptId, {
+        status: 'skipped',
+        url: result.url,
+        injectionPhase: result.injectionPhase,
+        errorMessage: '',
+        skipReason: result.skipReason,
         bridgeCapability: '',
         bridgeRejectReason: ''
       }, now);
@@ -204,23 +216,7 @@ export class UserScriptRuntimeStateRepository implements UserScriptValueDiagnost
   async recordSkippedResults(
     results: UserScriptRuntimeSkippedResultInput[]
   ): Promise<UserScriptRuntimeStateSettings> {
-    if (results.length === 0 || !await this.ensureInitializedForMutation()) {
-      return this.getSettings();
-    }
-    let nextSettings = this.settings;
-    const now = Date.now();
-    results.forEach((result: UserScriptRuntimeSkippedResultInput): void => {
-      nextSettings = this.buildUpsertedSettings(nextSettings, result.scriptId, {
-        status: 'skipped',
-        url: result.url,
-        injectionPhase: result.injectionPhase,
-        errorMessage: '',
-        skipReason: result.skipReason,
-        bridgeCapability: '',
-        bridgeRejectReason: ''
-      }, now);
-    });
-    return this.persistSettings(nextSettings);
+    return this.recordExecutionResults([], results);
   }
 
   async recordBridgeRejected(
@@ -297,19 +293,20 @@ export class UserScriptRuntimeStateRepository implements UserScriptValueDiagnost
       return record.scriptId === normalizedScriptId;
     });
     const failed = next.status === 'failed';
+    const skipped = next.status === 'skipped';
     const record: UserScriptRuntimeStateRecord = {
       scriptId: normalizedScriptId,
       status: next.status,
       lastUrl: next.url.trim(),
       lastInjectionPhase: this.normalizeInjectionPhase(next.injectionPhase),
-      lastErrorMessage: failed ? this.truncateErrorMessage(next.errorMessage) : '',
-      lastSkipReason: next.status === 'skipped' ? this.truncateReason(next.skipReason) : '',
+      lastErrorMessage: skipped ? existing?.lastErrorMessage ?? '' : this.truncateErrorMessage(next.errorMessage),
+      lastSkipReason: skipped ? this.truncateReason(next.skipReason) : '',
       lastBridgeCapability: failed ? this.truncateReason(next.bridgeCapability) : '',
       lastBridgeRejectReason: failed ? this.truncateReason(next.bridgeRejectReason) : '',
-      lastRunAt: now,
-      lastSuccessAt: failed ? existing?.lastSuccessAt ?? 0 : now,
+      lastRunAt: skipped ? existing?.lastRunAt ?? 0 : now,
+      lastSuccessAt: next.status === 'success' ? now : existing?.lastSuccessAt ?? 0,
       lastFailureAt: failed ? now : existing?.lastFailureAt ?? 0,
-      runCount: Math.max(0, existing?.runCount ?? 0) + 1,
+      runCount: Math.max(0, existing?.runCount ?? 0) + (skipped ? 0 : 1),
       failureCount: Math.max(0, existing?.failureCount ?? 0) + (failed ? 1 : 0)
     };
     const nextRecords = settings.records

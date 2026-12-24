@@ -47,7 +47,7 @@ export class UserScriptRuntimeReadinessCoordinator {
       return [];
     }
     return this.scriptRepository.listScripts().filter((script: InstalledUserScriptState): boolean => {
-      return this.valueStore.isScriptStateAvailable(script.id);
+      return !this.scriptRepository.isRemovingScript(script.id) && this.valueStore.isScriptStateAvailable(script.id);
     });
   }
 
@@ -55,7 +55,7 @@ export class UserScriptRuntimeReadinessCoordinator {
     if (!this.isExecutionReady()) {
       return undefined;
     }
-    if (!this.valueStore.isScriptStateAvailable(scriptId)) {
+    if (this.scriptRepository.isRemovingScript(scriptId) || !this.valueStore.isScriptStateAvailable(scriptId)) {
       return undefined;
     }
     return this.scriptRepository.findScript(scriptId);

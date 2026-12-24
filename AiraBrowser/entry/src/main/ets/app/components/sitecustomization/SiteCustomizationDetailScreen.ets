@@ -4,6 +4,7 @@ import {
 } from '../../../core/sitecustomization/SiteCustomizationManagementViewModel';
 import {
   SiteCustomizationPermissionGroupState,
+  SiteCustomizationPermissionOptionState,
   SiteJavaScriptPolicy
 } from '../../../core/sitecustomization/SiteCustomizationManagementCoordinator';
 import {
@@ -377,7 +378,7 @@ export struct SiteCustomizationDetailSections {
       SettingsNavigationRow({
         title: group.title,
         desktopPresentation: this.desktopPresentation,
-        value: this.resolveRuleLabel(group.selectedRule),
+        value: this.resolveRuleLabel(group),
         rowPosition: rowPosition,
         primaryTextColor: this.storedPrimaryTextColor,
         secondaryTextColor: this.storedSecondaryTextColor,
@@ -458,14 +459,11 @@ export struct SiteCustomizationDetailSections {
     return `${this.renderVersion}_${group.kind}_${group.selectedRule}`;
   }
 
-  private resolveRuleLabel(rule: string): ResourceStr {
-    if (rule === 'allow') {
-      return $r('app.string.settings_site_capability_rule_allow');
-    }
-    if (rule === 'block') {
-      return $r('app.string.settings_site_capability_rule_block');
-    }
-    return $r('app.string.settings_site_capability_rule_ask');
+  private resolveRuleLabel(group: SiteCustomizationPermissionGroupState): ResourceStr {
+    const selected = group.options.find((option: SiteCustomizationPermissionOptionState) => {
+      return option.value === group.selectedRule;
+    });
+    return selected?.label ?? '';
   }
 
   private resolveRowPosition(index: number, total: number): 'single' | 'first' | 'middle' | 'last' {

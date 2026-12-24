@@ -141,3 +141,77 @@ test('a blocked document never reaches the deferred web load', async () => {
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.deepEqual(loads, []);
 });
+
+test('app requests sit above the largest bottom obstruction without adding overlapping insets', () => {
+  const { BrowserTopFloatingPromptLayoutViewModel, EXTERNAL_NAVIGATION_PROMPT_HEIGHT_VP: height } =
+    load('core/browser/BrowserTopFloatingPromptLayoutViewModel');
+  const layout = new BrowserTopFloatingPromptLayoutViewModel();
+  const placement = { viewportHeightVp: 820, safeBottomVp: 24, keyboardVp: 0, reservedBottomVp: 0, toolbarOverlapVp: 0 };
+  const bottom = changes => layout.resolveExternalNavigationTopVp({ ...placement, ...changes }, 36) + height;
+  assert.equal(bottom({}), 820 - 24 - 12);
+  assert.equal(bottom({ toolbarOverlapVp: 76, reservedBottomVp: 60 }), 820 - 76 - 12);
+  assert.equal(bottom({ toolbarOverlapVp: 68, reservedBottomVp: 84 }), 820 - 84 - 12);
+  assert.equal(bottom({ toolbarOverlapVp: 76, keyboardVp: 308 }), 820 - 308 - 12);
+  assert.equal(bottom({ toolbarOverlapVp: 308 + 76, keyboardVp: 308 }), 820 - 308 - 76 - 12);
+  assert.equal(bottom({ viewportHeightVp: 120, keyboardVp: 110 }), 36 + height);
+  assert.equal(bottom({ keyboardVp: NaN, reservedBottomVp: -1 }), bottom({}));
+  const desktop = layout.resolve({ containerWidthVp: 1024, horizontalMarginVp: 14 });
+  assert.equal(desktop.surfaceWidthVp, 480);
+  assert.equal(desktop.surfaceLeftVp, (1024 - 480) / 2);
+  assert.equal(layout.resolve({ containerWidthVp: 360, horizontalMarginVp: 14 }).surfaceWidthVp, 332);
+});
+
+function promptFixture() {
+  const resources = JSON.parse(fs.readFileSync(path.join(root, '../resources/base/element/string.json'), 'utf8'));
+  const prompt = load('core/browser/ExternalNavigationPromptViewModel', {
+    '../../services/search/ExternalAppSearchService': load('services/search/ExternalAppSearchService'),
+    '../resources/AppResourceText': {
+      resolveAppResourceText: key => resources.string.find(item => 'app.string.' + item.name === key).value
+    }
+  });
+  const { BrowserInfoBarQueue } = load('core/browser/BrowserInfoBarQueue', {
+    './ExternalNavigationPromptViewModel': prompt
+  });
+  const queue = new BrowserInfoBarQueue();
+  const show = (url, appName = '测试应用') => queue.enqueueExternalNavigationPrompt({
+    tabId: 'a', url, appName, sourcePageUrl: article, createdAt: 123, originLabel: publisher,
+    dataScopeLabel: '', iconUri: 'file://cached-site-icon', trigger: 'user_gesture'
+  }).promptState;
+  return { show, queue, viewModel: new prompt.ExternalNavigationPromptViewModel() };
+}
+
+test('the app request uses known app identities without trusting lookalike store links or URL parameters', () => {
+  const { show } = promptFixture();
+  const store = show('store://appgallery.huawei.com/app/detail?id=example', 'store 应用');
+  assert.equal(store.appName, '应用市场');
+  assert.equal(store.appIconId, 'appgallery');
+  assert.equal(show('BILIBILI://video/123', '哔哩哔哩 App').appIconId, 'bilibili');
+  assert.equal(show('qklink://open', '夸克 App').appIconId, 'quark');
+  assert.equal(show('quark://open').appIconId, 'quark');
+  assert.equal(show('zhihu://question/123').appIconId, 'zhihu');
+  for (const url of ['store://appgallery.huawei.com.fake.test/app', 'store://appgallery.huawei.com@fake.test/',
+    'https://example.test/?url=store://appgallery.huawei.com', 'other://open']) {
+    const fallback = show(url);
+    assert.equal(fallback.appIconId, undefined);
+    assert.equal(fallback.appName, '测试应用');
+    assert.equal(fallback.iconUri, 'file://cached-site-icon');
+  }
+});
+
+test('the app prompt follows the source page and only an explicit open consumes the link for launching', () => {
+  const { show, queue, viewModel } = promptFixture();
+  const url = 'store://appgallery.huawei.com/app/detail?id=example';
+  const state = show(url);
+  const context = { activeTabId: 'a', currentPageUrl: article, pageVisible: true };
+  assert.equal(viewModel.resolveForPageContext(state, context), state);
+  for (const changes of [{ activeTabId: 'b' }, { currentPageUrl: publisher }, { pageVisible: false }]) {
+    assert.equal(viewModel.resolveForPageContext(state, { ...context, ...changes }).visible, false);
+  }
+  assert.equal(queue.consumeExternalNavigationDismiss().action, 'suppress_after_cancel');
+  assert.equal(queue.consumeExternalNavigationConfirm().action, 'none');
+  show(url);
+  const plan = queue.consumeExternalNavigationConfirm();
+  assert.equal(plan.action, 'open_external');
+  assert.equal(plan.url, url);
+  assert.equal(queue.consumeExternalNavigationConfirm().action, 'none');
+});

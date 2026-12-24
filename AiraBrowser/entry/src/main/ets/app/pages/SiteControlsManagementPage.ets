@@ -8,7 +8,8 @@ import {
   SiteControlsListState
 } from '../../core/sitecontrols/SiteControlsCoordinator';
 import {
-  sharedPreferencesRepository
+  sharedPreferencesRepository,
+  sharedSitePolicyService
 } from '../bootstrap/BrowserAppRuntime';
 import {
   sharedBrowserSitePrivacyRuleRepository,
@@ -17,6 +18,7 @@ import {
 } from '../bootstrap/BrowserAppRuntime';
 import {
   BrowserBoundaryRouteState,
+  isPrivateBoundaryRoute,
   readBrowserBoundaryRouteState
 } from '../../common/utils/RouteParamUtils';
 import { BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from '../../common/models/BrowserModels';
@@ -143,8 +145,11 @@ struct SiteControlsManagementPage {
   }
 
   private refreshList(): void {
-    this.state = this.coordinator.buildListState(this.profileId, this.query, 'all');
-    this.siteListState = this.siteCustomizationCoordinator.buildListState(this.profileId, this.query);
+    const sessionPermissions = isPrivateBoundaryRoute(this.dataScope, this.privacyMode)
+      ? sharedSitePolicyService.listSessionSitePermissionSettings(this.profileId)
+      : undefined;
+    this.state = this.coordinator.buildListState(this.profileId, this.query, 'all', sessionPermissions);
+    this.siteListState = this.siteCustomizationCoordinator.buildListState(this.profileId, this.query, sessionPermissions);
     this.customizationCapabilities = this.buildCustomizationCapabilities();
   }
 

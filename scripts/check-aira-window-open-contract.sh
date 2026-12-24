@@ -21,6 +21,7 @@ ACTIVE_TAB_RUNTIME_RESTORE_COORDINATOR="${SOURCE_ROOT}/services/web/BrowserActiv
 WEB_COMPONENT_CONTROLLER="${SOURCE_ROOT}/core/web/BrowserWebComponentController.ets"
 WEB_PAGE_CONTROLLER="${SOURCE_ROOT}/core/web/BrowserWebPageController.ets"
 WINDOW_OPEN_APP="${SOURCE_ROOT}/core/browser/BrowserWindowOpenApplicationCoordinator.ets"
+POPUP_PERMISSIONS="${SOURCE_ROOT}/core/browser/BrowserPopupPermissionCoordinator.ets"
 APP_URL_OPEN="${SOURCE_ROOT}/core/browser/BrowserAppUrlOpenCoordinator.ets"
 MAIN_BACK="${SOURCE_ROOT}/core/browser/BrowserMainBackCoordinator.ets"
 TAB_CLOSE="${SOURCE_ROOT}/core/browser/BrowserTabCloseCoordinator.ets"
@@ -254,6 +255,26 @@ require_order_after "${WINDOW_OPEN_APP}" \
   'this.windowOpenCoordinator.rejectImmediateEvent(event);' \
   'return;' \
   'must reject matched popup events through the existing event owner and stop the handoff.'
+require_file "${POPUP_PERMISSIONS}"
+require_order "${WINDOW_OPEN_APP}" \
+  'host.shouldBlockAdPopup?.(tabId, event.targetUrl)' \
+  'host.popupPermissions?.ruleForRequest(' \
+  'must check subscription rules before consuming a one-time popup grant.'
+require_order_after "${WINDOW_OPEN_APP}" \
+  "if (plan.type === 'blocked_popup')" \
+  'this.windowOpenCoordinator.rejectImmediateEvent(event);' \
+  'host.popupPermissions?.didBlock(' \
+  'must answer ArkWeb before presenting any user decision on a blocked popup.'
+forbid_regex "${POPUP_PERMISSIONS}" \
+  'OnWindowNewEvent|setWebController|WebviewController|\.loadUrl\(|\.runJavaScript\(' \
+  'must never hold or replay a native popup event or recreate an opener with script.'
+require_order "${WINDOW_OPEN_APP}" \
+  'host.setTabSequence(transition.tabSequence)' \
+  'await previewPromise' \
+  'must reserve distinct child ids before concurrent previews can yield.'
+forbid_regex "${WINDOW_OPEN_APP}" \
+  'host\.setTabs\(transition\.tabs\)' \
+  'must not overwrite newer tab edits with a pre-preview snapshot.'
 
 require_literal "${FIXED_SLOTS}" \
   '.visibility(this.isActiveSlotVisible(tab.id) ? Visibility.Visible : Visibility.Hidden)' \

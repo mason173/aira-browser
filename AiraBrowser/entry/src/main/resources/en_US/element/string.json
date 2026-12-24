@@ -213,8 +213,32 @@
       "value": "The number of web shortcuts you can add to the home screen varies by device and system version."
     },
     {
-      "name": "settings_web_apps_display",
-      "value": "Display"
+      "name": "settings_web_apps_startup",
+      "value": "Startup"
+    },
+    {
+      "name": "settings_web_app_launch_url",
+      "value": "Launch URL"
+    },
+    {
+      "name": "settings_web_app_url_edit",
+      "value": "Edit launch URL"
+    },
+    {
+      "name": "settings_web_app_url_restore",
+      "value": "Restore URL"
+    },
+    {
+      "name": "settings_web_app_url_hint",
+      "value": "Takes effect the next time you open the app from the home screen."
+    },
+    {
+      "name": "settings_web_app_url_site",
+      "value": "Site permissions for %1$s will apply."
+    },
+    {
+      "name": "settings_web_app_url_invalid",
+      "value": "Enter a valid HTTP or HTTPS URL."
     },
     {
       "name": "settings_web_apps_fullscreen",
@@ -5050,7 +5074,7 @@
     },
     {
       "name": "settings_web_app_install_title",
-      "value": "Install web page"
+      "value": "Install web app"
     },
     {
       "name": "settings_web_app_install_change_icon",
@@ -5078,7 +5102,7 @@
     },
     {
       "name": "settings_web_app_install_confirm",
-      "value": "Install"
+      "value": "Add to home screen"
     },
     {
       "name": "settings_web_app_install_cancel",
@@ -7949,6 +7973,10 @@
       "value": "missing_controller · Web controller unavailable"
     },
     {
+      "name": "user_script_reason_execution_cooldown",
+      "value": "No response after repeated attempts. The script will retry on a new page after a short pause."
+    },
+    {
       "name": "user_script_reason_grant_denied",
       "value": "grant-denied · the script was not granted that GM capability"
     },
@@ -8353,6 +8381,106 @@
       "value": "Import from file"
     },
     {
+      "name": "user_script_edit_code",
+      "value": "Edit code"
+    },
+    {
+      "name": "user_script_edit_review",
+      "value": "Review changes"
+    },
+    {
+      "name": "user_script_edit_preview",
+      "value": "Review changes"
+    },
+    {
+      "name": "user_script_edit_update_note",
+      "value": "Saving keeps your script data and enabled state. Installing a script update later will overwrite your local changes."
+    },
+    {
+      "name": "user_script_edit_saving",
+      "value": "Saving…"
+    },
+    {
+      "name": "user_script_edit_saved",
+      "value": "Code saved. Reload the page to apply your changes."
+    },
+    {
+      "name": "user_script_edit_identity_conflict",
+      "value": "These changes conflict with another installed script. Check the name and namespace."
+    },
+    {
+      "name": "user_script_edit_stale",
+      "value": "This script was changed or deleted. Reopen the editor."
+    },
+    {
+      "name": "user_script_edit_discard_title",
+      "value": "Discard changes?"
+    },
+    {
+      "name": "user_script_edit_discard_message",
+      "value": "You’ll lose your unsaved code if you leave."
+    },
+    {
+      "name": "user_script_edit_continue",
+      "value": "Keep editing"
+    },
+    {
+      "name": "user_script_edit_discard",
+      "value": "Discard"
+    },
+    {
+      "name": "user_script_code_search",
+      "value": "Find in code"
+    },
+    {
+      "name": "user_script_code_not_found",
+      "value": "No matches found"
+    },
+    {
+      "name": "user_script_code_previous",
+      "value": "Previous section"
+    },
+    {
+      "name": "user_script_code_next",
+      "value": "Next section"
+    },
+    {
+      "name": "user_script_code_previous_match",
+      "value": "Find previous"
+    },
+    {
+      "name": "user_script_code_goto",
+      "value": "Go to line"
+    },
+    {
+      "name": "user_script_code_line_range",
+      "value": "Line number (1–%1$d)"
+    },
+    {
+      "name": "user_script_code_position",
+      "value": "Ln %1$d, Col %2$d"
+    },
+    {
+      "name": "user_script_code_total_lines",
+      "value": "%1$d lines"
+    },
+    {
+      "name": "user_script_code_wrap",
+      "value": "Wrap"
+    },
+    {
+      "name": "user_script_code_highlight",
+      "value": "Highlight"
+    },
+    {
+      "name": "user_script_code_unsaved",
+      "value": "Unsaved"
+    },
+    {
+      "name": "user_script_code_next_match",
+      "value": "Find next"
+    },
+    {
       "name": "user_script_edit_source",
       "value": "Edit or paste source"
     },
@@ -8711,6 +8839,34 @@
     {
       "name": "settings_site_capability_clipboard",
       "value": "Clipboard"
+    },
+    {
+      "name": "settings_site_capability_popup",
+      "value": "Pop-ups and redirects"
+    },
+    {
+      "name": "settings_site_popup_rule_ask",
+      "value": "Block and notify"
+    },
+    {
+      "name": "settings_site_popup_rule_allow",
+      "value": "Always allow"
+    },
+    {
+      "name": "settings_site_popup_rule_block",
+      "value": "Always block"
+    },
+    {
+      "name": "settings_site_popup_desc_ask",
+      "value": "By default, block automatic pop-ups and ask if you want to open them."
+    },
+    {
+      "name": "settings_site_popup_desc_allow",
+      "value": "Allow this site to open new windows automatically."
+    },
+    {
+      "name": "settings_site_popup_desc_block",
+      "value": "Block automatic pop-ups from this site without asking. Links you tap will still open."
     },
     {
       "name": "settings_site_capability_sensor",
@@ -14174,7 +14330,7 @@
     },
     {
       "name": "user_script_dep_require_unsupported",
-      "value": "Ignored an unsupported @require: %1$s"
+      "value": "Unsupported @require URL: %1$s"
     },
     {
       "name": "user_script_dep_require_failed",
@@ -14182,7 +14338,7 @@
     },
     {
       "name": "user_script_dep_require_limit",
-      "value": "More than %1$s @require entries. Later dependencies were ignored."
+      "value": "Scripts support at most %1$s @require entries."
     },
     {
       "name": "user_script_dep_resource_unsupported",
@@ -22925,6 +23081,14 @@
       "value": "Requested to open %1$s."
     },
     {
+      "name": "external_nav_prompt_title",
+      "value": "Open an app?"
+    },
+    {
+      "name": "external_nav_appgallery",
+      "value": "AppGallery"
+    },
+    {
       "name": "external_nav_open_title",
       "value": "Open another app"
     },
@@ -23099,6 +23263,38 @@
     {
       "name": "web_runtime_external_resource",
       "value": "Trying to handle an external resource: %1$s"
+    },
+    {
+      "name": "popup_prompt_title",
+      "value": "Pop-up blocked. Allow it, then retry on the page."
+    },
+    {
+      "name": "popup_prompt_dismiss",
+      "value": "Keep blocking"
+    },
+    {
+      "name": "popup_prompt_once",
+      "value": "Allow once"
+    },
+    {
+      "name": "popup_prompt_always",
+      "value": "Always allow"
+    },
+    {
+      "name": "popup_prompt_session",
+      "value": "This session"
+    },
+    {
+      "name": "popup_retry_once",
+      "value": "Allowed once. Try again on the original page."
+    },
+    {
+      "name": "popup_retry_site",
+      "value": "Pop-ups allowed for this site. Try again on the original page."
+    },
+    {
+      "name": "popup_blocked_notice",
+      "value": "Pop-up blocked"
     },
     {
       "name": "web_runtime_popup_opened",

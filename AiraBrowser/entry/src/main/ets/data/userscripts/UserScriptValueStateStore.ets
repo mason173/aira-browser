@@ -48,6 +48,7 @@ export interface UserScriptValueCommittedBytesAdapter {
   // The isolated adapter already owns the committed documents. Removing one
   // package must not serialize every other package's retained values.
   replaceCommittedRemovingScript?: (scriptId: string, revision: number, updatedAt: number) => Promise<void>;
+  recoverPackageRemoval?: (scriptId: string) => Promise<boolean>;
   isScriptAvailable?: (scriptId: string) => boolean;
   readMigrationSummary?: () => UserScriptValueMigrationSummary;
   /**
@@ -134,6 +135,7 @@ export class UserScriptValueStateStore {
   private pendingCommands: UserScriptValueCommandRequest[] = [];
   private batchTimer: number = -1;
   private commitActive: boolean = false;
+  private deletingPackages: Set<string> = new Set<string>();
   private diagnosticSink?: UserScriptValueDiagnosticSink;
 
   constructor(
@@ -283,6 +285,9 @@ export class UserScriptValueStateStore {
     }
     const normalizedScriptId = this.requireScriptId(scriptId);
     this.requireScriptAvailable(normalizedScriptId);
+    if (this.deletingPackages.has(normalizedScriptId)) {
+      throw new UserScriptValueStateError('readiness', 'userscript-value-script-unavailable', 'script-state', 'unavailable');
+    }
     const normalizedMutations = this.normalizeMutations(normalizedScriptId, mutations);
     if (normalizedMutations.length === 0) {
       return this.createUnchangedResult();
@@ -304,15 +309,37 @@ export class UserScriptValueStateStore {
     await this.enqueueCommand('barrier', normalizedScriptId, []);
   }
 
+  async recoverPackageRemoval(scriptId: string): Promise<boolean> {
+    const id = this.requireScriptId(scriptId);
+    if (this.adapter.recoverPackageRemoval !== undefined) {
+      return this.adapter.recoverPackageRemoval(id);
+    }
+    await this.initialize();
+    return !this.committedValuesByScript.has(id);
+  }
+
   async deletePackageValues(scriptId: string): Promise<UserScriptValueCommitResult> {
     if (this.readiness.status !== 'ready') {
       await this.initialize();
     }
     const normalizedScriptId = this.requireScriptId(scriptId);
-    if (this.adapter.replaceCommittedSync !== undefined) {
-      return this.commitSynchronousCommand('delete-package', normalizedScriptId, []);
+    if (this.deletingPackages.has(normalizedScriptId)) {
+      throw new UserScriptValueStateError('readiness', 'userscript-value-script-unavailable', 'script-state', 'unavailable');
     }
-    return this.enqueueCommand('delete-package', normalizedScriptId, []);
+    this.deletingPackages.add(normalizedScriptId);
+    try {
+      if (this.adapter.replaceCommittedSync !== undefined) {
+        return this.commitSynchronousCommand('delete-package', normalizedScriptId, []);
+      }
+      // A write accepted before deletion must have its own durable outcome, even
+      // if the manifest write subsequently fails. Do not batch it with the delete.
+      if (this.commitActive || this.pendingCommands.length > 0) {
+        await this.synchronizeCommands(normalizedScriptId);
+      }
+      return await this.enqueueCommand('delete-package', normalizedScriptId, []);
+    } finally {
+      this.deletingPackages.delete(normalizedScriptId);
+    }
   }
 
   private commitSynchronousCommand(

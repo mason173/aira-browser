@@ -451,6 +451,9 @@ fi
 "${SHORTCUT_STORE_HANDOFF_GUARD_SCRIPT}"
 node --test "${REPO_ROOT}/scripts/check-aira-desktop-shortcut-limit.cjs" || \
   fail "Desktop shortcut quota checks failed."
+node --test "${REPO_ROOT}/scripts/check-aira-webapp-address.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-webapp-launch.cjs" || \
+  fail "Web app URL editing and launch checks failed."
 if [ ! -x "${APP_RECOMMENDATION_GUARD_SCRIPT}" ]; then
   fail "App Recommendation contract guard not executable: ${APP_RECOMMENDATION_GUARD_SCRIPT}"
 fi
@@ -641,8 +644,22 @@ AIRA_NODE_BIN="${NODE_BIN}" "${REPO_ROOT}/scripts/check-aira-downloads.sh"
   "${REPO_ROOT}/scripts/check-aira-adblock-cosmetic-discovery.cjs" \
   "${REPO_ROOT}/scripts/check-aira-adblock-popup.cjs" \
   "${REPO_ROOT}/scripts/check-aira-adblock-subscriptions.cjs"
+"${NODE_BIN}" --test "${REPO_ROOT}/scripts/check-aira-window-open-concurrency.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-popup-permission.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-site-popup-permission.cjs"
 "${NODE_BIN}" --test "${REPO_ROOT}/scripts/check-aira-adblock-startup.cjs" \
   "${REPO_ROOT}/scripts/check-aira-userscript-startup.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-userscript-deletion.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-userscript-dependencies.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-userscript-bindings.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-userscript-runtime-recovery.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-userscript-injection-cost.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-userscript-install-ownership.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-userscript-preview.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-userscript-code-document.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-userscript-code-syntax.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-userscript-editor-controls.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-userscript-editor-input.cjs" \
   "${REPO_ROOT}/scripts/check-aira-userscript-lazy-sessions.cjs"
 "${NODE_BIN}" --test "${REPO_ROOT}/scripts/check-aira-network-request-lifecycle.cjs"
 "${NODE_BIN}" "${REPO_ROOT}/scripts/check-aira-video-cast-session.cjs"

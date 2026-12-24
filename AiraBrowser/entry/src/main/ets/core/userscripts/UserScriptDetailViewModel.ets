@@ -253,6 +253,7 @@ export class UserScriptDetailViewModel {
     const labels: Record<string, string> = {
       'private_mode': resolveAppResourceText($r('app.string.user_script_reason_private_mode')),
       'missing_controller': resolveAppResourceText($r('app.string.user_script_reason_missing_controller')),
+      'execution_cooldown': resolveAppResourceText($r('app.string.user_script_reason_execution_cooldown')),
       'grant-denied': resolveAppResourceText($r('app.string.user_script_reason_grant_denied')),
       'url-not-matched': resolveAppResourceText($r('app.string.user_script_reason_url_not_matched')),
       'invalid-bridge-token': resolveAppResourceText($r('app.string.user_script_reason_invalid_bridge_token')),

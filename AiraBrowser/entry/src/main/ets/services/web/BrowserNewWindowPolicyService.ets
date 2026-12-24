@@ -1,3 +1,4 @@
+import { resolveAppResourceText } from '../../core/resources/AppResourceText';
 import { WebRuntimeBridge } from '../../core/web/WebRuntimeBridge';
 import {
   BrowserDeviceFormFactorProfile,
@@ -15,6 +16,7 @@ export interface BrowserNewWindowPolicyRequest {
   targetUrl: string;
   isAlert: boolean;
   isUserTriggered: boolean;
+  popupAllowed?: boolean;
   deviceFormFactorProfile: BrowserDeviceFormFactorProfile;
 }
 
@@ -34,11 +36,11 @@ export class BrowserNewWindowPolicyService {
     request: BrowserNewWindowPolicyRequest,
     webRuntimeBridge: WebRuntimeBridge
   ): BrowserNewWindowPolicyDecision {
-    if (!request.isUserTriggered) {
+    if (!request.isUserTriggered && !request.popupAllowed) {
       return {
         type: 'blocked_popup',
         targetUrl: request.targetUrl.trim(),
-        helperMessage: '已拦截弹窗',
+        helperMessage: resolveAppResourceText($r('app.string.popup_blocked_notice')),
         title: '',
         openedByNewWindow: false,
         isUserTriggered: false,
@@ -55,7 +57,7 @@ export class BrowserNewWindowPolicyService {
         helperMessage: action.helperMessage,
         title: action.title,
         openedByNewWindow: false,
-        isUserTriggered: true,
+        isUserTriggered: request.isUserTriggered,
         deviceFormFactorProfile: request.deviceFormFactorProfile,
         windowOpenSurface: this.resolveWindowOpenSurface(request)
       };
@@ -67,7 +69,7 @@ export class BrowserNewWindowPolicyService {
         helperMessage: action.helperMessage,
         title: action.title,
         openedByNewWindow: false,
-        isUserTriggered: true,
+        isUserTriggered: request.isUserTriggered,
         deviceFormFactorProfile: request.deviceFormFactorProfile,
         windowOpenSurface: this.resolveWindowOpenSurface(request)
       };
@@ -78,7 +80,7 @@ export class BrowserNewWindowPolicyService {
       helperMessage: action.helperMessage,
       title: action.title,
       openedByNewWindow: true,
-      isUserTriggered: true,
+      isUserTriggered: request.isUserTriggered,
       deviceFormFactorProfile: request.deviceFormFactorProfile,
       windowOpenSurface: this.resolveWindowOpenSurface(request)
     };

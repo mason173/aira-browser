@@ -224,8 +224,7 @@ export struct SiteControlsManagementScreen {
 
         Row({ space: SITE_CONTROLS_OVERVIEW_CARD_GAP }) {
           this.buildCapabilityOverviewCard(this.getCapabilityOption('clipboard', $r('app.string.settings_site_capability_clipboard')))
-          Blank()
-            .layoutWeight(1)
+          this.buildCapabilityOverviewCard(this.getCapabilityOption('popup', $r('app.string.settings_site_capability_popup')))
         }
         .width('100%')
       }
@@ -680,6 +679,9 @@ export struct SiteControlsManagementScreen {
     if (filterId === 'clipboard') {
       return $r('sys.symbol.doc_text_fill');
     }
+    if (filterId === 'popup') {
+      return $r('sys.symbol.rectangle_on_rectangle_fill');
+    }
     if (filterId === 'open_app') {
       return $r('sys.symbol.link');
     }
@@ -714,6 +716,9 @@ export struct SiteControlsManagementScreen {
     }
     if (filterId === 'clipboard') {
       return this.settingsIconBackgrounds.siteClipboard;
+    }
+    if (filterId === 'popup') {
+      return this.settingsIconBackgrounds.privacySecurity;
     }
     return this.settingsIconBackgrounds.experiments;
   }

@@ -22,6 +22,8 @@ import {
 } from '../../services/webapps/WebAppInstallPolicyService';
 import { sharedWebAppDesktopInstallSyncService } from '../../services/webapps/WebAppDesktopInstallSyncService';
 import { BrowserRuntimeLifecyclePort } from '../../services/web/BrowserRuntimeLifecyclePort';
+import { WebAppLaunchTarget } from '../../data/webapps/WebAppInstallModels';
+import { parseWebAppLaunchAddress, resolveWebAppLaunchTarget } from './WebAppLaunchAddress';
 import { FeatureGateCoordinator } from '../membership/FeatureGateCoordinator';
 
 export interface WebAppInstallShellSnapshot {
@@ -36,6 +38,9 @@ export interface WebAppInstallShellSnapshot {
 export interface WebAppInstallDialogSnapshot {
   title: string;
   url: string;
+  initialUrl: string;
+  urlValid: boolean;
+  urlNotice: ResourceStr;
   iconUri: string;
   iconCustomized: boolean;
   iconProcessing: boolean;
@@ -46,6 +51,11 @@ export interface WebAppInstallUpdateTitleAction {
   title: string;
 }
 
+export interface WebAppInstallUpdateUrlAction {
+  type: 'update_url';
+  url: string;
+}
+
 export interface WebAppInstallSelectIconAction {
   type: 'select_icon';
 }
@@ -54,14 +64,20 @@ export interface WebAppInstallRestoreDefaultIconAction {
   type: 'restore_default_icon';
 }
 
+export interface WebAppInstallDismissAction {
+  type: 'dismiss';
+}
+
 export interface WebAppInstallConfirmAction {
   type: 'confirm';
 }
 
 export type WebAppInstallDialogAction =
   WebAppInstallUpdateTitleAction |
+  WebAppInstallUpdateUrlAction |
   WebAppInstallSelectIconAction |
   WebAppInstallRestoreDefaultIconAction |
+  WebAppInstallDismissAction |
   WebAppInstallConfirmAction;
 
 export interface WebAppInstallShell {
@@ -93,6 +109,9 @@ export class WebAppInstallCoordinator {
   private dialogSnapshot: WebAppInstallDialogSnapshot = {
     title: '',
     url: '',
+    initialUrl: '',
+    urlValid: false,
+    urlNotice: '',
     iconUri: '',
     iconCustomized: false,
     iconProcessing: false
@@ -162,26 +181,27 @@ export class WebAppInstallCoordinator {
       defaultIconPath: defaultIconPath
     };
     this.session = session;
-    this.publishDialogSnapshot({
-      title: draft.defaultTitle.trim().length > 0 ? draft.defaultTitle.trim() : currentTitle,
-      url: draft.launchUrl.trim().length > 0 ? draft.launchUrl.trim() : currentUrl,
-      iconUri: this.toPreviewUri(defaultIconPath),
-      iconCustomized: false,
-      iconProcessing: false
-    });
+    const initialUrl = draft.launchUrl.trim() || currentUrl;
+    this.publishForm(session, draft.defaultTitle.trim() || currentTitle, initialUrl, false);
     this.shell.openDialog();
   }
 
   handleDialogAction(action: WebAppInstallDialogAction): void {
     switch (action.type) {
       case 'update_title':
-        this.updateTitle(action.title);
+        this.updateText(action.title, this.dialogSnapshot.url);
+        return;
+      case 'update_url':
+        this.updateText(this.dialogSnapshot.title, action.url);
         return;
       case 'select_icon':
         void this.selectCustomIcon();
         return;
       case 'restore_default_icon':
         this.restoreDefaultIcon();
+        return;
+      case 'dismiss':
+        void this.handleDialogDismissed();
         return;
       case 'confirm':
         this.confirm();
@@ -197,28 +217,17 @@ export class WebAppInstallCoordinator {
     this.session = undefined;
     this.sessionSequence += 1;
     if (this.dialogSnapshot.iconProcessing) {
-      this.publishDialogSnapshot({
-        title: this.dialogSnapshot.title,
-        url: this.dialogSnapshot.url,
-        iconUri: this.dialogSnapshot.iconUri,
-        iconCustomized: this.dialogSnapshot.iconCustomized,
-        iconProcessing: false
-      });
+      this.publishIconSnapshot(session, false);
     }
     await this.iconSelectionService.discard(session.customIcon);
   }
 
-  private updateTitle(title: string): void {
-    if (this.session === undefined || title === this.dialogSnapshot.title) {
+  private updateText(title: string, url: string): void {
+    const snapshot = this.dialogSnapshot;
+    if (this.session === undefined || (title === snapshot.title && url === snapshot.url)) {
       return;
     }
-    this.publishDialogSnapshot({
-      title: title,
-      url: this.dialogSnapshot.url,
-      iconUri: this.dialogSnapshot.iconUri,
-      iconCustomized: this.dialogSnapshot.iconCustomized,
-      iconProcessing: this.dialogSnapshot.iconProcessing
-    });
+    this.publishForm(this.session, title, url, snapshot.iconProcessing);
   }
 
   private async selectCustomIcon(): Promise<void> {
@@ -271,21 +280,23 @@ export class WebAppInstallCoordinator {
       this.shell.showToast($r('app.string.settings_web_app_install_icon_busy'));
       return;
     }
-    this.session = undefined;
-    this.sessionSequence += 1;
-    const title = this.dialogSnapshot.title;
-    void this.confirmDetachedSession(session, title);
-  }
-
-  private async confirmDetachedSession(session: WebAppInstallSession, title: string): Promise<void> {
-    const launchUrl = session.draft.launchUrl.trim().length > 0
-      ? session.draft.launchUrl.trim()
-      : session.snapshot.url.trim();
-    if (launchUrl.length === 0) {
-      await this.iconSelectionService.discard(session.customIcon);
-      this.shell.showToast($r('app.string.settings_web_app_install_no_url'));
+    const address = parseWebAppLaunchAddress(this.dialogSnapshot.url);
+    if (address === undefined) {
+      this.shell.showToast($r('app.string.settings_web_app_url_invalid'));
       return;
     }
+    const target = resolveWebAppLaunchTarget(session.draft, address);
+    this.session = undefined;
+    this.sessionSequence += 1;
+    void this.confirmDetachedSession(session, this.dialogSnapshot.title, target);
+  }
+
+  private async confirmDetachedSession(
+    session: WebAppInstallSession,
+    title: string,
+    target: WebAppLaunchTarget
+  ): Promise<void> {
+    const launchUrl = target.launchUrl;
     const label = title.trim().length > 0 ? title.trim() : launchUrl;
     const context = session.snapshot.context;
     this.shell.showToast($r('app.string.settings_web_app_install_opening'));
@@ -299,12 +310,12 @@ export class WebAppInstallCoordinator {
         favicon: session.snapshot.favicon,
         preparedIconPath: session.defaultIconPath,
         customIconPath: session.customIcon?.filePath,
-        origin: session.draft.origin,
-        scope: session.draft.scope,
-        manifestUrl: session.draft.manifestUrl,
-        themeColor: session.draft.themeColor,
-        backgroundColor: session.draft.backgroundColor,
-        display: session.draft.display,
+        origin: target.origin,
+        scope: target.scope,
+        manifestUrl: target.manifestUrl,
+        themeColor: target.themeColor,
+        backgroundColor: target.backgroundColor,
+        display: target.display,
         currentUrl: launchUrl
       });
       if (result.ok) {
@@ -350,18 +361,29 @@ export class WebAppInstallCoordinator {
   }
 
   private publishIconSnapshot(session: WebAppInstallSession, iconProcessing: boolean): void {
-    this.publishDialogSnapshot({
-      title: this.dialogSnapshot.title,
-      url: this.dialogSnapshot.url,
+    this.publishForm(session, this.dialogSnapshot.title, this.dialogSnapshot.url, iconProcessing);
+  }
+
+  private publishForm(session: WebAppInstallSession, title: string, url: string, iconProcessing: boolean): void {
+    const initialUrl = session.draft.launchUrl.trim() || session.snapshot.url.trim();
+    const address = parseWebAppLaunchAddress(url);
+    let notice: ResourceStr = '';
+    if (address === undefined) {
+      notice = $r('app.string.settings_web_app_url_invalid');
+    } else if (url !== initialUrl && address.origin !== parseWebAppLaunchAddress(initialUrl)?.origin) {
+      notice = $r('app.string.settings_web_app_url_site', address.origin);
+    }
+    this.dialogSnapshot = {
+      title: title,
+      url: url,
+      initialUrl: initialUrl,
+      urlValid: address !== undefined,
+      urlNotice: notice,
       iconUri: session.customIcon?.previewUri ?? this.toPreviewUri(session.defaultIconPath),
       iconCustomized: session.customIcon !== undefined,
       iconProcessing: iconProcessing
-    });
-  }
-
-  private publishDialogSnapshot(snapshot: WebAppInstallDialogSnapshot): void {
-    this.dialogSnapshot = snapshot;
-    this.shell.publishDialogSnapshot(snapshot);
+    };
+    this.shell.publishDialogSnapshot(this.dialogSnapshot);
   }
 
   private toPreviewUri(path: string): string {

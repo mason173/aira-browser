@@ -114,7 +114,7 @@ export struct WebAppSettingsScreen {
       Column({ space: 12 }) {
         ForEach(this.state.items, (item: WebAppSettingsListItemState) => {
           this.buildWebAppRow(item)
-        }, (item: WebAppSettingsListItemState) => `${item.shortcutId}-${item.defaultFullscreen ? '1' : '0'}`)
+        }, (item: WebAppSettingsListItemState) => `${item.shortcutId}-${item.subtitle}-${item.defaultFullscreen ? '1' : '0'}`)
       }
       .width('100%')
     }

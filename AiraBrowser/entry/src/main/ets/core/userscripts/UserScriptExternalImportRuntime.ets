@@ -2,6 +2,7 @@ export type UserScriptExternalImportStatus = 'prepared' | 'failed';
 
 export interface UserScriptExternalImportEnvelope {
   requestId: string;
+  importToken: string;
   status: UserScriptExternalImportStatus;
   errorMessage: string;
 }

@@ -361,6 +361,29 @@ export class UserScriptValueFileAdapter implements UserScriptValueCommittedBytes
     }
     this.unavailableTokens = this.unavailableTokens.filter((candidate: string): boolean => candidate !== token);
     this.lastDocument = this.cloneStateDocument(nextDocument);
+    await this.retireScriptDocument(token);
+  }
+
+  async recoverPackageRemoval(scriptId: string): Promise<boolean> {
+    // Resolve an interrupted deletion before tolerant startup can reconstruct a
+    // manifest from files whose cleanup might have been interrupted. A read
+    // failure is not evidence for either side of the transaction.
+    const bytes = await this.readStateFile(this.resolveManifestFilePath(), USER_SCRIPT_VALUE_MAX_MANIFEST_BYTES);
+    if (bytes === undefined) {
+      throw new UserScriptValueDurableError('delete', 'manifest-not-ready');
+    }
+    const manifest = this.decodeManifest(bytes);
+    if (manifest.migrationState === 'in_progress') {
+      throw new UserScriptValueDurableError('delete', 'manifest-not-ready');
+    }
+    if (manifest.entries.some((entry: UserScriptValueManifestEntry): boolean => entry.scriptId === scriptId)) {
+      return false;
+    }
+    await this.retireScriptDocument(this.buildScriptToken(scriptId));
+    return true;
+  }
+
+  private async retireScriptDocument(token: string): Promise<void> {
     try {
       await this.removeScriptDocument(token);
     } catch (error) {
@@ -934,12 +957,7 @@ export class UserScriptValueFileAdapter implements UserScriptValueCommittedBytes
     await this.writeAtomicVerified(this.resolveManifestFilePath(), encoded);
   }
 
-  private async writeAtomicVerified(path: string, bytes: Uint8Array): Promise<void> {
-    await this.writeAtomicFile(path, bytes);
-    await this.verifyCommittedFile(path, bytes);
-  }
-
-  private async verifyCommittedFile(path: string, bytes: Uint8Array): Promise<void> {
+  private async verifyPendingFile(path: string, bytes: Uint8Array): Promise<void> {
     const verified = await this.readStateFile(
       path,
       Math.max(USER_SCRIPT_VALUE_MAX_PHYSICAL_DOCUMENT_BYTES, USER_SCRIPT_VALUE_MAX_MANIFEST_BYTES)
@@ -949,7 +967,7 @@ export class UserScriptValueFileAdapter implements UserScriptValueCommittedBytes
     }
   }
 
-  private async writeAtomicFile(path: string, bytes: Uint8Array): Promise<void> {
+  private async writeAtomicVerified(path: string, bytes: Uint8Array): Promise<void> {
     if (bytes.byteLength <= 0) {
       throw new UserScriptValueDurableError('write-verify', 'empty-payload');
     }
@@ -984,20 +1002,15 @@ export class UserScriptValueFileAdapter implements UserScriptValueCommittedBytes
     }
     if (failure === undefined) {
       try {
-        const pendingSize: number = (await fileIo.stat(pendingPath)).size;
-        if (pendingSize !== bytes.byteLength) {
-          throw new UserScriptValueDurableError('write-verify', 'pending-size-mismatch');
-        }
+        // Verify the fsynced bytes before touching the old manifest. Once the
+        // rename succeeds no fallible cleanup can turn a commit into a failure.
+        await this.verifyPendingFile(pendingPath, bytes);
         if (await fileIo.access(path)) {
           await fileIo.rename(path, rollbackPath);
           rollbackPublished = true;
         }
         await fileIo.rename(pendingPath, path);
-        const committedSize: number = (await fileIo.stat(path)).size;
-        if (committedSize !== bytes.byteLength) {
-          throw new UserScriptValueDurableError('write-verify', 'committed-size-mismatch');
-        }
-        if (rollbackPublished && await fileIo.access(rollbackPath)) {
+        if (rollbackPublished) {
           try {
             await fileIo.unlink(rollbackPath);
           } catch (_error) {

@@ -60,7 +60,8 @@ export type BrowserSiteInfoSheetMode =
   'permission_microphone' |
   'permission_location' |
   'permission_sensor' |
-  'permission_clipboard';
+  'permission_clipboard' |
+  'permission_popup';
 
 type BrowserSiteControlsNavigationDirection = 'none' | 'forward' | 'backward';
 
@@ -90,10 +91,10 @@ export class BrowserSiteControlsSessionState {
   returnMode: BrowserSiteInfoSheetMode = 'overview';
   navigationDirection: BrowserSiteControlsNavigationDirection = 'none';
   permissionDraft: SitePermissionDraftState = {
-    origin: '', camera: 'ask', microphone: 'ask', location: 'ask', sensor: 'ask', clipboard: 'ask'
+    origin: '', camera: 'ask', microphone: 'ask', location: 'ask', sensor: 'ask', clipboard: 'ask', popup: 'ask'
   };
   savedPermissionDraft: SitePermissionDraftState = {
-    origin: '', camera: 'ask', microphone: 'ask', location: 'ask', sensor: 'ask', clipboard: 'ask'
+    origin: '', camera: 'ask', microphone: 'ask', location: 'ask', sensor: 'ask', clipboard: 'ask', popup: 'ask'
   };
   relatedOrigins: string[] = [];
   data: BrowserSiteControlsDataState = {
@@ -671,7 +672,8 @@ export class BrowserSiteControlsRuntimeCoordinator {
       microphone: draft.microphone,
       location: draft.location,
       sensor: draft.sensor,
-      clipboard: draft.clipboard
+      clipboard: draft.clipboard,
+      popup: draft.popup
     }, kind, rule);
     this.notifySessionChanged();
   }
@@ -837,7 +839,7 @@ export class BrowserSiteControlsRuntimeCoordinator {
       }
       await this.sitePolicyService.persistPermissionDraftForOrigins(updateOrigins, {
         camera: draft.camera, microphone: draft.microphone, location: draft.location,
-        sensor: draft.sensor, clipboard: draft.clipboard
+        sensor: draft.sensor, clipboard: draft.clipboard, popup: draft.popup
       }, context.profileId, context.dataScope);
       const settings = this.resolveEffectiveSitePermissionSettings(
         origin, currentOrigin, context.profileId, context.dataScope
@@ -1075,6 +1077,9 @@ export class BrowserSiteControlsRuntimeCoordinator {
     if (kind === 'clipboard') {
       return 'permission_clipboard';
     }
+    if (kind === 'popup') {
+      return 'permission_popup';
+    }
     return 'permission_sensor';
   }
 
@@ -1118,7 +1123,8 @@ export class BrowserSiteControlsRuntimeCoordinator {
       microphone: draft.microphone,
       location: draft.location,
       sensor: draft.sensor,
-      clipboard: draft.clipboard
+      clipboard: draft.clipboard,
+      popup: draft.popup
     };
   }
 

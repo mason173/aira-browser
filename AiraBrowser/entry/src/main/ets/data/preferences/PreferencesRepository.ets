@@ -48,6 +48,8 @@ import {
   SitePermissionKind,
   SitePermissionRule,
   SitePermissionSettings,
+  hasSiteDevicePermissionOverride,
+  resolveSiteDevicePermissions,
   normalizeBrowserProfileId,
   normalizeDesktopBookmarkBarVisibility
 } from '../../common/models/BrowserModels';
@@ -1206,7 +1208,7 @@ export class PreferencesRepository {
       return settings.primaryOrigin === normalizedOrigin && settings.profileId === normalizedProfileId;
     });
     if (storedSettings !== undefined) {
-      return storedSettings;
+      return resolveSiteDevicePermissions(storedSettings, this.cachedPreferences.sitePermissionDefaults);
     }
     return this.createDefaultSitePermissionSettings(normalizedOrigin, normalizedProfileId);
   }
@@ -1230,17 +1232,33 @@ export class PreferencesRepository {
       location: kind === 'location' ? rule : currentSettings.location,
       sensor: kind === 'sensor' ? rule : currentSettings.sensor,
       clipboard: kind === 'clipboard' ? rule : currentSettings.clipboard,
+      popup: kind === 'popup' ? rule : currentSettings.popup,
       updatedAt: Date.now()
     };
 
-    this.cachedSitePermissionSettings = this.cachedSitePermissionSettings
+    const previous = this.cachedSitePermissionSettings;
+    const updated = previous
       .filter((settings: SitePermissionSettings) => {
         return settings.primaryOrigin !== normalizedOrigin || settings.profileId !== normalizedProfileId;
       });
-    if (!this.isDefaultSitePermissionSettings(nextSettings)) {
-      this.cachedSitePermissionSettings = this.cachedSitePermissionSettings.concat([nextSettings]);
+    // A site rule may temporarily match a global default. A popup edit cannot reset that rule.
+    const hasDeviceRule = kind === 'popup' ? currentSettings.inheritDeviceDefaults !== true :
+      hasSiteDevicePermissionOverride(nextSettings, this.cachedPreferences.sitePermissionDefaults);
+    if (hasDeviceRule || nextSettings.popup !== 'ask') {
+      if (!hasDeviceRule) {
+        nextSettings.inheritDeviceDefaults = true;
+      }
+      updated.push(nextSettings);
     }
-    await this.storageAdapter.writeSitePermissionSettings(this.cachedSitePermissionSettings);
+    this.cachedSitePermissionSettings = updated;
+    try {
+      await this.storageAdapter.writeSitePermissionSettings(updated);
+    } catch (error) {
+      if (this.cachedSitePermissionSettings === updated) {
+        this.cachedSitePermissionSettings = previous;
+      }
+      throw error as Error;
+    }
     return nextSettings;
   }
 
@@ -2015,6 +2033,8 @@ export class PreferencesRepository {
     const normalizedProfileId = normalizeBrowserProfileId(profileId);
     return this.cachedSitePermissionSettings.filter((settings: SitePermissionSettings) => {
       return settings.profileId === normalizedProfileId;
+    }).map((settings: SitePermissionSettings) => {
+      return resolveSiteDevicePermissions(settings, this.cachedPreferences.sitePermissionDefaults);
     });
   }
 
@@ -2176,15 +2196,10 @@ export class PreferencesRepository {
       location: defaults.location,
       sensor: defaults.sensor,
       clipboard: defaults.clipboard,
+      popup: 'ask',
+      inheritDeviceDefaults: true,
       updatedAt: 0
     };
-  }
-
-  private isDefaultSitePermissionSettings(settings: SitePermissionSettings): boolean {
-    const defaults = this.cachedPreferences.sitePermissionDefaults;
-    return settings.camera === defaults.camera && settings.microphone === defaults.microphone &&
-      settings.location === defaults.location && settings.sensor === defaults.sensor &&
-      settings.clipboard === defaults.clipboard;
   }
 
   private normalizeSitePermissionSettings(settings: SitePermissionSettings[]): SitePermissionSettings[] {
@@ -2210,6 +2225,8 @@ export class PreferencesRepository {
           location: this.normalizeSitePermissionRule(item.location),
           sensor: this.normalizeSitePermissionRule(item.sensor),
           clipboard: this.normalizeSitePermissionRule(item.clipboard),
+          popup: this.normalizeSitePermissionRule(item.popup),
+          inheritDeviceDefaults: item.inheritDeviceDefaults === true ? true : undefined,
           updatedAt: Number(item.updatedAt) > 0 ? Number(item.updatedAt) : 0
         };
         return normalizedItem;

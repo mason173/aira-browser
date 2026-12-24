@@ -15,12 +15,14 @@ import {
   UserScriptInstallSource,
   UserScriptMaterializedDependencies,
   UserScriptPackageSource,
+  UserScriptResourceDeclaration,
   UserScriptMetadataParseResult,
   UserScriptPackageCandidate
 } from '../../features/userscripts/UserScriptMetadataModels';
 import { EntitlementContext } from '../../services/membership/EntitlementService';
 import { BrowserPrivacyEffectPolicyService } from '../../services/privacy/BrowserPrivacyEffectPolicyService';
 import {
+  resolveUserScriptDependencyError,
   UserScriptBackupDependencyValidationResult,
   UserScriptDependencyFetchResult,
   UserScriptDependencyFetchService
@@ -44,6 +46,8 @@ export interface UserScriptPackageSourceInput {
   installSource: UserScriptPackageSource;
   sourceUrl: string;
   existingScriptId: string;
+  // Only an explicit source edit is bound to the bytes that opened the editor.
+  originalSource?: string;
 }
 
 export interface UserScriptBackupRestoreState {
@@ -83,6 +87,43 @@ export type UserScriptPackagePreviewResult =
   UserScriptPackageDuplicatePreviewResult |
   UserScriptPackageFailedPreviewResult;
 
+// Kept only by the session displaying this draft. A new target or an installed
+// package change affects validation, not the parser's copy of the source.
+interface UserScriptDraftMetadata {
+  source: string;
+  installSource: UserScriptPackageSource;
+  sourceUrl: string;
+  preserveSource: boolean;
+  parsed: UserScriptMetadataParseResult;
+  checked?: UserScriptCheckedPreview;
+}
+
+interface UserScriptCheckedPreview {
+  packageRevision: number;
+  existingScriptId: string;
+  originalSource?: string;
+  preview: UserScriptPackagePreviewResult;
+}
+
+export interface UserScriptDraftPreviewCache {
+  metadata?: UserScriptDraftMetadata;
+}
+
+function clonePreview(result: UserScriptPackagePreviewResult): UserScriptPackagePreviewResult {
+  const warnings = result.warnings.slice();
+  if (result.status === 'failed') {
+    return { status: 'failed', warnings, errorMessage: result.errorMessage };
+  }
+  const candidate = cloneUserScriptPackageCandidate(result.candidate);
+  if (result.status === 'duplicate') {
+    return {
+      status: 'duplicate', warnings, candidate,
+      duplicate: { scriptId: result.duplicate.scriptId, scriptName: result.duplicate.scriptName }
+    };
+  }
+  return { status: 'ready', warnings, candidate };
+}
+
 export interface UserScriptPackageSuccessResult {
   status: 'installed' | 'updated';
   scriptId: string;
@@ -111,6 +152,11 @@ export type UserScriptPackageCommitResult =
   UserScriptPackageFailureResult;
 
 export type UserScriptPackageMutationResult = UserScriptPackageCommitResult;
+
+interface UserScriptPackageCommitOptions {
+  editingSource?: boolean;
+  checkedAt?: number;
+}
 
 export class UserScriptPackageLifecycleCoordinator {
   private repository: UserScriptRepository;
@@ -159,7 +205,9 @@ export class UserScriptPackageLifecycleCoordinator {
   }
 
   async initializeMetadata(): Promise<void> {
-    await this.repository.initialize();
+    if (this.repository.getPackageRevision() === 0) {
+      await this.repository.initialize();
+    }
   }
 
   async restoreBackupState(
@@ -212,7 +260,7 @@ export class UserScriptPackageLifecycleCoordinator {
     const shouldEnable = state.enabled === true;
     nextState = setInstalledUserScriptEnabled(nextState, shouldEnable, restoredAt);
     await this.saveExecutableInstalledState(nextState);
-    await this.runtimeStateRepository?.deleteScriptState(nextState.id);
+    await this.clearRuntimeDiagnostics(nextState.id);
     if (existing === undefined) {
       await this.membershipFeature.recordUsage(AIRA_FEATURE_USERSCRIPT_INSTALL);
     }
@@ -224,16 +272,66 @@ export class UserScriptPackageLifecycleCoordinator {
     };
   }
 
-  previewSource(input: UserScriptPackageSourceInput): UserScriptPackagePreviewResult {
-    const parsed = this.parser.parse(
-      input.source,
-      input.installSource,
-      input.sourceUrl
-    );
+  previewSource(input: UserScriptPackageSourceInput, cache?: UserScriptDraftPreviewCache): UserScriptPackagePreviewResult {
+    const preserveSource = input.originalSource !== undefined;
+    // Backups and final commits always validate independently of any UI preview.
+    if (cache === undefined) {
+      return this.validatePreview(input,
+        this.parser.parse(input.source, input.installSource, input.sourceUrl, preserveSource));
+    }
+    let metadata = cache.metadata;
+    if (metadata === undefined || metadata.source !== input.source || metadata.installSource !== input.installSource ||
+      metadata.sourceUrl !== input.sourceUrl || metadata.preserveSource !== preserveSource) {
+      metadata = {
+        source: input.source, installSource: input.installSource, sourceUrl: input.sourceUrl, preserveSource,
+        parsed: this.parser.parse(input.source, input.installSource, input.sourceUrl, preserveSource)
+      };
+      cache.metadata = metadata;
+    }
+    const packageRevision = this.repository.getPackageRevision();
+    const checked = metadata.checked;
+    if (packageRevision > 0 && checked !== undefined && checked.packageRevision === packageRevision &&
+      checked.existingScriptId === input.existingScriptId && checked.originalSource === input.originalSource) {
+      return clonePreview(checked.preview);
+    }
+    const preview = this.validatePreview(input, metadata.parsed);
+    metadata.checked = {
+      packageRevision, existingScriptId: input.existingScriptId, originalSource: input.originalSource, preview
+    };
+    return clonePreview(preview);
+  }
+
+  private validatePreview(
+    input: UserScriptPackageSourceInput,
+    parsed: UserScriptMetadataParseResult
+  ): UserScriptPackagePreviewResult {
     if (!parsed.valid || parsed.candidate === undefined) {
       return this.buildPreviewFailure(parsed);
     }
     const duplicate = this.findInteractiveDuplicate(parsed.candidate, input.existingScriptId);
+    if (input.originalSource !== undefined) {
+      const installed = this.findInstalledScript(input.existingScriptId);
+      if (installed === undefined || installed.source !== input.originalSource || duplicate !== undefined) {
+        return {
+          status: 'failed',
+          errorMessage: resolveAppResourceText(duplicate !== undefined ?
+            $r('app.string.user_script_edit_identity_conflict') : $r('app.string.user_script_edit_stale')),
+          warnings: parsed.warnings
+        };
+      }
+      // A URL inherited from installation survives an unrelated edit. Removing
+      // a directive from the original header is an explicit change to that URL.
+      if ((!parsed.candidate.updateUrl && installed.updateUrl.length > 0) ||
+        (!parsed.candidate.downloadUrl && installed.downloadUrl.length > 0)) {
+        const original = input.originalSource === input.source ? parsed.candidate :
+          this.parser.parse(input.originalSource, input.installSource, input.sourceUrl).candidate;
+        return {
+          status: 'ready',
+          candidate: this.preserveRemoteUpdateUrls(parsed.candidate, installed, original),
+          warnings: parsed.warnings
+        };
+      }
+    }
     return this.buildPreviewSuccess(parsed, duplicate);
   }
 
@@ -257,7 +355,7 @@ export class UserScriptPackageLifecycleCoordinator {
         if (replacement === undefined) {
           return this.fail(resolveAppResourceText($r('app.string.user_script_save_missing_script')), preview.warnings);
         }
-        return this.commitCandidate(preview.candidate, replacement, entitlementContext, preview.warnings, 0);
+        return this.commitCandidate(preview.candidate, replacement, entitlementContext, preview.warnings);
       }
       case 'ready': {
         const existingScriptId = input.existingScriptId.trim();
@@ -265,7 +363,9 @@ export class UserScriptPackageLifecycleCoordinator {
         if (existingScriptId.length > 0 && existing === undefined) {
           return this.fail(resolveAppResourceText($r('app.string.user_script_save_missing_script')), preview.warnings);
         }
-        return this.commitCandidate(preview.candidate, existing, entitlementContext, preview.warnings, 0);
+        return this.commitCandidate(
+          preview.candidate, existing, entitlementContext, preview.warnings, { editingSource: input.originalSource !== undefined }
+        );
       }
     }
   }
@@ -289,7 +389,7 @@ export class UserScriptPackageLifecycleCoordinator {
       return this.fail(this.resolveParseError(parsed, resolveAppResourceText($r('app.string.user_script_invalid_format'))), parsed.warnings);
     }
     const existing = this.findDirectInstallReplacement(parsed.candidate);
-    return this.commitCandidate(parsed.candidate, existing, entitlementContext, parsed.warnings, 0);
+    return this.commitCandidate(parsed.candidate, existing, entitlementContext, parsed.warnings);
   }
 
   canCheckUpdates(scriptId: string): boolean {
@@ -338,20 +438,12 @@ export class UserScriptPackageLifecycleCoordinator {
     if (script === undefined) {
       return this.buildMissingUpdateResult(scriptId, checkedAt);
     }
-    const result: UserScriptUpdatePackageResult = await this.updateService.updateScript(script, checkedAt);
+    const result: UserScriptUpdatePackageResult = await this.updateService.prepareUpdate(script, checkedAt);
     if (result.candidate !== undefined) {
-      const candidate = this.preserveRemoteUpdateUrls(result.candidate, script);
-      const materialized: UserScriptDependencyFetchResult = await this.dependencyFetchService.materialize(candidate);
-      const updatedState = replaceInstalledUserScriptPackage(
-        candidate,
-        materialized.dependencies,
-        script,
-        result.checkedAt,
-        Date.now()
+      const committed = await this.commitCandidate(
+        result.candidate, script, entitlementContext, result.warnings, { checkedAt: result.checkedAt }
       );
-      await this.saveExecutableInstalledState(updatedState);
-      await this.runtimeStateRepository?.deleteScriptState(updatedState.id);
-      return this.withUpdatedState(result, updatedState, materialized.warnings);
+      return this.updateCommitResult(result, committed);
     }
     if (result.status !== 'unsupported') {
       await this.markScriptChecked(script, result.checkedAt);
@@ -374,9 +466,9 @@ export class UserScriptPackageLifecycleCoordinator {
     if (state === undefined) {
       return;
     }
-    await this.saveExecutableInstalledState(setInstalledUserScriptEnabled(state, enabled, Date.now()));
+    await this.saveExecutableInstalledState(setInstalledUserScriptEnabled(state, enabled, Date.now()), state);
     if (enabled && !state.enabled) {
-      await this.runtimeStateRepository?.deleteScriptState(state.id);
+      await this.clearRuntimeDiagnostics(state.id);
     }
   }
 
@@ -391,9 +483,16 @@ export class UserScriptPackageLifecycleCoordinator {
     this.ensureCanWriteDevicePreference(entitlementContext);
     await this.initializeMetadata();
     const normalizedId = scriptId.trim();
-    await this.valueStore.deletePackageValues(normalizedId);
-    await this.runtimeStateRepository?.deleteScriptState(normalizedId);
     await this.repository.deleteScript(normalizedId);
+    await this.clearRuntimeDiagnostics(normalizedId);
+  }
+
+  private async clearRuntimeDiagnostics(scriptId: string): Promise<void> {
+    try {
+      await this.runtimeStateRepository?.deleteScriptState(scriptId);
+    } catch (_error) {
+      // The package is already committed. A diagnostics failure cannot undo it.
+    }
   }
 
   private createUniqueBackupInstalledState(
@@ -431,7 +530,7 @@ export class UserScriptPackageLifecycleCoordinator {
     existing: InstalledUserScriptState | undefined,
     entitlementContext: EntitlementContext,
     warnings: string[],
-    checkedAt: number
+    options: UserScriptPackageCommitOptions = {}
   ): Promise<UserScriptPackageCommitResult> {
     if (!this.canWriteDevicePreference(entitlementContext)) {
       return this.fail(resolveAppResourceText($r('app.string.user_script_session_readonly')), warnings);
@@ -448,8 +547,16 @@ export class UserScriptPackageLifecycleCoordinator {
     // An overwrite must not silently drop the remote update addresses: a local copy or a
     // marketplace re-install of a script that was first installed from a URL keeps future
     // update checks working when the new copy omits @updateURL/@downloadURL.
-    const resolvedCandidate = existing === undefined ? candidate : this.preserveRemoteUpdateUrls(candidate, existing);
-    const materialized: UserScriptDependencyFetchResult = await this.dependencyFetchService.materialize(resolvedCandidate);
+    const resolvedCandidate = existing === undefined || options.editingSource ?
+      candidate : this.preserveRemoteUpdateUrls(candidate, existing);
+    const materialized = options.editingSource && existing !== undefined &&
+      this.dependenciesUnchanged(resolvedCandidate, existing) ?
+      this.reuseDependencies(existing) : await this.dependencyFetchService.materialize(resolvedCandidate);
+    const combinedWarnings = warnings.concat(materialized.warnings);
+    const dependencyError = resolveUserScriptDependencyError(resolvedCandidate, materialized.dependencies);
+    if (dependencyError.length > 0) {
+      return this.fail(dependencyError, combinedWarnings);
+    }
     const committedAt = Date.now();
     const nextState = existing === undefined ?
       createInstalledUserScriptState(resolvedCandidate, materialized.dependencies, committedAt) :
@@ -457,18 +564,17 @@ export class UserScriptPackageLifecycleCoordinator {
         resolvedCandidate,
         materialized.dependencies,
         existing,
-        checkedAt > 0 ? checkedAt : existing.lastCheckedAt,
+        options.checkedAt ?? existing.lastCheckedAt,
         committedAt
       );
-    await this.saveExecutableInstalledState(nextState);
+    await this.saveExecutableInstalledState(nextState, existing);
     if (existing !== undefined) {
-      await this.runtimeStateRepository?.deleteScriptState(nextState.id);
+      await this.clearRuntimeDiagnostics(nextState.id);
     }
     if (existing === undefined) {
       await this.membershipFeature.recordUsage(AIRA_FEATURE_USERSCRIPT_INSTALL);
     }
     const status: 'installed' | 'updated' = existing === undefined ? 'installed' : 'updated';
-    const combinedWarnings = warnings.concat(materialized.warnings);
     return {
       status: status,
       scriptId: nextState.id,
@@ -477,25 +583,46 @@ export class UserScriptPackageLifecycleCoordinator {
     };
   }
 
-  private async saveExecutableInstalledState(state: InstalledUserScriptState): Promise<void> {
+  private dependenciesUnchanged(candidate: UserScriptPackageCandidate, installed: InstalledUserScriptState): boolean {
+    return candidate.requireUrls.length === installed.requireUrls.length &&
+      candidate.requireUrls.length === installed.requireSources.length &&
+      candidate.requireUrls.every((url: string, index: number): boolean =>
+        url === installed.requireUrls[index] && installed.requireSources[index].trim().length > 0) &&
+      candidate.resourceDeclarations.length === installed.resources.length &&
+      candidate.resourceDeclarations.every((resource: UserScriptResourceDeclaration, index: number): boolean =>
+        resource.name === installed.resources[index].name && resource.url === installed.resources[index].url);
+  }
+
+  private reuseDependencies(installed: InstalledUserScriptState): UserScriptDependencyFetchResult {
+    return {
+      dependencies: { requireSources: installed.requireSources, resources: installed.resources },
+      warnings: []
+    };
+  }
+
+  private async saveExecutableInstalledState(
+    state: InstalledUserScriptState,
+    expected?: InstalledUserScriptState
+  ): Promise<void> {
     if (state.enabled) {
       // Cold startup can skip all GM files while every package is disabled. Load
       // the existing commit authority before exposing a newly executable package;
       // never manufacture an empty value snapshot for an enable or install.
       await this.valueStore.initialize();
     }
-    await this.repository.saveInstalledState(state);
+    await this.repository.saveInstalledState(state, expected);
   }
 
   private preserveRemoteUpdateUrls(
     candidate: UserScriptPackageCandidate,
-    installed: InstalledUserScriptState
+    installed: InstalledUserScriptState,
+    original?: UserScriptPackageCandidate
   ): UserScriptPackageCandidate {
     const resolvedCandidate = cloneUserScriptPackageCandidate(candidate);
-    if (resolvedCandidate.updateUrl.length === 0) {
+    if (resolvedCandidate.updateUrl.length === 0 && !original?.updateUrl) {
       resolvedCandidate.updateUrl = installed.updateUrl;
     }
-    if (resolvedCandidate.downloadUrl.length === 0) {
+    if (resolvedCandidate.downloadUrl.length === 0 && !original?.downloadUrl) {
       resolvedCandidate.downloadUrl = installed.downloadUrl;
     }
     return resolvedCandidate;
@@ -619,24 +746,30 @@ export class UserScriptPackageLifecycleCoordinator {
     };
   }
 
-  private withUpdatedState(
+  private updateCommitResult(
     result: UserScriptUpdatePackageResult,
-    state: InstalledUserScriptState,
-    materializationWarnings: string[]
+    committed: UserScriptPackageCommitResult
   ): UserScriptUpdateResult {
+    const error = committed.status === 'failed' || committed.status === 'denied' ?
+      committed.errorMessage : undefined;
     return {
       scriptId: result.scriptId,
-      scriptName: state.name,
-      status: result.status,
+      scriptName: result.scriptName,
+      status: error === undefined ? 'updated' : 'failed',
       previousVersion: result.previousVersion,
-      nextVersion: state.version,
+      nextVersion: result.nextVersion,
       checkedAt: result.checkedAt,
-      message: result.message,
-      warnings: result.warnings.concat(materializationWarnings)
+      message: error ?? (result.nextVersion === result.previousVersion ?
+        resolveAppResourceText($r('app.string.user_script_update_resources_refreshed')) :
+        resolveAppResourceText($r('app.string.user_script_update_updated_to'), result.nextVersion)),
+      warnings: committed.warnings
     };
   }
 
   private async markScriptChecked(state: InstalledUserScriptState, checkedAt: number): Promise<void> {
-    await this.repository.saveInstalledState(markInstalledUserScriptChecked(state, checkedAt));
+    const current = this.repository.findScript(state.id);
+    if (current !== undefined && current.source === state.source) {
+      await this.repository.saveInstalledState(markInstalledUserScriptChecked(current, checkedAt), current);
+    }
   }
 }

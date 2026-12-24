@@ -1,5 +1,5 @@
 import { webview } from '@kit.ArkWeb';
-import { BrowserCreateTabOptions, BrowserTabState, BrowserTabManagerPort } from '../tabs/TabManager';
+import { BrowserTabState, BrowserTabManagerPort } from '../tabs/TabManager';
 import { WebRuntimeBridge } from '../web/WebRuntimeBridge';
 import {
   BrowserAttachedWindowTabCoordinator,
@@ -7,20 +7,12 @@ import {
 } from './BrowserAttachedWindowTabCoordinator';
 import {
   BrowserNewWindowCoordinator,
-  BrowserNewWindowPlan
+  BrowserNewWindowPlan,
+  BrowserNewWindowRequest
 } from './BrowserNewWindowCoordinator';
 import { BrowserWindowNewEventManager } from './BrowserWindowNewEventManager';
-import { BrowserDeviceFormFactorInput } from './BrowserDeviceFormFactorCoordinator';
 
-export interface BrowserWindowOpenRequest {
-  openerTab: BrowserTabState | undefined;
-  targetUrl: string;
-  isAlert: boolean;
-  isUserTrigger: boolean;
-  hasRecentAction: boolean;
-  createOptions: BrowserCreateTabOptions;
-  deviceFormFactorInput?: BrowserDeviceFormFactorInput;
-}
+export type BrowserWindowOpenRequest = BrowserNewWindowRequest;
 
 export interface BrowserWindowOpenStoredEventResult {
   stored: boolean;
@@ -67,15 +59,7 @@ export class BrowserWindowOpenCoordinator {
   }
 
   buildPlan(request: BrowserWindowOpenRequest, webRuntimeBridge: WebRuntimeBridge): BrowserNewWindowPlan {
-    return this.newWindowCoordinator.buildPlan({
-      openerTab: request.openerTab,
-      targetUrl: request.targetUrl,
-      isAlert: request.isAlert,
-      isUserTrigger: request.isUserTrigger,
-      hasRecentAction: request.hasRecentAction,
-      createOptions: request.createOptions,
-      deviceFormFactorInput: request.deviceFormFactorInput
-    }, webRuntimeBridge);
+    return this.newWindowCoordinator.buildPlan(request, webRuntimeBridge);
   }
 
   openManagedTab(request: BrowserWindowOpenManagedTabRequest): BrowserWindowOpenManagedTabPlan {

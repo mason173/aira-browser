@@ -27,19 +27,24 @@ export const DESKTOP_WEB_SHORTCUT_WANT_KEYS: DesktopWebShortcutWantKeys = {
   themeColor: 'aira.webAppThemeColor'
 };
 
-export interface DesktopWebEntryRecord {
-  shortcutId: string;
-  installState: DesktopWebEntryInstallState;
-  title: string;
-  iconPath: string;
+export interface WebAppLaunchTarget {
   launchUrl: string;
-  currentUrl: string;
   origin: string;
   manifestUrl: string;
   scope: string;
   display: string;
   themeColor: string;
   backgroundColor: string;
+}
+
+export interface DesktopWebEntryRecord extends WebAppLaunchTarget {
+  shortcutId: string;
+  installState: DesktopWebEntryInstallState;
+  title: string;
+  iconPath: string;
+  currentUrl: string;
+  // Only an address edit invalidates the tabs opened by a previous launch.
+  launchRevision?: number;
   settings: DesktopWebEntrySettings;
   createdAt: number;
   updatedAt: number;

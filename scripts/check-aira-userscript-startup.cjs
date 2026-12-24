@@ -1,266 +1,9 @@
-// Regression replay of the real cold-start repositories. Only platform Preferences/files/hash APIs
-// are replaced by deterministic in-memory storage; no user data or device access is performed.
-// Measurements are host CPU observations, not phone startup timings. Counts expose work still
-// performed for installed-but-disabled scripts before the first-paint readiness promise settles.
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
-const { performance } = require('node:perf_hooks');
 const { test } = require('node:test');
-const ts = require('./lib/deveco-typescript.cjs');
-const root = path.resolve(__dirname, '../AiraBrowser/entry/src/main/ets');
-const compiled = new Map();
-const MiB = 1024 * 1024;
-const platformRoot = '/fixture/userscript-values';
-const startupStore = 'aira_browser_userscript_startup';
-const startupKey = 'user_script_startup_hint';
-
-function installed(id, enabled, sourceBytes, dependencyBytes, resourceBytes) {
-  const header = '// ==UserScript==\n// @name Fixture\n// ==/UserScript==\n';
-  return { id, name: id, namespace: 'fixture', version: '1', description: '', iconUrl: '',
-    source: header + ' '.repeat(Math.max(0, sourceBytes - header.length)),
-    sourceUrl: 'https://fixture.invalid/script.user.js', updateUrl: '', downloadUrl: '', enabled,
-    matches: ['https://example.com/*'], includes: [], excludeMatches: [], excludes: [], grants: ['GM_getValue'],
-    requireUrls: ['https://fixture.invalid/dependency.js'], requireSources: ['/'.repeat(dependencyBytes)],
-    resources: [{ name: 'fixture', url: 'https://fixture.invalid/resource', text: 'r'.repeat(resourceBytes), mimeType: 'text/plain' }],
-    connectRules: [], noframes: false, runAt: 'document-start', installSource: 'url',
-    createdAt: 1, updatedAt: 1, lastCheckedAt: 0 };
-}
-
-function storage(options = {}) {
-  const count = options.count ?? 4;
-  const scripts = Array.from({ length: count }, (_, index) => installed('script-' + index,
-    options.enabled !== false, options.sourceBytes ?? MiB, options.dependencyBytes ?? MiB,
-    options.resourceBytes ?? MiB / 2));
-  const entries = scripts.map(script => ({ scriptId: script.id,
-    token: crypto.createHash('sha256').update(script.id).digest('hex') }));
-  const manifest = { schemaVersion: 1, migrationState: 'complete', legacySource: 'none', entries,
-    stateRevision: 1, stateUpdatedAt: 1, skippedScriptCount: 0, skippedUnattributedRecordCount: 0,
-    unreadableLegacySnapshot: false, updatedAt: 1, completedAt: 1 };
-  const files = new Map([[platformRoot + '/manifest.json', Buffer.from(JSON.stringify(manifest))]]);
-  for (const entry of entries) {
-    const values = [{ scriptId: entry.scriptId, key: 'fixture-value',
-      valueJson: JSON.stringify('v'.repeat(options.valueBytes ?? 2 * MiB)), updatedAt: 1 }];
-    files.set(platformRoot + '/scripts/' + entry.token + '.json', Buffer.from(JSON.stringify({
-      schemaVersion: 1, scriptId: entry.scriptId, revision: 1, values, updatedAt: 1
-    })));
-    if (options.journalEntries) {
-      const lines = Array.from({ length: options.journalEntries }, (_, index) => JSON.stringify({
-        schemaVersion: 1, scriptId: entry.scriptId, revision: index + 2, updatedAt: index + 2,
-        mutations: [{ operation: 'set', key: 'journal-value', valueJson: JSON.stringify('j'.repeat(1024)), updatedAt: index + 2 }]
-      }));
-      files.set(platformRoot + '/scripts/' + entry.token + '.journal', Buffer.from('\n' + lines.join('\n') + '\n'));
-    }
-  }
-  const records = scripts.map(script => ({ scriptId: script.id, status: 'executed', lastUrl: 'https://example.com/',
-    lastInjectionPhase: 'document-start', lastErrorMessage: '', lastSkipReason: '', lastBridgeCapability: '',
-    lastBridgeRejectReason: '', lastRunAt: 1, lastSuccessAt: 1, lastFailureAt: 0, runCount: 1, failureCount: 0 }));
-  const data = { scripts, files, preferences: new Map([
-    ['aira_browser_userscripts', new Map([['user_script_settings', JSON.stringify({ scripts, autoUpdateEnabled: false, updatedAt: 1 })]])],
-    ['aira_browser_userscript_risk_consent', new Map([['accepted_version', 1], ['accepted_version_at', 1]])],
-    ['aira_browser_userscript_runtime_state', new Map([['user_script_runtime_state', JSON.stringify({ records, updatedAt: 1 })],
-      ['user_script_value_diagnostics', '[]']])]
-  ]) };
-  if (options.hint !== undefined) data.preferences.set(startupStore, new Map([[startupKey,
-    typeof options.hint === 'string' ? options.hint : JSON.stringify({ schemaVersion: 1, hasEnabledScripts: options.hint })]]));
-  return data;
-}
-
-function environment(data, options = {}) {
-  const cache = new Map();
-  const metrics = { preferenceReads: [], fileReads: [], packageFileReads: [], json: {}, iconSourceChars: 0, metadataClones: 0,
-    fileAccesses: 0, hashCalls: 0, scalarBufferReads: 0, writes: 0, preferenceOpens: [], persistenceEvents: [], fileWrites: [], logs: [], regexCompiles: {} };
-  let fdSerial = 0;
-  const handles = new Map();
-  const handleModes = new Map();
-  const dirs = new Set([platformRoot, platformRoot + '/scripts']);
-  if (Array.from(data.files.keys()).some(name => name.startsWith('/fixture/userscript-packages/'))) dirs.add('/fixture/userscript-packages');
-  const preferences = { async getPreferences(_context, name) {
-    metrics.preferenceOpens.push(name);
-    if (name === 'aira_browser_userscript_runtime_state' && options.diagnosticsGate) await options.diagnosticsGate;
-    if (name === startupStore && !data.preferences.has(name)) data.preferences.set(name, new Map());
-    const durableValues = data.preferences.get(name);
-    assert.ok(durableValues, 'unexpected preference store: ' + name);
-    const values = new Map(durableValues);
-    return {
-      getSync(key, fallback) {
-        const value = values.get(key) ?? fallback;
-        metrics.preferenceReads.push({ name, key, chars: typeof value === 'string' ? value.length : 0 });
-        return value;
-      },
-      putSync(key, value) { metrics.writes += 1; values.set(key, value);
-        metrics.persistenceEvents.push({ operation: 'put', name, key, value }); },
-      flushSync() { metrics.writes += 1;
-        options.beforeFlush?.(name, values, metrics);
-        data.preferences.set(name, new Map(values));
-        metrics.persistenceEvents.push({ operation: 'flush', name }); }
-    };
-  } };
-  const fileIo = {
-    OpenMode: { READ_ONLY: 0, WRITE_ONLY: 1, CREATE: 2, TRUNC: 4, SYNC: 8, APPEND: 16 },
-    async access(filename) { if (filename.startsWith(platformRoot + '/') || filename === platformRoot) metrics.fileAccesses += 1; return dirs.has(filename) || data.files.has(filename); },
-    async stat(filename) { return { size: data.files.get(filename).length }; },
-    async open(filename, mode = 0) {
-      if ((mode & 4) !== 0) data.files.set(filename, Buffer.alloc(0));
-      const fd = ++fdSerial; handles.set(fd, filename); handleModes.set(fd, mode); return { fd };
-    },
-    async write(fd, text) {
-      const filename = handles.get(fd);
-      options.beforeWrite?.(filename);
-      const bytes = Buffer.from(text);
-      data.files.set(filename, (handleModes.get(fd) & 16) !== 0
-        ? Buffer.concat([data.files.get(filename) ?? Buffer.alloc(0), bytes]) : bytes);
-      metrics.fileWrites.push({ filename, bytes: bytes.length });
-      return bytes.length;
-    },
-    async fsync(fd) {
-      if (handles.get(fd).endsWith('/manifest.json.pending') && options.manifestWriteGate) {
-        await options.manifestWriteGate;
-      }
-    },
-    async rename(from, to) {
-      assert.ok(data.files.has(from));
-      data.files.set(to, data.files.get(from)); data.files.delete(from);
-    },
-    async unlink(filename) { options.beforeUnlink?.(filename); data.files.delete(filename); },
-    async read(fd, target) {
-      if (options.valuesGate && handles.get(fd).startsWith(platformRoot + '/')) await options.valuesGate;
-      const filename = handles.get(fd), bytes = data.files.get(filename);
-      new Uint8Array(target).set(bytes);
-      (filename.startsWith(platformRoot + '/') ? metrics.fileReads : metrics.packageFileReads).push({ filename: filename.slice(platformRoot.length + 1), bytes: bytes.length });
-      return bytes.length;
-    },
-    async close(file) { handles.delete(file.fd); handleModes.delete(file.fd); },
-    async mkdir(name) { assert.equal(name, '/fixture/userscript-packages'); dirs.add(name); },
-    async listFile(name) { assert.equal(name, '/fixture/userscript-packages'); return Array.from(data.files.keys()).filter(p => p.startsWith(name + '/')).map(p => p.slice(name.length + 1)); }
-  };
-  // HarmonyOS Buffer indexing crosses a native boundary. Count those calls rather
-  // than comparing V8 wall time with phone timings; bulk conversion must avoid them.
-  const platformBuffer = options.countBufferIndexReads ? { from(...args) {
-    const result = Buffer.from(...args);
-    return new Proxy(result, { get(target, property) {
-      if (typeof property === 'string' && /^\d+$/.test(property)) metrics.scalarBufferReads += 1;
-      const value = Reflect.get(target, property, target);
-      return typeof value === 'function' ? value.bind(target) : value;
-    } });
-  } } : Buffer;
-  const native = {
-    '@kit.ArkData': { preferences },
-    '@ohos.url': { default: { URL: { parseURL: value => new URL(value) } } },
-    '@kit.NetworkKit': { http: {}, connection: {} },
-    '@kit.CoreFileKit': { fileIo },
-    '@kit.ArkTS': { buffer: platformBuffer, util: { generateRandomUUID: () => crypto.randomUUID(), TextEncoder: { create: () => ({ encodeInto: text => new Uint8Array(Buffer.from(text)) }) } } },
-    '@kit.PerformanceAnalysisKit': { hilog: Object.fromEntries(['info', 'warn', 'error', 'debug'].map(level =>
-      [level, (...args) => metrics.logs.push({ level, args })])) },
-    '@kit.CryptoArchitectureKit': { cryptoFramework: { createRandom: () => ({ generateRandomSync: size => ({ data: new Uint8Array(crypto.randomBytes(size)) }) }), createMd() {
-      metrics.hashCalls += 1;
-      const hash = crypto.createHash('sha256');
-      return { updateSync: blob => hash.update(blob.data), digestSync: () => ({ data: new Uint8Array(hash.digest()) }) };
-    } } }
-  };
-  function load(relative) {
-    const filename = path.resolve(root, relative.endsWith('.ets') ? relative : relative + '.ets');
-    if (cache.has(filename)) return cache.get(filename).exports;
-    const nativeService = path.basename(filename).match(/^(UserScriptNative(?:Clipboard|Download|XmlHttpRequest|Cookie)Service)\.ets$/);
-    if (nativeService) return { [nativeService[1]]: class {} };
-    if (filename.endsWith('/services/userscripts/UserScriptSourceFetchService.ets')) return { UserScriptSourceFetchService: class {} };
-    if (filename.endsWith('/app/runtime/AppRuntimeContext.ets')) return { AppRuntimeContext: { getApplicationContext: () => ({ filesDir: '/fixture' }) } };
-    if (filename.endsWith('/core/resources/AppResourceText.ets')) return { resolveAppResourceText: value => value };
-    const module = { exports: {} }; cache.set(filename, module);
-    if (!compiled.has(filename)) compiled.set(filename, ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }, fileName: filename
-    }).outputText);
-    const label = path.basename(filename, '.ets');
-    const stat = metrics.json[label] = { parseCalls: 0, parseChars: 0, parseMs: 0, stringifyCalls: 0, stringifyChars: 0, stringifyMs: 0 };
-    const trackedJson = {
-      parse(value, reviver) {
-        stat.parseCalls += 1; stat.parseChars += String(value).length;
-        const start = performance.now();
-        try { return JSON.parse(value, reviver); } finally { stat.parseMs += performance.now() - start; }
-      },
-      stringify(value, replacer, space) {
-        stat.stringifyCalls += 1;
-        const start = performance.now(), result = JSON.stringify(value, replacer, space);
-        stat.stringifyMs += performance.now() - start; stat.stringifyChars += result?.length ?? 0;
-        return result;
-      }
-    };
-    vm.runInNewContext(compiled.get(filename), { module, exports: module.exports, JSON: trackedJson,
-      Buffer, Uint8Array, ArrayBuffer, Error, Date, setTimeout, clearTimeout, $r: value => value,
-      RegExp: new Proxy(RegExp, { construct(target, args) {
-        metrics.regexCompiles[label] = (metrics.regexCompiles[label] || 0) + 1;
-        return Reflect.construct(target, args);
-      } }),
-      require(name) {
-        if (name in native) return native[name];
-        if (name.startsWith('.')) return load(path.resolve(path.dirname(filename), name));
-        throw new Error('unexpected native import: ' + name);
-      }
-    }, { filename });
-    if (label === 'UserScriptMetadataModels') {
-      const original = module.exports.cloneInstalledUserScriptState;
-      module.exports.cloneInstalledUserScriptState = value => { metrics.metadataClones += 1; return original(value); };
-    }
-    if (label === 'UserScriptIconService') {
-      const proto = module.exports.UserScriptIconService.prototype, original = proto.recoverIconUrl;
-      proto.recoverIconUrl = function (source, ...rest) { metrics.iconSourceChars += source.length; return original.call(this, source, ...rest); };
-    }
-    return module.exports;
-  }
-  const { UserScriptRepository } = load('data/userscripts/UserScriptRepository');
-  const { UserScriptRiskConsentRepository } = load('data/userscripts/UserScriptRiskConsentRepository');
-  const { UserScriptValueFileAdapter } = load('data/userscripts/UserScriptValueFileAdapter');
-  const { UserScriptValueStateStore } = load('data/userscripts/UserScriptValueStateStore');
-  const { UserScriptRuntimeStateRepository } = load('data/userscripts/UserScriptRuntimeStateRepository');
-  const { UserScriptRuntimeReadinessCoordinator } = load('core/userscripts/UserScriptRuntimeReadinessCoordinator');
-  const repository = new UserScriptRepository(), risk = new UserScriptRiskConsentRepository();
-  const adapter = new UserScriptValueFileAdapter(platformRoot + '/values.json');
-  const values = new UserScriptValueStateStore(adapter), diagnostics = new UserScriptRuntimeStateRepository();
-  const readiness = new UserScriptRuntimeReadinessCoordinator(repository, risk, values, diagnostics);
-  function lifecycle() {
-    const { UserScriptPackageLifecycleCoordinator } = load('core/userscripts/UserScriptPackageLifecycleCoordinator');
-    return new UserScriptPackageLifecycleCoordinator(repository, values, undefined,
-      { canUse: async () => ({ allowed: true }), recordUsage: async () => undefined }, {}, undefined,
-      { materialize: async () => ({ dependencies: { requireSources: [], resources: [] }, warnings: [] }) });
-  }
-  function runtime() {
-    const { UserScriptRuntimeCoordinator } = load('core/userscripts/UserScriptRuntimeCoordinator');
-    const bridge = { tokenSuffix: '', setAutomaticDocumentSignalListener() {},
-      resolveAutomaticDocumentSignalSecret: () => 'fixture-secret',
-      registerScriptToken(id) { return 'fixture-token-' + id + this.tokenSuffix; } };
-    return { bridge, coordinator: new UserScriptRuntimeCoordinator(values, diagnostics, bridge, {}, {}, readiness,
-      { getPreferences: () => ({ general: { allowUserScriptsInPrivateMode: false } }) }) };
-  }
-  function nativeBridge() {
-    const { UserScriptNativeBridgeCoordinator } = load('core/userscripts/UserScriptNativeBridgeCoordinator');
-    return new UserScriptNativeBridgeCoordinator(values, { recordBridgeRejected: async () => {} }, readiness, { showMessage() {} });
-  }
-  const matchService = () => new (load('services/userscripts/UserScriptMatchService').UserScriptMatchService)();
-  return { readiness, repository, values, metrics, lifecycle, runtime, nativeBridge, matchService,
-    createValueStore: (adapter, limits) => new UserScriptValueStateStore(adapter, 0, () => 1, limits) };
-}
-
-function counts(metrics) {
-  return {
-    preferenceChars: metrics.preferenceReads.reduce((sum, item) => sum + item.chars, 0),
-    gmFileBytes: metrics.fileReads.reduce((sum, item) => sum + item.bytes, 0),
-    gmFiles: metrics.fileReads.length,
-    jsonParseChars: Object.values(metrics.json).reduce((sum, item) => sum + item.parseChars, 0),
-    jsonStringifyChars: Object.values(metrics.json).reduce((sum, item) => sum + item.stringifyChars, 0),
-    jsonParseCalls: Object.values(metrics.json).reduce((sum, item) => sum + item.parseCalls, 0),
-    iconSourceChars: metrics.iconSourceChars, metadataClones: metrics.metadataClones, hashCalls: metrics.hashCalls
-  };
-}
-
-async function boot(options, nativeOptions = {}) {
-  const data = storage(options), e = environment(data, nativeOptions);
-  const start = performance.now();
-  await e.readiness.initializeExecutionState();
-  const elapsedMs = Math.round((performance.now() - start) * 100) / 100;
-  return { ...e, data, elapsedMs, counts: counts(e.metrics) };
-}
+const { boot, environment, installed, storage, counts, platformRoot, startupKey, startupStore, MiB } =
+  require('./lib/aira-userscript-fixture.cjs');
 
 const small = { count: 1, sourceBytes: 64, dependencyBytes: 1, resourceBytes: 0, valueBytes: 0 };
 const turns = async () => { for (let turn = 0; turn < 300; turn += 1) await Promise.resolve(); };
@@ -461,6 +204,221 @@ test('install and overwrite load retained disabled metadata before duplicate che
   assert.equal(e.values.readCommittedValueJson('script-0', 'fixture-value'), JSON.stringify('v'.repeat(32)));
 });
 
+
+function sourceEditor(e, surface = 'page') {
+  const signal = { count: 0, bump() { return ++this.count; } };
+  const packages = e.lifecycle(), session = e.installSession(packages, signal);
+  const owner = { windowId: 'fixture', surface, dataScope: 'profile_persistent',
+    privacyMode: 'regular', boundarySource: 'fixture', hostSessionId: '' };
+  owner.hostSessionId = session.registerManualSourceInstallHost(owner);
+  return { packages, session, owner, signal };
+}
+
+const editableSource = name => '// ==UserScript==\n// @name ' + name + '\n// @namespace fixture\n' +
+  '// @match https://example.com/*\n// @grant GM_getValue\n// @require https://fixture.invalid/dependency.js\n' +
+  '// @resource fixture https://fixture.invalid/resource\n// ==/UserScript==\nvoid 0;';
+
+test('editing installed source preserves identity, origin, dependencies and GM values across restart', async () => {
+  for (const installSource of ['url', 'file', 'paste', 'gallery']) {
+    const e = await boot({ ...small, valueBytes: 8 });
+    const script = e.repository.findScript('script-0');
+    script.source = editableSource(script.id) + ' '.repeat(8192) + '// tail';
+    script.installSource = installSource;
+    if (installSource === 'paste') script.sourceUrl = '';
+    if (installSource === 'file') script.sourceUrl = 'file://fixture/script.user.js';
+    script.enabled = installSource !== 'url';
+    script.updateUrl = 'https://fixture.invalid/check.meta.js';
+    script.lastCheckedAt = 42;
+    await e.repository.saveInstalledState(script);
+    const { session, owner, packages, signal } = sourceEditor(e, installSource === 'file' ? 'native_tab' : 'page');
+    packages.dependencyFetchService.materialize = () => assert.fail('unchanged dependencies must work offline');
+    const token = session.beginManualSourceEdit(owner, script.id);
+    assert.ok(token);
+    assert.equal(session.getManualSourceEditSource(token), script.source);
+    const edited = '  \n' + script.source.replace(script.id, 'Renamed').replace('GM_getValue', 'GM_setValue') + '\r\n';
+    assert.equal(session.prepareInstalledSourceEditPreview(owner, token, edited), '');
+    assert.equal(signal.count, 0);
+    assert.equal(session.consumeManualSourceEditCompletion(owner), '');
+    assert.equal(session.resumeManualSourceInstall(owner), '');
+    const state = session.getStateForInstallSurface(owner, token);
+    assert.equal(state.editingInstalledSource, true);
+    assert.equal(state.existingTarget.scriptId, script.id);
+    assert.equal(state.preview.status, 'ready');
+    assert.equal(state.preview.candidate.grants[0], 'GM_setValue');
+    assert.equal(state.preview.candidate.updateUrl, script.updateUrl);
+    assert.equal(e.repository.findScript(script.id).source, script.source);
+    assert.equal((await session.commit()).status, 'failed');
+    assert.equal((await session.commit(undefined, owner, token)).status, 'updated');
+    assert.equal(session.getStateForInstallSurface(owner, token).preview.status, 'ready');
+    assert.equal(session.releaseManualSourceInstall(owner, token), true);
+    const reopened = environment(e.data);
+    await reopened.repository.initialize();
+    await reopened.values.initialize();
+    assert.equal(reopened.repository.listScripts().length, 1);
+    const saved = reopened.repository.findScript(script.id);
+    for (const key of ['enabled', 'installSource', 'sourceUrl', 'updateUrl', 'createdAt', 'lastCheckedAt']) {
+      assert.equal(saved[key], script[key], key);
+    }
+    assert.equal(saved.name, 'Renamed');
+    assert.equal(saved.source, edited);
+    assert.equal(saved.requireSources[0], script.requireSources[0]);
+    assert.equal(saved.resources[0].url, script.resources[0].url);
+    assert.equal(reopened.values.readCommittedValueJson(script.id, 'fixture-value'), JSON.stringify('v'.repeat(8)));
+  }
+});
+
+test('invalid, conflicting, cancelled and stale source edits cannot replace another package or recreate one', async () => {
+  const e = await boot({ ...small, count: 2 });
+  const script = e.repository.findScript('script-0');
+  script.source = editableSource(script.id);
+  script.sourceUrl = 'https://fixture.invalid/first.user.js';
+  await e.repository.saveInstalledState(script);
+  const { session, owner } = sourceEditor(e);
+  assert.equal(session.beginManualSourceEdit(owner, 'missing'), '');
+  const cancelled = session.beginManualSourceEdit(owner, script.id);
+  assert.ok(session.prepareInstalledSourceEditPreview(owner, cancelled, 'invalid'));
+  assert.equal(session.prepareInstalledSourceEditPreview(owner, cancelled, editableSource('script-1')),
+    'app.string.user_script_edit_identity_conflict');
+  assert.equal(session.cancelManualSourceEdit(cancelled), true);
+  assert.equal(session.consumeManualSourceEditCompletion(owner), '');
+  assert.equal(e.repository.findScript(script.id).source, script.source);
+  const token = session.beginManualSourceEdit(owner, script.id);
+  const edited = script.source + '\n// edited';
+  const other = { ...owner, windowId: 'other' };
+  assert.ok(session.prepareInstalledSourceEditPreview(other, token, edited));
+  assert.equal(session.prepareInstalledSourceEditPreview(owner, token, edited), '');
+  assert.equal(session.returnToInstalledSourceEdit(other, token), false);
+  assert.equal(session.returnToInstalledSourceEdit(owner, token), true);
+  assert.equal(session.hasManualSourceInstallClaim(), false);
+  assert.equal(session.getManualSourceEditSource(token), edited);
+  assert.equal(session.prepareInstalledSourceEditPreview(owner, token, edited), '');
+  script.source += '\n// newer copy';
+  await e.repository.saveInstalledState(script);
+  assert.equal((await session.commit(undefined, owner, token)).errorMessage, 'app.string.user_script_edit_stale');
+  assert.equal(e.repository.findScript(script.id).source, script.source);
+  assert.equal(session.returnToInstalledSourceEdit(owner, token), true);
+  assert.equal(session.prepareInstalledSourceEditPreview(owner, token, edited), 'app.string.user_script_edit_stale');
+  await e.repository.deleteScript(script.id);
+  assert.ok(session.prepareInstalledSourceEditPreview(owner, token, edited));
+  assert.equal(e.repository.findScript(script.id), undefined);
+  assert.equal(e.repository.findScript('script-1').name, 'script-1');
+});
+
+test('editor preview and save remove declared update URLs but keep inherited addresses independently', async () => {
+  for (const declared of ['update', 'download', 'both']) {
+    const e = await boot(small);
+    const script = e.repository.findScript('script-0');
+    script.updateUrl = 'https://fixture.invalid/check.meta.js';
+    script.downloadUrl = 'https://fixture.invalid/download.user.js';
+    const update = declared !== 'download', download = declared !== 'update';
+    const header = (update ? '// @updateURL ' + script.updateUrl + '\n' : '') +
+      (download ? '// @downloadURL ' + script.downloadUrl + '\n' : '');
+    const edited = editableSource(script.id);
+    script.source = edited.replace('// ==/UserScript==', header + '// ==/UserScript==');
+    await e.repository.saveInstalledState(script);
+    const { session, owner } = sourceEditor(e);
+    const token = session.beginManualSourceEdit(owner, script.id);
+    assert.equal(session.prepareInstalledSourceEditPreview(owner, token, edited), '');
+    const preview = session.getStateForInstallSurface(owner, token).preview.candidate;
+    assert.equal(preview.updateUrl, update ? '' : script.updateUrl);
+    assert.equal(preview.downloadUrl, download ? '' : script.downloadUrl);
+    assert.equal((await session.commit(undefined, owner, token)).status, 'updated');
+    const saved = e.repository.findScript(script.id);
+    assert.equal(saved.updateUrl, preview.updateUrl);
+    assert.equal(saved.downloadUrl, preview.downloadUrl);
+  }
+});
+
+test('an unchanged @require with a missing cached script is downloaded again during an edit', async () => {
+  const e = await boot(small);
+  const script = e.repository.findScript('script-0');
+  script.source = editableSource(script.id);
+  script.requireSources = [];
+  await e.repository.saveInstalledState(script);
+  const { packages, session, owner } = sourceEditor(e);
+  const token = session.beginManualSourceEdit(owner, script.id);
+  assert.equal(session.prepareInstalledSourceEditPreview(owner, token, script.source + '\n// edit'), '');
+  packages.dependencyFetchService.materialize = async () => ({
+    dependencies: { requireSources: ['// restored'], resources: script.resources }, warnings: []
+  });
+  assert.equal((await session.commit(undefined, owner, token)).status, 'updated');
+  assert.equal(e.repository.findScript(script.id).requireSources[0], '// restored');
+});
+
+test('edits refresh changed dependencies and keep the previous package on network failure', async () => {
+  const e = await boot(small);
+  const script = e.repository.findScript('script-0');
+  script.source = editableSource(script.id);
+  await e.repository.saveInstalledState(script);
+  const { packages, session, owner } = sourceEditor(e);
+  const token = session.beginManualSourceEdit(owner, script.id);
+  const edited = script.source.replace('dependency.js', 'replacement.js');
+  assert.equal(session.prepareInstalledSourceEditPreview(owner, token, edited), '');
+  packages.dependencyFetchService.materialize = async candidate => {
+    assert.equal(candidate.requireUrls[0], 'https://fixture.invalid/replacement.js');
+    return { dependencies: { requireSources: [], resources: [] }, warnings: ['offline'] };
+  };
+  assert.equal((await session.commit(undefined, owner, token)).status, 'failed');
+  assert.equal(e.repository.findScript(script.id).source, script.source);
+  assert.equal(session.returnToInstalledSourceEdit(owner, token), true);
+  assert.equal(session.getManualSourceEditSource(token), edited);
+  assert.equal(session.prepareInstalledSourceEditPreview(owner, token, edited), '');
+  packages.dependencyFetchService.materialize = async () => ({
+    dependencies: { requireSources: ['// replacement'], resources: script.resources }, warnings: []
+  });
+  assert.equal((await session.commit(undefined, owner, token)).status, 'updated');
+  assert.equal(e.repository.findScript(script.id).requireSources[0], '// replacement');
+});
+
+test('an update check finishing late cannot restore the source from before an edit', async () => {
+  const e = await boot(small);
+  const script = e.repository.findScript('script-0');
+  script.source = editableSource(script.id);
+  await e.repository.saveInstalledState(script);
+  const { packages, session, owner } = sourceEditor(e);
+  let finish;
+  packages.updateService.checkScript = () => new Promise(resolve => { finish = resolve; });
+  const pending = packages.checkScriptUpdate(script.id);
+  await turns();
+  const token = session.beginManualSourceEdit(owner, script.id);
+  const edited = script.source + '\n// newest';
+  assert.equal(session.prepareInstalledSourceEditPreview(owner, token, edited), '');
+  assert.equal((await session.commit(undefined, owner, token)).status, 'updated');
+  finish({ status: 'up-to-date', checkedAt: 123 });
+  await pending;
+  assert.equal(e.repository.findScript(script.id).source, edited);
+});
+
+test('new manual source still returns to the original management surface for confirmation', async () => {
+  const e = await boot(small);
+  const { session, owner, signal } = sourceEditor(e);
+  const token = session.beginManualSourceEdit(owner);
+  assert.equal(session.getManualSourceEditSource(token), '');
+  const source = editableSource('New');
+  assert.ok(session.prepareInstalledSourceEditPreview(owner, token, source));
+  assert.equal(session.completeManualSourceEdit(token, source), true);
+  assert.equal(signal.count, 1);
+  assert.equal(session.consumeManualSourceEditCompletion(owner), token);
+  const draft = session.getStateForInstallSurface(owner, token);
+  assert.equal(draft.editingInstalledSource, false);
+  assert.equal(draft.installSource, 'paste');
+  assert.equal(draft.existingTarget.scriptId, '');
+  assert.equal(session.returnToInstalledSourceEdit(owner, token), false);
+  assert.equal(session.releaseManualSourceInstall(owner, token), true);
+});
+
+test('a newer host cannot adopt a private edit preview or be blocked by a dismissed editor', async () => {
+  const e = await boot(small);
+  const { session, owner } = sourceEditor(e);
+  const token = session.beginManualSourceEdit(owner, 'script-0');
+  assert.equal(session.prepareInstalledSourceEditPreview(owner, token, editableSource('Edited')), '');
+  const newer = { ...owner, hostSessionId: session.registerManualSourceInstallHost(owner) };
+  assert.equal(session.resumeManualSourceInstall(newer), '');
+  assert.equal(session.getStateForInstallSurface(newer, token), undefined);
+  assert.equal(session.unregisterManualSourceInstallHost(owner), true);
+  assert.equal(session.hasManualSourceInstallClaim(), false);
+  assert.ok(session.beginManualSourceEdit(newer, 'script-0'));
+});
 
 test('large retained GM cache reaches first execution without per-byte native Buffer reads', async () => {
   const data = storage({ ...small, enabled: true, hint: true, valueBytes: 5 * MiB });
@@ -824,7 +782,8 @@ test('metadata-only toggle and deletion do not serialize or rewrite installed so
   await e.repository.deleteScript('script-1');
   const chars = counts(e.metrics).jsonStringifyChars - before.jsonStringifyChars;
   assert.ok(chars < 64 * 1024, 'small settings must not encode megabytes of source: ' + chars);
-  assert.equal(e.metrics.fileWrites.length, filesBefore, 'unchanged payload files stay untouched');
+  assert.deepEqual(e.metrics.fileWrites.slice(filesBefore).map(write => write.filename),
+    [platformRoot + '/manifest.json.pending'], 'only the deleted script’s GM manifest changes');
   const reopened = environment(data); await reopened.repository.initialize();
   assert.equal(reopened.repository.listScripts().length, 1);
   assert.equal(reopened.repository.findScript('script-0').enabled, false);
@@ -1126,4 +1085,60 @@ test('clearing imported revision-zero values invalidates their snapshot token', 
   await store.deletePackageValues('script');
   assert.notEqual(store.readCommittedScriptRevision('script'), token);
   assert.equal(store.readCommittedRuntimeView('script').snapshotLiteral, '{}');
+});
+
+test('global GM_fetch polyfills keep the installing script and grant across later injections', async () => {
+  const injection = environment(storage(small)).runtime().coordinator.injectionService;
+  const requests = [];
+  const page = vm.createContext({
+    URL, console, location: new URL('https://example.com/'),
+    __airaUserScriptNativeBridge: {
+      request(json) {
+        const payload = JSON.parse(json);
+        requests.push([payload.scriptId, payload.token, payload.capability]);
+        page.__airaUserScriptNativeRequestDispatch({
+          id: payload.id, type: 'load', status: 200, statusText: 'OK', finalUrl: payload.url,
+          responseHeaders: 'Content-Type: text/plain', responseText: 'translated', readyState: 4
+        });
+      }
+    }
+  });
+  vm.runInContext(`
+    var window = globalThis, self = window, top = window;
+    window.requireWindow = { method() { if (this !== window) throw Error('wrong receiver'); } }.method;
+  `, page);
+  function inject(id, grant, source, requireSources = []) {
+    const script = { ...installed(id, true, 0, 0, 0), grants: [grant], source, requireSources };
+    const reports = JSON.parse(vm.runInContext(injection.buildDocumentEndScript([{
+      script, valueSnapshotLiteral: '{}', valueRevision: 0, bridgeToken: 'token-' + id
+    }]), page));
+    assert.equal(reports.at(-1).success, true, reports.at(-1).errorMessage);
+  }
+  // The translation script saves the previous fetch in a polyfill, then looks it up
+  // via globalThis only when the user later tests the configured service.
+  inject('translator', 'GM_xmlhttpRequest', `
+    self.GM_fetch = url => originalFetch(url);
+    window.translate = () => globalThis.GM_fetch('https://example.com/test');
+    window.checkReceiver = () => globalThis.requireWindow();
+    window.isTopFrame = window === window.top && globalThis.self === globalThis.top;
+    window.matchesSource = event => event.source === window;
+    const hook = () => {};
+    globalThis.fetch = hook;
+    window.canRestoreFetch = globalThis.fetch === hook;
+  `, ['const originalFetch = self.GM_fetch;']);
+  inject('unrelated', 'none', 'window.denied = () => window.GM_fetch("https://example.com/");');
+  assert.equal(await (await page.translate()).text(), 'translated');
+  assert.throws(() => page.denied(), /Missing userscript grant: GM_fetch/);
+  inject('second', 'GM_fetch', 'window.second = () => self.GM_fetch("https://example.com/");');
+  await page.translate();
+  await page.second();
+  assert.throws(() => page.denied(), /Missing userscript grant: GM_fetch/);
+  assert.deepEqual(requests, [
+    ['translator', 'token-translator', 'GM_fetch'], ['translator', 'token-translator', 'GM_fetch'],
+    ['second', 'token-second', 'GM_fetch']
+  ]);
+  page.checkReceiver();
+  assert.equal(page.isTopFrame, true);
+  assert.equal(page.matchesSource(vm.runInContext('({source:window})', page)), true);
+  assert.equal(page.canRestoreFetch, true);
 });

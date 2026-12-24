@@ -329,8 +329,9 @@ export class SiteDataControlService {
     let allowCount = 0;
     let blockCount = 0;
     permissionRules.forEach((settings: SitePermissionSettings) => {
-      [settings.camera, settings.microphone, settings.location, settings.sensor, settings.clipboard]
-        .forEach((rule: SitePermissionRule) => {
+      const rules: SitePermissionRule[] = settings.inheritDeviceDefaults ? [settings.popup] :
+        [settings.camera, settings.microphone, settings.location, settings.sensor, settings.clipboard, settings.popup];
+      rules.forEach((rule: SitePermissionRule) => {
         if (rule === 'allow') {
           allowCount += 1;
         } else if (rule === 'block') {

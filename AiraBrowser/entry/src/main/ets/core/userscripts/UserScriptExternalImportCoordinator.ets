@@ -18,8 +18,9 @@ export interface UserScriptExternalImportLaunchHost {
 export class UserScriptExternalImportCoordinator {
   private readonly installSession: UserScriptInstallSessionCoordinator;
   private readonly externalImportService: UserScriptExternalImportService;
-  private requestSequence: number = 0;
+  private static requestSequence: number = 0;
   private latestRequestId: string = '';
+  private importToken: string = '';
   private ingressDestroyed: boolean = false;
 
   constructor(
@@ -35,10 +36,11 @@ export class UserScriptExternalImportCoordinator {
     source: string,
     host: UserScriptExternalImportLaunchHost
   ): boolean {
-    if (!this.externalImportService.isCandidate(want)) {
+    if (this.ingressDestroyed || !this.externalImportService.isCandidate(want)) {
       return false;
     }
-    const requestId = `external_user_script_${Date.now()}_${++this.requestSequence}`;
+    const requestId = `external_user_script_${Date.now()}_${++UserScriptExternalImportCoordinator.requestSequence}`;
+    this.releasePendingImport();
     this.latestRequestId = requestId;
     void this.prepareAndStage(want, requestId, source, host);
     return true;
@@ -46,8 +48,15 @@ export class UserScriptExternalImportCoordinator {
 
   destroyExternalImportIngress(): void {
     this.ingressDestroyed = true;
-    this.installSession.reset();
-    UserScriptExternalImportRuntime.consume();
+    this.releasePendingImport();
+  }
+
+  private releasePendingImport(): void {
+    this.installSession.releaseSourceImport(this.importToken);
+    this.importToken = '';
+    if (this.latestRequestId.length > 0) {
+      UserScriptExternalImportRuntime.consume(this.latestRequestId);
+    }
   }
 
   private async prepareAndStage(
@@ -57,62 +66,78 @@ export class UserScriptExternalImportCoordinator {
     host: UserScriptExternalImportLaunchHost
   ): Promise<void> {
     let envelope: UserScriptExternalImportEnvelope;
+    let token: string = '';
     try {
       const uri = this.externalImportService.resolveSourceUri(want);
-      this.installSession.reset();
-      const result: UserScriptInstallSourceResult = await this.installSession.loadSource({
-        type: 'file_uri',
-        uri: uri
-      });
-      envelope = this.buildEnvelope(requestId, result);
+      token = this.installSession.beginSourceImport();
+      this.importToken = token;
+      const result: UserScriptInstallSourceResult = token.length === 0 ? {
+        status: 'failed',
+        errorMessage: resolveAppResourceText($r('app.string.user_script_busy_another_window_install'))
+      } : await this.installSession.loadSource({ type: 'file_uri', uri: uri }, undefined, token);
+      envelope = this.buildEnvelope(requestId, token, result);
     } catch (error) {
       envelope = {
         requestId: requestId,
+        importToken: '',
         status: 'failed',
         errorMessage: this.externalImportService.buildUserFacingError(error)
       };
     }
-    if (this.ingressDestroyed || requestId !== this.latestRequestId) {
+    if (this.ingressDestroyed || requestId !== this.latestRequestId ||
+      (token.length > 0 && !this.installSession.isCurrentSourceImport(undefined, token))) {
       return;
     }
-    const stageResult = UserScriptExternalImportRuntime.stage(envelope);
-    if (stageResult.notifiedListenerCount > 0) {
-      return;
+    if (envelope.status === 'failed') {
+      this.installSession.releaseSourceImport(token);
     }
-    await host.waitForContentReady();
-    if (this.ingressDestroyed || !UserScriptExternalImportRuntime.isPending(requestId)) {
+    UserScriptExternalImportRuntime.stage(envelope);
+    if (!UserScriptExternalImportRuntime.isPending(requestId)) {
       return;
     }
     let handled = false;
     try {
+      await host.waitForContentReady();
+      if (this.ingressDestroyed || !UserScriptExternalImportRuntime.isPending(requestId)) {
+        return;
+      }
+      if (envelope.status === 'prepared' && !this.installSession.isCurrentSourceImport(undefined, token)) {
+        UserScriptExternalImportRuntime.consume(requestId);
+        return;
+      }
       handled = await host.openUserScripts(source);
     } catch (_error) {
     }
     if (!handled) {
       UserScriptExternalImportRuntime.consume(requestId);
+      this.installSession.releaseSourceImport(token);
     }
   }
 
   private buildEnvelope(
     requestId: string,
+    token: string,
     result: UserScriptInstallSourceResult
   ): UserScriptExternalImportEnvelope {
     switch (result.status) {
       case 'loaded':
         return {
           requestId: requestId,
+          importToken: token,
           status: 'prepared',
           errorMessage: ''
         };
       case 'failed':
         return {
           requestId: requestId,
+          importToken: '',
           status: 'failed',
           errorMessage: result.errorMessage
         };
       case 'cancelled':
         return {
           requestId: requestId,
+          importToken: '',
           status: 'failed',
           errorMessage: resolveAppResourceText($r('app.string.user_script_import_cancelled'))
         };

@@ -50,7 +50,6 @@ export struct UserScriptInstallSheetContent {
   private viewModel: UserScriptsSettingsViewModel = new UserScriptsSettingsViewModel();
   private appServiceModeGateService: AppServiceModeGateService =
     new AppServiceModeGateService(sharedPreferencesRepository);
-  private sessionRevision: number = -1;
   private installSurfaceObserverToken: string = '';
   private installSurfaceAccessInitialized: boolean = false;
   private installSurfaceAccessOwner?: UserScriptManualSourceEditOwner;
@@ -61,6 +60,7 @@ export struct UserScriptInstallSheetContent {
   @State private source: string = '';
   @State private preview: UserScriptInstallPreviewState = this.viewModel.buildInstallPreview(undefined, [], '');
   @State private existingTarget: UserScriptInstallExistingTarget = buildEmptyUserScriptInstallExistingTarget();
+  @State private editingInstalledSource: boolean = false;
   @State private importBusy: boolean = false;
   @State private commitBusy: boolean = false;
   @State private loadErrorMessage: string = '';
@@ -71,20 +71,10 @@ export struct UserScriptInstallSheetContent {
       return;
     }
     const initialSourceUrl = this.initialSourceUrl.trim();
-    const initialState = this.entryMode === 'prepared_manual_install' ?
-      sharedUserScriptInstallSessionCoordinator.getStateForInstallSurface(
-        this.installSurfaceAccessOwner,
-        this.installSurfaceAccessToken
-      ) : sharedUserScriptInstallSessionCoordinator.resetForInstallSurface(
-        this.installSurfaceAccessOwner,
-        this.installSurfaceAccessToken
-      );
-    if (initialState === undefined) {
-      this.requestClose();
-      return;
+    if (this.entryMode === 'direct_web_install') {
+      this.installSurfaceAccessToken = sharedUserScriptInstallSessionCoordinator.beginSourceImport();
     }
-    this.applySessionState(initialState);
-    if (!this.observeInstallSession()) {
+    if (this.installSurfaceAccessToken.length === 0 || !this.observeInstallSession()) {
       this.requestClose();
       return;
     }
@@ -103,16 +93,8 @@ export struct UserScriptInstallSheetContent {
     if (!this.ensureOptionalServiceRoute()) {
       return;
     }
-    const state = sharedUserScriptInstallSessionCoordinator.getStateForInstallSurface(
-      this.installSurfaceAccessOwner,
-      this.installSurfaceAccessToken
-    );
-    if (state === undefined || !this.observeInstallSession()) {
+    if (!this.hasCurrentAccess() || (this.installSurfaceObserverToken.length === 0 && !this.observeInstallSession())) {
       this.requestClose();
-      return;
-    }
-    if (state.revision !== this.sessionRevision) {
-      this.applySessionState(state);
     }
   }
 
@@ -124,14 +106,24 @@ export struct UserScriptInstallSheetContent {
     this.detachInstallSession(true);
   }
 
-  private detachInstallSession(cancelImport: boolean): void {
+  private hasCurrentAccess(): boolean {
+    return this.installSurfaceAccessToken.length > 0 &&
+      sharedUserScriptInstallSessionCoordinator.canAccessInstallSurface(
+        this.installSurfaceAccessOwner,
+        this.installSurfaceAccessToken
+      );
+  }
+
+  private detachInstallSession(release: boolean): void {
     this.pageVisible = false;
     sharedUserScriptInstallSessionCoordinator.clearInstallSurfaceObserver(
       this.installSurfaceObserverToken
     );
     this.installSurfaceObserverToken = '';
-    if (cancelImport) {
-      sharedUserScriptInstallSessionCoordinator.cancelImport();
+    // Prepared drafts belong to the host/editor. Hiding only drops observation,
+    // even if a file picker or another page temporarily covers this sheet.
+    if (release && this.entryMode === 'direct_web_install') {
+      sharedUserScriptInstallSessionCoordinator.releaseSourceImport(this.installSurfaceAccessToken);
     }
   }
 
@@ -143,6 +135,7 @@ export struct UserScriptInstallSheetContent {
         loadErrorMessage: this.loadErrorMessage,
         preview: this.preview,
         existingTarget: this.existingTarget,
+        editingInstalledSource: this.editingInstalledSource,
         importBusy: this.importBusy,
         installBusy: this.commitBusy,
         onSave: () => {
@@ -166,9 +159,9 @@ export struct UserScriptInstallSheetContent {
   }
 
   private applySessionState(state: UserScriptInstallSessionState): void {
-    this.sessionRevision = state.revision;
     this.source = state.source;
     this.existingTarget = state.existingTarget;
+    this.editingInstalledSource = state.editingInstalledSource;
     if (state.preview === undefined) {
       this.preview = this.viewModel.buildInstallPreview(undefined, [], '');
     } else {
@@ -215,6 +208,10 @@ export struct UserScriptInstallSheetContent {
     if (!this.ensureOptionalServiceRoute()) {
       return;
     }
+    if (!this.hasCurrentAccess()) {
+      this.requestClose();
+      return;
+    }
     if (!this.preview.saveEnabled || this.commitBusy) {
       return;
     }
@@ -224,14 +221,14 @@ export struct UserScriptInstallSheetContent {
       loggedIn: true
     }, this.installSurfaceAccessOwner, this.installSurfaceAccessToken)
       .then((result: UserScriptPackageMutationResult) => {
-        if (!this.pageVisible) {
+        if (!this.pageVisible || !this.hasCurrentAccess()) {
           return;
         }
         this.handleSaveResult(result);
         this.onCommitSettled();
       })
       .catch((error: Error) => {
-        if (!this.pageVisible) {
+        if (!this.pageVisible || !this.hasCurrentAccess()) {
           return;
         }
         this.showSaveFailure(
@@ -256,12 +253,16 @@ export struct UserScriptInstallSheetContent {
     const result = await sharedUserScriptInstallSessionCoordinator.loadSource({
       type: 'url',
       url: url
-    });
+    }, this.installSurfaceAccessOwner, this.installSurfaceAccessToken);
     this.handleSourceLoadResult(result);
   }
 
   private handleSourceLoadResult(result: UserScriptInstallSourceResult): void {
     if (!this.pageVisible) {
+      return;
+    }
+    if (!this.hasCurrentAccess()) {
+      this.requestClose();
       return;
     }
     this.applySourceLoadResult(result);

@@ -14,6 +14,34 @@ export interface UserScriptRuntimeCompatibilityInjectionProfile {
 }
 
 export class UserScriptRuntimeCompatibilityService {
+  // Keep the real Window for scripts using only self/globalThis to reach GM. In
+  // particular, translation polyfills compare message.source with window. The
+  // scope covers the whole dependency chain without rewriting any library text.
+  scopeScriptGlobals(source: string): string {
+    if (source.indexOf('GM') < 0 && source.indexOf('unsafeWindow') < 0) {
+      return source;
+    }
+    const viaWindow = /\b(?:window|this)\s*(?:\??\.\s*(?:GM\b|GM_|unsafeWindow\b)|(?:\?\.\s*)?\[\s*['"\x60](?:GM|unsafeWindow))/.test(source);
+    const viaSelf = !viaWindow &&
+      /\b(?:self|globalThis)\s*(?:\??\.\s*(?:GM\b|GM_|unsafeWindow\b)|(?:\?\.\s*)?\[\s*['"\x60](?:GM|unsafeWindow))/.test(source);
+    // Aliases, computed names and destructuring can reference GM indirectly.
+    // Scripts that use just lexical bindings keep native window identities.
+    if (!viaWindow && !viaSelf &&
+      !/(?:\.\s*GM|['"\x60]GM|\b(?:window|globalThis|self)\s*(?:\?\.\s*)?\[|[,{]\s*GM\w*\s*[:}])/.test(source)) {
+      return source;
+    }
+    const scopedWindow = !viaSelf;
+    return `
+    var __airaScriptGlobal = __airaRuntime.createScriptGlobal(${scopedWindow ? 'true' : 'false'});
+    (function(window, self, globalThis, top, parent) {
+      (function() {
+${source}
+      }).call(window);
+    })(__airaScriptGlobal.window, __airaScriptGlobal, __airaScriptGlobal,
+      __airaScriptGlobal.top, __airaScriptGlobal.parent);
+`;
+  }
+
   buildInjectionProfile(script: InstalledUserScriptState): UserScriptRuntimeCompatibilityInjectionProfile {
     const standaloneOptionsPageUrls = this.resolveStandaloneOptionsPageUrls(script);
     return {
@@ -649,6 +677,26 @@ export class UserScriptRuntimeCompatibilityService {
       });
     };
     var __airaInstallStandaloneOptionsBridge = function() {
+      if (window.__airaKissOptionsPageBridgeName === __airaKissOptionsEventName) {
+        return;
+      }
+      // Keep the minimal options interface usable even when the page declines
+      // inline scripts. No shared GM globals are needed on ordinary pages.
+      window.KISS_GM = {
+        fetch: GM_fetch,
+        xmlHttpRequest: GM_xmlHttpRequestPromise,
+        setValue: __airaSetValuePromise,
+        getValue: __airaGetValuePromise,
+        deleteValue: __airaDeleteValuePromise,
+        getInfo: function() { return Promise.resolve(GM_info); }
+      };
+      window.GM_info = GM_info;
+      window.GM = {
+        info: GM_info,
+        setValue: __airaSetValuePromise,
+        getValue: __airaGetValuePromise,
+        deleteValue: __airaDeleteValuePromise
+      };
       __airaProtectKissOptionsAppInfo(__airaKissOptionsEventName, true);
       __airaInstallKissOptionsEventBridge(__airaKissOptionsEventName);
       __airaInstallKissOptionsDomBridge(__airaKissOptionsEventName);
@@ -660,20 +708,6 @@ export class UserScriptRuntimeCompatibilityService {
         eventName: __airaKissOptionsEventName
       };
     };
-    window.KISS_GM = {
-      fetch: GM_fetch,
-      xmlHttpRequest: GM_xmlHttpRequestPromise,
-      setValue: __airaSetValuePromise,
-      getValue: __airaGetValuePromise,
-      deleteValue: __airaDeleteValuePromise,
-      getInfo: function() { return Promise.resolve(GM_info); }
-    };
-    if (__airaApiOnly) {
-      if (__airaIsStandaloneOptionsPage()) {
-        __airaInstallStandaloneOptionsBridge();
-      }
-      return;
-    }
     if (__airaIsStandaloneOptionsPage()) {
       __airaInstallStandaloneOptionsBridge();
       return;

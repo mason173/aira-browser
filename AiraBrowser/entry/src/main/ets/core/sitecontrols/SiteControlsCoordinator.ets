@@ -114,23 +114,21 @@ export class SiteControlsCoordinator {
   buildState(
     host: string,
     origin: string = '',
-    profileId: BrowserProfileId = DEFAULT_BROWSER_PROFILE_ID
+    profileId: BrowserProfileId = DEFAULT_BROWSER_PROFILE_ID,
+    sessionPermissions?: SitePermissionSettings[]
   ): SiteControlsState {
     const normalizedHost = this.normalizeHostKey(host);
     const normalizedOrigin = this.normalizeOriginKey(origin);
-    const permissionSettings = this.findPermissionSettings(normalizedHost, normalizedOrigin, profileId);
+    const permissionSettings = this.findPermissionSettings(normalizedOrigin, profileId, sessionPermissions);
     const latestPermissionSettings = permissionSettings.length > 0
       ? this.pickLatestPermissionSettings(permissionSettings)
       : undefined;
     const externalNavigationRule = this.findExternalNavigationRule(normalizedHost, normalizedOrigin, profileId);
-    const devicePermissions = this.buildDevicePermissionStates(
+    const sitePermissions = this.buildSitePermissionStates(
       latestPermissionSettings,
       permissionSettings.length > 0
     );
-    const navigationPolicies = [
-      this.buildOpenAppState(externalNavigationRule)
-    ];
-    const capabilities = devicePermissions.concat(navigationPolicies);
+    const capabilities = sitePermissions.concat(this.buildOpenAppState(externalNavigationRule));
     const updatedAt = capabilities.reduce((latest: number, item: SiteControlCapabilityState) => {
       return Math.max(latest, item.updatedAt);
     }, 0);
@@ -141,7 +139,7 @@ export class SiteControlsCoordinator {
       origin: resolvedOrigin,
       profileId: profileId,
       capabilities: capabilities,
-      devicePermissions: devicePermissions,
+      devicePermissions: sitePermissions.filter((item: SiteControlCapabilityState) => item.group === 'device_permission'),
       hasAnySiteRules: capabilities.some((item: SiteControlCapabilityState) => item.hasSiteRule),
       summary: this.buildSummary(capabilities),
       updatedAt: updatedAt
@@ -195,11 +193,12 @@ export class SiteControlsCoordinator {
   buildListState(
     profileId: BrowserProfileId = DEFAULT_BROWSER_PROFILE_ID,
     query: string = '',
-    selectedFilter: SiteControlsFilterId = 'all'
+    selectedFilter: SiteControlsFilterId = 'all',
+    sessionPermissions?: SitePermissionSettings[]
   ): SiteControlsListState {
     const normalizedProfileId = this.normalizeProfileId(profileId);
     const normalizedFilter = this.normalizeFilterId(selectedFilter);
-    const aggregates = this.collectAggregates(normalizedProfileId);
+    const aggregates = this.collectAggregates(normalizedProfileId, sessionPermissions);
     const selectedFilterAggregates = aggregates.filter((aggregate: SiteControlsAggregate) => {
       return this.matchesAggregateFilter(aggregate, normalizedFilter);
     });
@@ -243,23 +242,24 @@ export class SiteControlsCoordinator {
     const kind = this.capabilityCatalog.resolvePermissionKind(normalizedFilter);
     return {
       title: resolveAppResourceText($r('app.string.settings_site_controls_default_title')),
-      valueLabel: this.capabilityCatalog.getPermissionRuleLabel(this.getDefaultRule(kind)),
-      isEnabled: isEnabled
+      valueLabel: this.capabilityCatalog.getPermissionRuleLabel(this.getDefaultRule(kind), kind),
+      isEnabled: isEnabled && this.capabilityCatalog.getDevicePermissionDefinition(kind).canSetDefault
     };
   }
 
-  private buildDevicePermissionStates(
+  private buildSitePermissionStates(
     settings: SitePermissionSettings | undefined,
     hasSiteRule: boolean
   ): SiteControlCapabilityState[] {
-    return this.capabilityCatalog.listDevicePermissionKinds().map((kind: SitePermissionKind) => {
+    return this.capabilityCatalog.listSitePermissionKinds().map((kind: SitePermissionKind) => {
+      const definition = this.capabilityCatalog.getDevicePermissionDefinition(kind);
       const rule = settings === undefined ? this.getDefaultRule(kind) : this.getPermissionRule(settings, kind);
       const source: SiteControlRuleSource = hasSiteRule ? 'site' : 'default';
       const state: SiteControlCapabilityState = {
         id: kind,
-        group: 'device_permission',
-        title: this.capabilityCatalog.getPermissionTitle(kind),
-        valueLabel: this.capabilityCatalog.getPermissionRuleLabel(rule),
+        group: definition.group,
+        title: definition.title,
+        valueLabel: this.capabilityCatalog.getPermissionRuleLabel(rule, kind),
         rule: rule,
         source: source,
         hasSiteRule: hasSiteRule && rule !== this.getDefaultRule(kind),
@@ -337,11 +337,11 @@ export class SiteControlsCoordinator {
   }
 
   private findPermissionSettings(
-    _host: string,
     origin: string,
-    profileId: BrowserProfileId
+    profileId: BrowserProfileId,
+    sessionPermissions?: SitePermissionSettings[]
   ): SitePermissionSettings[] {
-    const list = this.preferencesRepository.listSitePermissionSettings(profileId);
+    const list = sessionPermissions ?? this.preferencesRepository.listSitePermissionSettings(profileId);
     return origin.length > 0
       ? list.filter((item: SitePermissionSettings) => this.normalizeOriginKey(item.primaryOrigin) === origin)
       : [];
@@ -360,9 +360,13 @@ export class SiteControlsCoordinator {
       : undefined;
   }
 
-  private collectAggregates(profileId: BrowserProfileId): SiteControlsAggregate[] {
+  private collectAggregates(
+    profileId: BrowserProfileId,
+    sessionPermissions?: SitePermissionSettings[]
+  ): SiteControlsAggregate[] {
     const map: Map<string, SiteControlsAggregate> = new Map<string, SiteControlsAggregate>();
-    this.preferencesRepository.listSitePermissionSettings(profileId)
+    const permissions = sessionPermissions ?? this.preferencesRepository.listSitePermissionSettings(profileId);
+    permissions
       .forEach((item: SitePermissionSettings) => {
         const origin = this.normalizeOriginKey(item.primaryOrigin);
         const host = this.normalizeHostKey(item.displayHost);
@@ -415,7 +419,7 @@ export class SiteControlsCoordinator {
     profileId: BrowserProfileId,
     selectedFilter: SiteControlsFilterId
   ): SiteControlsListRowState {
-    const siteControls = this.buildState(aggregate.host, aggregate.origin, profileId);
+    const siteControls = this.buildState(aggregate.host, aggregate.origin, profileId, aggregate.permissionSettings);
     const isCapabilityRow = selectedFilter !== 'all';
     const value = isCapabilityRow
       ? this.buildCapabilityRowValue(aggregate, selectedFilter)
@@ -446,11 +450,9 @@ export class SiteControlsCoordinator {
       return this.capabilityCatalog.getExternalNavigationPolicyLabel(aggregate.externalNavigationRule.policy);
     }
     const settings = this.pickLatestSettingsForPermissionFilter(aggregate, selectedFilter);
-    if (settings === undefined) {
-      return this.capabilityCatalog.getPermissionRuleLabel(this.getDefaultRule(this.capabilityCatalog.resolvePermissionKind(selectedFilter)));
-    }
     const kind = this.capabilityCatalog.resolvePermissionKind(selectedFilter);
-    return this.capabilityCatalog.getPermissionRuleLabel(this.getPermissionRule(settings, kind));
+    const rule = settings === undefined ? this.getDefaultRule(kind) : this.getPermissionRule(settings, kind);
+    return this.capabilityCatalog.getPermissionRuleLabel(rule, kind);
   }
 
   private resolveAggregateOriginForFilter(
@@ -525,7 +527,7 @@ export class SiteControlsCoordinator {
       return true;
     }
     return aggregate.permissionSettings.some((settings: SitePermissionSettings) => {
-      return this.capabilityCatalog.listDevicePermissionKinds().some((kind: SitePermissionKind) => {
+      return this.capabilityCatalog.listSitePermissionKinds().some((kind: SitePermissionKind) => {
         return this.getPermissionRule(settings, kind) !== this.getDefaultRule(kind);
       });
     });
@@ -543,7 +545,7 @@ export class SiteControlsCoordinator {
         isSelected: selectedFilter === 'all'
       }
     ];
-    this.capabilityCatalog.listDevicePermissionKinds().forEach((kind: SitePermissionKind) => {
+    this.capabilityCatalog.listSitePermissionKinds().forEach((kind: SitePermissionKind) => {
       const option: SiteControlsFilterOptionState = {
         id: kind,
         title: this.capabilityCatalog.getPermissionTitle(kind),
@@ -662,6 +664,9 @@ export class SiteControlsCoordinator {
     if (kind === 'sensor') {
       return settings.sensor;
     }
+    if (kind === 'popup') {
+      return settings.popup;
+    }
     return settings.clipboard;
   }
 
@@ -686,13 +691,16 @@ export class SiteControlsCoordinator {
     if (kind === 'sensor') {
       return defaults.sensor;
     }
+    if (kind === 'popup') {
+      return 'ask';
+    }
     return defaults.clipboard;
   }
 
   private countPermissionRules(settings: SitePermissionSettings[], rule: SitePermissionRule): number {
     let count = 0;
     settings.forEach((item: SitePermissionSettings) => {
-      this.capabilityCatalog.listDevicePermissionKinds().forEach((kind: SitePermissionKind) => {
+      this.capabilityCatalog.listSitePermissionKinds().forEach((kind: SitePermissionKind) => {
         if (this.getPermissionRule(item, kind) === rule) {
           count += 1;
         }
@@ -712,6 +720,7 @@ export class SiteControlsCoordinator {
         filterId === 'location' ||
         filterId === 'sensor' ||
         filterId === 'clipboard' ||
+        filterId === 'popup' ||
         filterId === 'open_app'
     ) {
       return filterId;

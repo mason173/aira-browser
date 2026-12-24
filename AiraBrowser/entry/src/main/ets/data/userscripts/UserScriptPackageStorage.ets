@@ -23,6 +23,7 @@ interface UserScriptPackageEntry {
 interface UserScriptPackageIndex {
   schemaVersion: number;
   packages: UserScriptPackageEntry[];
+  pendingRemovalId?: string;
   autoUpdateEnabled: boolean;
   updatedAt: number;
 }
@@ -42,7 +43,11 @@ export class UserScriptPackageStorage {
   private cleanupPromise: Promise<void> = Promise.resolve();
   private splitLayout: boolean = false;
 
-  async read(raw: string): Promise<UserScriptSettings> {
+  async read(
+    raw: string,
+    recoverPackageRemoval: (scriptId: string) => Promise<boolean>,
+    publishRecovery: (serialized: string) => void
+  ): Promise<UserScriptSettings> {
     let index: UserScriptPackageIndex;
     try {
       index = JSON.parse(raw) as UserScriptPackageIndex;
@@ -58,6 +63,21 @@ export class UserScriptPackageStorage {
     }
     if (index.schemaVersion !== 2 || !Array.isArray(index.packages)) {
       throw new Error('userscript-metadata-invalid-state: invalid-package-index');
+    }
+    let recoveredIndex: string = '';
+    const pending = index.pendingRemovalId;
+    if (pending !== undefined) {
+      if (typeof pending !== 'string' || pending.trim().length === 0 ||
+        index.packages.filter((entry: UserScriptPackageEntry) => entry?.metadata?.id === pending).length !== 1) {
+        throw new Error('userscript-metadata-invalid-state: invalid-pending-removal');
+      }
+      // The intent retains the old reference until the GM manifest commits. If
+      // it committed, the retired payload may already have been collected.
+      if (await recoverPackageRemoval(pending)) {
+        index.packages = index.packages.filter((entry: UserScriptPackageEntry) => entry?.metadata?.id !== pending);
+      }
+      index.pendingRemovalId = undefined;
+      recoveredIndex = JSON.stringify(index);
     }
     const scripts: InstalledUserScriptState[] = [];
     const files: Set<string> = new Set<string>();
@@ -79,6 +99,9 @@ export class UserScriptPackageStorage {
       entry.metadata.resources = payload.resources;
       scripts.push(entry.metadata);
     }
+    if (recoveredIndex.length > 0) {
+      publishRecovery(recoveredIndex);
+    }
     this.entries = index.packages;
     this.splitLayout = true;
     return { scripts: scripts, autoUpdateEnabled: index.autoUpdateEnabled, updatedAt: index.updatedAt };
@@ -95,7 +118,7 @@ export class UserScriptPackageStorage {
     }
   }
 
-  async prepare(settings: UserScriptSettings): Promise<UserScriptPreparedPackageIndex> {
+  async prepare(settings: UserScriptSettings, pendingRemovalId?: string): Promise<UserScriptPreparedPackageIndex> {
     await this.cleanupPromise;
     const entries: UserScriptPackageEntry[] = [];
     for (const script of settings.scripts) {
@@ -116,7 +139,7 @@ export class UserScriptPackageStorage {
       metadata.resources = [];
       entries.push({ metadata: metadata, payloadFile: payloadFile });
     }
-    const index: UserScriptPackageIndex = { schemaVersion: 2, packages: entries,
+    const index: UserScriptPackageIndex = { schemaVersion: 2, packages: entries, pendingRemovalId: pendingRemovalId,
       autoUpdateEnabled: settings.autoUpdateEnabled, updatedAt: settings.updatedAt };
     return { index: index, settings: settings, serialized: JSON.stringify(index) };
   }

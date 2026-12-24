@@ -9,7 +9,8 @@ import {
   SiteControlsListState
 } from '../../core/sitecontrols/SiteControlsCoordinator';
 import {
-  sharedPreferencesRepository
+  sharedPreferencesRepository,
+  sharedSitePolicyService
 } from '../bootstrap/BrowserAppRuntime';
 import {
   sharedBrowserSitePrivacyRuleRepository,
@@ -18,6 +19,7 @@ import {
 } from '../bootstrap/BrowserAppRuntime';
 import {
   BrowserBoundaryRouteState,
+  isPrivateBoundaryRoute,
   readBrowserBoundaryRouteState
 } from '../../common/utils/RouteParamUtils';
 import { BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from '../../common/models/BrowserModels';
@@ -84,8 +86,8 @@ struct SiteControlsCapabilityPage {
         pageTitle: this.pageTitle,
         dataScope: this.dataScope,
         privacyMode: this.privacyMode,
-        showDefaultSection: this.customizationFilterId.length === 0,
-        showAddSiteAction: this.customizationFilterId === 'javascript',
+        showDefaultSection: this.customizationFilterId.length === 0 && this.defaultState.isEnabled,
+        showAddSiteAction: this.customizationFilterId === 'javascript' || this.filterId === 'popup',
         onOpenDefault: () => {
           this.openDefault();
         },
@@ -136,13 +138,19 @@ struct SiteControlsCapabilityPage {
     if (this.customizationFilterId.length > 0) {
       this.state = this.buildCustomizationListState(this.customizationFilterId as SiteCustomizationCapabilityFilterId);
     } else {
-      this.state = this.coordinator.buildListState(this.profileId, this.query, this.filterId);
+      const sessionPermissions = isPrivateBoundaryRoute(this.dataScope, this.privacyMode)
+        ? sharedSitePolicyService.listSessionSitePermissionSettings(this.profileId)
+        : undefined;
+      this.state = this.coordinator.buildListState(this.profileId, this.query, this.filterId, sessionPermissions);
     }
     this.defaultState =
       this.coordinator.buildCapabilityDefaultState(this.filterId);
   }
 
   private openDefault(): void {
+    if (!this.defaultState.isEnabled) {
+      return;
+    }
     if (this.filterId === 'open_app') {
       this.navigationCoordinator.openSiteControlsExternalNavigationDefault(this.buildBoundaryState());
       return;
@@ -207,6 +215,7 @@ struct SiteControlsCapabilityPage {
         value === 'location' ||
         value === 'sensor' ||
         value === 'clipboard' ||
+        value === 'popup' ||
         value === 'open_app'
     ) {
       return value;

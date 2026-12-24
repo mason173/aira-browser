@@ -13,6 +13,7 @@ import {
   UserScriptPackageSource
 } from '../../features/userscripts/UserScriptMetadataModels';
 import {
+  UserScriptDraftPreviewCache,
   UserScriptPackageLifecycleCoordinator,
   UserScriptPackageMutationResult,
   UserScriptPackageCommitResult,
@@ -42,7 +43,14 @@ interface UserScriptManualSourceEditSession {
   token: string;
   owner: UserScriptManualSourceEditOwner;
   source: string;
+  installed?: InstalledUserScriptState;
   completionPending: boolean;
+}
+
+interface UserScriptSourceImportSession {
+  token: string;
+  owner?: UserScriptManualSourceEditOwner;
+  releasePending: boolean;
 }
 
 export interface UserScriptInstallExistingTarget {
@@ -88,6 +96,7 @@ export interface UserScriptInstallSessionState {
   sourceUrl: string;
   installSource: UserScriptPackageSource;
   existingTarget: UserScriptInstallExistingTarget;
+  editingInstalledSource: boolean;
   importBusy: boolean;
   commitBusy: boolean;
   helperMessage: string;
@@ -189,6 +198,7 @@ export class UserScriptInstallSessionCoordinator {
   private packageLifecycle: UserScriptPackageLifecycleCoordinator;
   private sourceFetchService: UserScriptSourceFetchService;
   private localFileService: UserScriptLocalFileService;
+  private draftPreview: UserScriptDraftPreviewCache = {};
   private draft: UserScriptInstallSessionDraft = {
     source: '',
     sourceUrl: '',
@@ -205,9 +215,11 @@ export class UserScriptInstallSessionCoordinator {
   private installSurfaceObserverToken: string = '';
   private installSurfaceObserverTokenSerial: number = 0;
   private importOperationSerial: number = 0;
+  private sourceImport?: UserScriptSourceImportSession;
   private commitPromise?: Promise<UserScriptPackageMutationResult>;
   private manualSourceEditTokenSerial: number = 0;
   private manualSourceEditSession?: UserScriptManualSourceEditSession;
+  private installedSourceEditPreview?: UserScriptManualSourceEditSession;
   private manualSourceInstallHostTokenSerial: number = 0;
   private activeManualSourceInstallHosts: UserScriptManualSourceEditOwner[] = [];
   private manualSourceInstallOwner?: UserScriptManualSourceEditOwner;
@@ -229,11 +241,72 @@ export class UserScriptInstallSessionCoordinator {
   }
 
   reset(): UserScriptInstallSessionState {
-    if (this.draft.commitBusy || this.manualSourceInstallOwner !== undefined) {
+    if (this.draft.commitBusy || this.manualSourceInstallOwner !== undefined || this.sourceImport !== undefined) {
       return this.getState();
     }
     this.invalidateImportOperation();
     return this.replaceDraft('', '', 'paste', buildEmptyUserScriptInstallExistingTarget(), true, false);
+  }
+
+  // A draft outlives its observer while the page is hidden. A new explicit
+  // import replaces the previous draft, but a stale page cannot reclaim it.
+  beginSourceImport(owner?: UserScriptManualSourceEditOwner): string {
+    if (this.draft.commitBusy || this.manualSourceInstallOwner !== undefined ||
+      this.manualSourceEditSession !== undefined || (owner !== undefined && !this.isActiveManualSourceInstallHost(owner))) {
+      return '';
+    }
+    this.clearInstallObserver();
+    const token = `user-script-import-${this.beginImportOperation()}`;
+    this.sourceImport = {
+      token: token,
+      owner: owner === undefined ? undefined : this.normalizeManualSourceEditOwner(owner),
+      releasePending: false
+    };
+    this.replaceDraft('', '', 'paste', buildEmptyUserScriptInstallExistingTarget(), true, false);
+    return token;
+  }
+
+  // External file ingress hands off exactly once. Its old token cannot close
+  // a confirmation panel after the receiving window takes ownership.
+  adoptSourceImport(owner: UserScriptManualSourceEditOwner, token: string): string {
+    if (this.sourceImport === undefined || !this.isCurrentSourceImport(undefined, token) ||
+      this.draft.importBusy || this.draft.commitBusy || this.draft.source.length === 0 ||
+      !this.isActiveManualSourceInstallHost(owner)) {
+      return '';
+    }
+    this.clearInstallObserver();
+    this.sourceImport.owner = this.normalizeManualSourceEditOwner(owner);
+    this.sourceImport.token = `user-script-import-${this.beginImportOperation()}`;
+    return this.sourceImport.token;
+  }
+
+  isCurrentSourceImport(owner: UserScriptManualSourceEditOwner | undefined, token: string): boolean {
+    const current = this.sourceImport;
+    if (current === undefined || current.releasePending || current.token !== token) {
+      return false;
+    }
+    return current.owner === undefined ? owner === undefined :
+      owner !== undefined && this.isSameManualSourceEditOwner(current.owner, owner) &&
+        this.isActiveManualSourceInstallHost(owner);
+  }
+
+  releaseSourceImport(token: string): boolean {
+    if (this.sourceImport === undefined || this.sourceImport.token !== token) {
+      return false;
+    }
+    this.clearInstallObserver();
+    if (this.draft.commitBusy) {
+      this.sourceImport.releasePending = true;
+    } else {
+      this.sourceImport = undefined;
+      this.reset();
+    }
+    return true;
+  }
+
+  private clearInstallObserver(): void {
+    this.installSurfaceObserverToken = '';
+    this.observer = undefined;
   }
 
   registerManualSourceInstallHost(owner: UserScriptManualSourceEditOwner): string {
@@ -265,10 +338,20 @@ export class UserScriptInstallSessionCoordinator {
     if (!wasRegistered) {
       return false;
     }
+    if (this.sourceImport?.owner !== undefined &&
+      this.isSameManualSourceEditOwner(this.sourceImport.owner, normalizedOwner)) {
+      this.releaseSourceImport(this.sourceImport.token);
+    }
     this.activeManualSourceInstallHosts = this.activeManualSourceInstallHosts.filter(
       (activeOwner: UserScriptManualSourceEditOwner): boolean =>
         !this.isSameManualSourceEditOwner(activeOwner, normalizedOwner)
     );
+    // An installed-source preview belongs to its editor and cannot be resumed
+    // by another host if this one disappears under a newer window or dialog.
+    if (!this.draft.commitBusy && this.installedSourceEditPreview !== undefined &&
+      this.isSameManualSourceEditOwner(this.installedSourceEditPreview.owner, normalizedOwner)) {
+      this.clearManualSourceInstall();
+    }
     this.refreshManualSourceInstallReleasePendingForHostStack();
     return true;
   }
@@ -285,11 +368,16 @@ export class UserScriptInstallSessionCoordinator {
         this.isSameManualSourceEditOwner(this.manualSourceInstallOwner, normalizedOwner));
   }
 
-  beginManualSourceEdit(owner: UserScriptManualSourceEditOwner): string {
+  beginManualSourceEdit(owner: UserScriptManualSourceEditOwner, existingScriptId: string = ''): string {
     const normalizedOwner = this.normalizeManualSourceEditOwner(owner);
     if (this.draft.commitBusy || this.manualSourceEditSession !== undefined ||
-      this.manualSourceInstallOwner !== undefined ||
+      this.manualSourceInstallOwner !== undefined || this.sourceImport !== undefined ||
       !this.isActiveManualSourceInstallHost(normalizedOwner)) {
+      return '';
+    }
+    const scriptId = existingScriptId.trim();
+    const installed = scriptId.length > 0 ? this.packageLifecycle.findInstalledScript(scriptId) : undefined;
+    if (scriptId.length > 0 && installed === undefined) {
       return '';
     }
     this.reset();
@@ -297,7 +385,8 @@ export class UserScriptInstallSessionCoordinator {
     this.manualSourceEditSession = {
       token: token,
       owner: normalizedOwner,
-      source: '',
+      source: installed?.source ?? '',
+      installed: installed,
       completionPending: false
     };
     return token;
@@ -307,14 +396,14 @@ export class UserScriptInstallSessionCoordinator {
     owner?: UserScriptManualSourceEditOwner,
     manualSourceInstallToken: string = ''
   ): UserScriptInstallSessionState | undefined {
-    return this.canAccessManualSourceInstall(owner, manualSourceInstallToken) ? this.getState() : undefined;
+    return this.canAccessInstallSurface(owner, manualSourceInstallToken) ? this.getState() : undefined;
   }
 
-  resetForInstallSurface(
+  isInstallCommitBusy(
     owner?: UserScriptManualSourceEditOwner,
     manualSourceInstallToken: string = ''
-  ): UserScriptInstallSessionState | undefined {
-    return this.canAccessManualSourceInstall(owner, manualSourceInstallToken) ? this.reset() : undefined;
+  ): boolean {
+    return this.draft.commitBusy && this.canAccessInstallSurface(owner, manualSourceInstallToken);
   }
 
   observeInstallSurface(
@@ -322,7 +411,7 @@ export class UserScriptInstallSessionCoordinator {
     owner?: UserScriptManualSourceEditOwner,
     manualSourceInstallToken: string = ''
   ): string {
-    if (!this.canAccessManualSourceInstall(owner, manualSourceInstallToken)) {
+    if (!this.canAccessInstallSurface(owner, manualSourceInstallToken)) {
       return '';
     }
     this.installSurfaceObserverTokenSerial += 1;
@@ -349,12 +438,14 @@ export class UserScriptInstallSessionCoordinator {
     if (token.trim().length === 0 || token !== this.installSurfaceObserverToken) {
       return false;
     }
-    this.installSurfaceObserverToken = '';
-    this.observer = undefined;
+    this.clearInstallObserver();
     return true;
   }
 
-  cancelImport(): void {
+  cancelImport(owner?: UserScriptManualSourceEditOwner, token: string = ''): void {
+    if (this.manualSourceInstallOwner !== undefined || !this.canAccessInstallSurface(owner, token)) {
+      return;
+    }
     const wasBusy = this.draft.importBusy;
     this.invalidateImportOperation();
     if (wasBusy) {
@@ -363,7 +454,7 @@ export class UserScriptInstallSessionCoordinator {
   }
 
   begin(input: UserScriptInstallSessionStartInput = {}): UserScriptInstallSessionStartResult {
-    if (this.draft.commitBusy) {
+    if (this.draft.commitBusy || this.manualSourceInstallOwner !== undefined || this.sourceImport !== undefined) {
       return this.ready(this.getState());
     }
     const existingScriptId = String(input.existingScriptId ?? '').trim();
@@ -412,11 +503,14 @@ export class UserScriptInstallSessionCoordinator {
   }
 
   editSource(source: string): void {
-    if (this.draft.commitBusy) {
+    if (this.draft.commitBusy || this.manualSourceInstallOwner !== undefined || this.sourceImport !== undefined) {
       return;
     }
     this.invalidateImportOperation();
     const clearOrigin = this.draft.clearOriginOnSourceEdit;
+    if (source !== this.draft.source) {
+      this.draftPreview = {};
+    }
     this.draft = {
       source: source,
       sourceUrl: clearOrigin ? '' : this.draft.sourceUrl,
@@ -435,6 +529,49 @@ export class UserScriptInstallSessionCoordinator {
     return this.isCurrentManualSourceEditToken(token) ? this.manualSourceEditSession?.source ?? '' : '';
   }
 
+  prepareInstalledSourceEditPreview(owner: UserScriptManualSourceEditOwner, token: string, source: string): string {
+    const session = this.manualSourceEditSession;
+    if (session?.installed === undefined || !this.isCurrentManualSourceEditToken(token) ||
+      !this.isSameManualSourceEditOwner(session.owner, owner) ||
+      !this.isActiveManualSourceInstallHost(owner) || session.completionPending || this.draft.commitBusy ||
+      this.manualSourceInstallOwner !== undefined) {
+      return resolveAppResourceText($r('app.string.user_script_edit_session_expired'));
+    }
+    const installed = session.installed;
+    const installSource = resolveUserScriptPackageSource(installed.installSource, installed.sourceUrl);
+    const draftPreview: UserScriptDraftPreviewCache = {};
+    const preview = this.packageLifecycle.previewSource({
+      source: source,
+      sourceUrl: installed.sourceUrl,
+      installSource: installSource,
+      existingScriptId: installed.id,
+      originalSource: installed.source
+    }, draftPreview);
+    if (preview.status === 'failed') {
+      return preview.errorMessage;
+    }
+    // The editor owns its confirmation sheet. Keep the original snapshot and
+    // draft together so returning to the editor never reloads a different package.
+    this.draftPreview = draftPreview;
+    session.source = source;
+    this.installedSourceEditPreview = session;
+    this.claimManualSourceInstall(session, session.owner);
+    this.replaceDraft(
+      source, installed.sourceUrl, installSource, buildInstalledUserScriptExistingTarget(installed), false, true, preview
+    );
+    return '';
+  }
+
+  returnToInstalledSourceEdit(owner: UserScriptManualSourceEditOwner, token: string): boolean {
+    if (this.installedSourceEditPreview === undefined || this.draft.commitBusy ||
+      !this.isSameManualSourceInstallAccess(owner, token)) {
+      return false;
+    }
+    this.manualSourceEditSession = this.installedSourceEditPreview;
+    this.clearManualSourceInstall();
+    return true;
+  }
+
   editManualSource(token: string, source: string): boolean {
     if (!this.isCurrentManualSourceEditToken(token) || this.manualSourceEditSession === undefined) {
       return false;
@@ -445,6 +582,7 @@ export class UserScriptInstallSessionCoordinator {
 
   completeManualSourceEdit(token: string, source: string): boolean {
     if (this.draft.commitBusy || this.manualSourceInstallOwner !== undefined ||
+      this.manualSourceEditSession?.installed !== undefined ||
       !this.editManualSource(token, source) || this.manualSourceEditSession === undefined) {
       return false;
     }
@@ -480,14 +618,20 @@ export class UserScriptInstallSessionCoordinator {
       !this.isActiveManualSourceInstallHost(normalizedOwner)) {
       return '';
     }
-    this.invalidateImportOperation();
-    this.manualSourceEditSession = undefined;
-    this.manualSourceInstallOwner = normalizedOwner;
-    this.manualSourceInstallToken = session.token;
-    this.observer = undefined;
-    this.installSurfaceObserverToken = '';
+    this.claimManualSourceInstall(session, normalizedOwner);
     this.replaceDraft(session.source, '', 'paste', buildEmptyUserScriptInstallExistingTarget(), true, true);
     return session.token;
+  }
+
+  private claimManualSourceInstall(
+    session: UserScriptManualSourceEditSession,
+    owner: UserScriptManualSourceEditOwner
+  ): void {
+    this.invalidateImportOperation();
+    this.manualSourceEditSession = undefined;
+    this.manualSourceInstallOwner = owner;
+    this.manualSourceInstallToken = session.token;
+    this.clearInstallObserver();
   }
 
   releaseManualSourceInstall(owner: UserScriptManualSourceEditOwner, manualSourceInstallToken: string): boolean {
@@ -505,7 +649,7 @@ export class UserScriptInstallSessionCoordinator {
 
   resumeManualSourceInstall(owner: UserScriptManualSourceEditOwner): string {
     const normalizedOwner = this.normalizeManualSourceEditOwner(owner);
-    if (this.manualSourceInstallOwner === undefined ||
+    if (this.installedSourceEditPreview !== undefined || this.manualSourceInstallOwner === undefined ||
       !this.isSameManualSourceEditBoundary(this.manualSourceInstallOwner, normalizedOwner) ||
       !this.isActiveManualSourceInstallHost(normalizedOwner) ||
       this.draft.commitBusy || this.manualSourceInstallReleasePending ||
@@ -514,16 +658,22 @@ export class UserScriptInstallSessionCoordinator {
     }
     if (!this.isSameManualSourceEditOwner(this.manualSourceInstallOwner, normalizedOwner)) {
       this.manualSourceInstallOwner = normalizedOwner;
-      this.observer = undefined;
-      this.installSurfaceObserverToken = '';
+      this.clearInstallObserver();
     }
     this.manualSourceInstallReleasePending = false;
     return this.manualSourceInstallToken;
   }
 
-  async loadSource(request: UserScriptInstallSourceRequest): Promise<UserScriptInstallSourceResult> {
+  async loadSource(
+    request: UserScriptInstallSourceRequest,
+    owner?: UserScriptManualSourceEditOwner,
+    token: string = ''
+  ): Promise<UserScriptInstallSourceResult> {
     if (this.manualSourceInstallOwner !== undefined) {
       return this.failed(resolveAppResourceText($r('app.string.user_script_busy_another_window_install')));
+    }
+    if (!this.canAccessInstallSurface(owner, token)) {
+      return { status: 'cancelled' };
     }
     if (this.draft.commitBusy) {
       return this.failed(resolveAppResourceText($r('app.string.user_script_busy_installing')));
@@ -584,7 +734,7 @@ export class UserScriptInstallSessionCoordinator {
     if (this.manualSourceEditSession?.completionPending) {
       return this.blockedCommit(resolveAppResourceText($r('app.string.user_script_edit_returning')));
     }
-    if (!this.canAccessManualSourceInstall(manualSourceInstallOwner, manualSourceInstallToken)) {
+    if (!this.canAccessInstallSurface(manualSourceInstallOwner, manualSourceInstallToken)) {
       return this.blockedCommit(resolveAppResourceText($r('app.string.user_script_busy_another_window_install')));
     }
     if (this.commitPromise !== undefined) {
@@ -640,13 +790,14 @@ export class UserScriptInstallSessionCoordinator {
       sourceUrl: this.draft.sourceUrl,
       installSource: this.draft.installSource,
       existingTarget: cloneUserScriptInstallExistingTarget(this.draft.existingTarget),
+      editingInstalledSource: this.installedSourceEditPreview !== undefined,
       importBusy: this.draft.importBusy,
       commitBusy: this.draft.commitBusy,
       helperMessage: this.draft.helperMessage,
       revision: this.draft.revision
     };
     if (this.draft.previewRequested) {
-      state.preview = knownPreview ?? this.packageLifecycle.previewSource(this.buildSourceInput());
+      state.preview = knownPreview ?? this.packageLifecycle.previewSource(this.buildSourceInput(), this.draftPreview);
     }
     return state;
   }
@@ -708,7 +859,7 @@ export class UserScriptInstallSessionCoordinator {
       sourceUrl: sourceUrl,
       installSource: installSource,
       existingScriptId: this.draft.existingTarget.scriptId
-    });
+    }, this.draftPreview);
     // A package that matches an installed script by identity is a newer copy of that
     // script, not a second script, so the loaded draft adopts it as the replace target
     // and the confirmation surface reports an overwrite instead of refusing the load.
@@ -721,7 +872,7 @@ export class UserScriptInstallSessionCoordinator {
         sourceUrl: sourceUrl,
         installSource: installSource,
         existingScriptId: replacementScriptId
-      });
+      }, this.draftPreview);
     const resolvedTarget = this.resolveExistingTargetById(replacementScriptId);
     return {
       status: 'loaded',
@@ -757,6 +908,9 @@ export class UserScriptInstallSessionCoordinator {
     previewRequested: boolean,
     knownPreview?: UserScriptPackagePreviewResult
   ): UserScriptInstallSessionState {
+    if (!previewRequested) {
+      this.draftPreview = {};
+    }
     this.draft = {
       source: source,
       sourceUrl: sourceUrl,
@@ -813,13 +967,21 @@ export class UserScriptInstallSessionCoordinator {
     entitlementContext: EntitlementContext
   ): Promise<UserScriptPackageMutationResult> {
     try {
-      return await this.packageLifecycle.saveInteractiveSource(sourceInput, entitlementContext);
+      const result = await this.packageLifecycle.saveInteractiveSource(sourceInput, entitlementContext);
+      if (this.installedSourceEditPreview?.installed !== undefined && result.status === 'updated') {
+        // The final observer notification must not report our own write as a stale edit.
+        this.installedSourceEditPreview.installed.source = sourceInput.source;
+      }
+      return result;
     } finally {
       const shouldReleaseManualInstall = this.manualSourceInstallReleasePending &&
         this.manualSourceInstallOwner !== undefined &&
         !this.isActiveManualSourceInstallHost(this.manualSourceInstallOwner);
       this.commitPromise = undefined;
       this.updateCommitState(false);
+      if (this.sourceImport?.releasePending) {
+        this.releaseSourceImport(this.sourceImport.token);
+      }
       if (shouldReleaseManualInstall) {
         this.clearManualSourceInstall();
       } else {
@@ -829,6 +991,8 @@ export class UserScriptInstallSessionCoordinator {
   }
 
   private clearManualSourceInstall(): void {
+    this.clearInstallObserver();
+    this.installedSourceEditPreview = undefined;
     this.manualSourceInstallOwner = undefined;
     this.manualSourceInstallToken = '';
     this.manualSourceInstallReleasePending = false;
@@ -858,7 +1022,8 @@ export class UserScriptInstallSessionCoordinator {
       source: this.draft.source,
       sourceUrl: this.draft.sourceUrl,
       installSource: this.draft.installSource,
-      existingScriptId: this.draft.existingTarget.scriptId
+      existingScriptId: this.draft.existingTarget.scriptId,
+      originalSource: this.installedSourceEditPreview?.installed?.source
     };
   }
 
@@ -906,7 +1071,7 @@ export class UserScriptInstallSessionCoordinator {
       this.isSameManualSourceEditBoundary(expected, normalizedActual);
   }
 
-  private isActiveManualSourceInstallHost(owner: UserScriptManualSourceEditOwner): boolean {
+  isActiveManualSourceInstallHost(owner: UserScriptManualSourceEditOwner): boolean {
     let activeOwnerForBoundary: UserScriptManualSourceEditOwner | undefined = undefined;
     this.activeManualSourceInstallHosts.forEach(
       (activeOwner: UserScriptManualSourceEditOwner): void => {
@@ -939,10 +1104,13 @@ export class UserScriptInstallSessionCoordinator {
       this.isActiveManualSourceInstallHost(owner);
   }
 
-  private canAccessManualSourceInstall(
+  canAccessInstallSurface(
     owner?: UserScriptManualSourceEditOwner,
     manualSourceInstallToken: string = ''
   ): boolean {
+    if (this.sourceImport !== undefined) {
+      return this.isCurrentSourceImport(owner, manualSourceInstallToken);
+    }
     if (this.manualSourceInstallOwner === undefined) {
       return manualSourceInstallToken.trim().length === 0;
     }

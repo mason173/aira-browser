@@ -16,6 +16,7 @@ export interface WebAppSettingsListState {
 }
 
 export interface WebAppSettingsDetailState {
+  launchUrl: string;
   shortcutId: string;
   title: string;
   subtitle: string;
@@ -40,7 +41,7 @@ export class WebAppSettingsViewModel {
       })
       .sort((left: DesktopWebEntryRecord, right: DesktopWebEntryRecord) => right.updatedAt - left.updatedAt);
     return {
-      items: this.dedupeRecords(installedRecords).map((record: DesktopWebEntryRecord) => this.buildListItem(record)),
+      items: installedRecords.map((record: DesktopWebEntryRecord) => this.buildListItem(record)),
       emptyTitle: $r('app.string.settings_web_apps_empty_title'),
       emptyMessage: $r('app.string.settings_web_apps_empty_message')
     };
@@ -50,6 +51,7 @@ export class WebAppSettingsViewModel {
     if (record === undefined) {
       return {
         shortcutId: shortcutId.trim(),
+        launchUrl: '',
         title: resolveAppResourceText($r('app.string.settings_web_apps')),
         subtitle: '',
         iconPath: '',
@@ -63,6 +65,7 @@ export class WebAppSettingsViewModel {
     const siteTarget = this.resolveSiteTarget(record);
     return {
       shortcutId: record.shortcutId,
+      launchUrl: record.launchUrl,
       title: this.resolveTitle(record),
       subtitle: this.resolveSubtitle(record),
       iconPath: this.resolveImageUri(record.iconPath),
@@ -82,41 +85,6 @@ export class WebAppSettingsViewModel {
       iconPath: this.resolveImageUri(record.iconPath),
       defaultFullscreen: record.settings.defaultFullscreen
     };
-  }
-
-  private dedupeRecords(records: DesktopWebEntryRecord[]): DesktopWebEntryRecord[] {
-    const byIdentity: Record<string, DesktopWebEntryRecord> = {};
-    const orderedKeys: string[] = [];
-    records.forEach((record: DesktopWebEntryRecord) => {
-      const key = this.resolveIdentityKey(record);
-      const existing = byIdentity[key];
-      if (existing === undefined) {
-        orderedKeys.push(key);
-        byIdentity[key] = record;
-        return;
-      }
-      if (record.updatedAt >= existing.updatedAt) {
-        byIdentity[key] = record;
-      }
-    });
-    return orderedKeys.map((key: string) => byIdentity[key]);
-  }
-
-  private resolveIdentityKey(record: DesktopWebEntryRecord): string {
-    const manifestUrl = record.manifestUrl.trim();
-    if (manifestUrl.length > 0) {
-      return `manifest:${manifestUrl}`;
-    }
-    const scope = record.scope.trim();
-    const origin = record.origin.trim();
-    if (origin.length > 0 && scope.length > 0) {
-      return `scope:${origin}|${scope}`;
-    }
-    const launchUrl = record.launchUrl.trim();
-    if (launchUrl.length > 0) {
-      return `launch:${launchUrl}`;
-    }
-    return `shortcut:${record.shortcutId}`;
   }
 
   private resolveTitle(record: DesktopWebEntryRecord): string {

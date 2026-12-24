@@ -403,20 +403,23 @@ function hostedRuntime(buildEnabled) {
   return exports;
 }
 
-test('forced dark leaves white pages eligible for ArkWeb conversion and preserves site color schemes', t => {
+test('websites follow the browser theme independently of forced dark conversion', t => {
   const runtime = hostedRuntime(true);
   const { PAGE_CHROME_THEME_SNAPSHOT_SCRIPT } = load(path.join(root, 'services/web/WebPageChromeThemeScript.ets'));
   const { BrowserChromeRuntimeCoordinator } = load(path.join(root, 'core/browser/BrowserChromeRuntimeCoordinator.ets'));
   const chrome = new BrowserChromeRuntimeCoordinator();
   const tab = new runtime.HostedWebNodeController('tab');
   for (const [mode, enabled, needsUpdate] of [
-    ['dark', true, false], ['dark', false, true], ['light', true, true], ['dark', true, true]
+    ['dark', true, false], ['dark', false, true], ['light', false, true],
+    ['dark', false, true], ['light', true, true], ['dark', true, true]
   ]) {
     const policy = appearance.resolveWebAppearancePolicyForTheme({
       paletteId: 'default', resolvedThemeMode: mode, forceDarkWebContentEnabled: enabled
     });
-    const force = mode === 'dark' && enabled;
-    assert.equal(policy.darkMode, force ? WebDarkMode.On : WebDarkMode.Off);
+    const prefersDark = mode === 'dark';
+    const force = prefersDark && enabled;
+    assert.equal(policy.darkMode, prefersDark ? WebDarkMode.On : WebDarkMode.Off);
+    assert.equal(policy.prefersDarkColorScheme, prefersDark);
     assert.equal(policy.forceDarkAccess, force);
     const config = { appearancePolicy: policy, documentStartScriptKey: 'start', documentEndScriptKey: 'end' };
     assert.equal(tab.needsAppearancePolicyRebuild(config), needsUpdate);
@@ -431,13 +434,16 @@ test('forced dark leaves white pages eligible for ArkWeb conversion and preserve
       });
       t.after(() => window.close());
       const doc = window.document;
-      window.matchMedia = () => ({ matches: force });
+      window.matchMedia = query => ({
+        matches: query === '(prefers-color-scheme: dark)' && policy.darkMode === WebDarkMode.On
+      });
       doc.elementFromPoint = () => doc.body;
       doc.documentElement.style.colorScheme = scheme;
       for (const item of items) window.eval(item.script);
       // ArkWeb skips forced conversion on documents claiming global dark support.
       const snapshot = window.eval('(function(){' + PAGE_CHROME_THEME_SNAPSHOT_SCRIPT +
         '\nreturn buildSnapshot(); })()');
+      assert.equal(snapshot.prefersDarkScheme, prefersDark);
       assert.equal(snapshot.supportsDarkAppearance, scheme.includes('dark'), 'site dark support changed at startup');
       assert.equal(doc.documentElement.style.colorScheme, scheme);
       assert.equal(doc.getElementById('__airaWebAppearanceBootstrapStyle'), null);
@@ -937,8 +943,9 @@ test('site exceptions preserve native dark CSS, follow redirects and never leak 
   assert.equal(coordinator.resolve(request, tab, true).forceDarkAccess, true);
   assert.equal(reads, 1, 'a site exception never requires a new palette');
   const off = coordinator.resolve({ ...request, forceDarkWebContentEnabled: false }, tab, true);
-  assert.equal(off.darkMode, WebDarkMode.Off);
-  assert.equal(off.forceDarkAccess, false);
+  assert.deepEqual(off, excepted, 'disabling conversion globally must preserve native dark CSS just like a site exception');
+  assert.equal(coordinator.tracksSiteAppearance(), false);
+  assert.equal(coordinator.resolve(request, tab, true).forceDarkAccess, true);
   assert.equal(coordinator.resolve({ ...request, resolvedThemeMode: 'light' }, tab, true).forceDarkAccess, false);
   assert.equal(coordinator.resolve({ ...request, paletteId: 'other' }, tab, true).backgroundColor, 'other-dark');
   assert.equal(reads, 3);

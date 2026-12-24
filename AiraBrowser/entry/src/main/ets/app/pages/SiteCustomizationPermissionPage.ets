@@ -94,11 +94,11 @@ struct SiteCustomizationPermissionPage {
   @State private state: SiteCustomizationDetailViewState = this.viewModel.buildDetailState(
     this.coordinator.buildDetailState('', '', DEFAULT_BROWSER_PROFILE_ID)
   );
-  @State private isSelectingOption: boolean = false;
+  @State private pendingRule: SitePermissionRule | '' = '';
   @State private isLeaving: boolean = false;
 
   aboutToAppear(): void {
-    this.isSelectingOption = false;
+    this.pendingRule = '';
     this.isLeaving = false;
     this.refreshState();
   }
@@ -150,8 +150,8 @@ struct SiteCustomizationPermissionPage {
       title: option.label,
       helperText: option.helperText,
       rowPosition: this.resolveRowPosition(index, total),
-      isSelected: option.value === this.resolveSelectedGroup().selectedRule,
-      isEnabled: !this.isSelectingOption && !this.isLeaving,
+      isSelected: option.value === (this.pendingRule || this.resolveSelectedGroup().selectedRule),
+      isEnabled: this.pendingRule === '' && !this.isLeaving,
       primaryTextColor: this.storedPrimaryTextColor,
       secondaryTextColor: this.storedSecondaryTextColor,
       pressedBackgroundColor: this.storedPressedBackgroundColor,
@@ -188,14 +188,14 @@ struct SiteCustomizationPermissionPage {
   }
 
   private requestSelectRule(rule: SitePermissionRule): void {
-    if (this.isSelectingOption || this.isLeaving) {
+    if (this.pendingRule !== '' || this.isLeaving) {
       return;
     }
     if (rule === this.resolveSelectedGroup().selectedRule) {
       this.handleBack();
       return;
     }
-    this.isSelectingOption = true;
+    this.pendingRule = rule;
     this.coordinator.updatePermissionRule(
       this.host,
       this.origin,
@@ -211,7 +211,12 @@ struct SiteCustomizationPermissionPage {
         this.handleBack();
       })
       .catch((_error: Error) => {
-        this.isSelectingOption = false;
+        this.pendingRule = '';
+        if (!this.isLeaving) {
+          this.getUIContext().getPromptAction().showToast({
+            message: $r('app.string.settings_site_info_permission_save_failed')
+          });
+        }
       });
   }
 
@@ -226,11 +231,14 @@ struct SiteCustomizationPermissionPage {
       kind: this.kind,
       title: this.resolveKindTitle(this.kind),
       selectedRule: 'ask',
-      options: this.capabilityCatalog.buildDefaultPermissionOptions()
+      options: this.capabilityCatalog.buildSitePermissionOptions(this.kind)
     };
   }
 
   private resolveTitle(): ResourceStr {
+    if (this.kind === 'popup') {
+      return this.resolveSelectedGroup().title;
+    }
     return resolveAppResourceText(
       $r('app.string.settings_site_customization_permission_page_title'),
       this.resolveSelectedGroup().title

@@ -4,7 +4,13 @@ import {
   SitePermissionKind,
   SitePermissionRule
 } from '../../../common/models/BrowserModels';
-import { showCenteredAlertDialog } from '../common/CenteredDialogSurface';
+import {
+  CENTERED_DIALOG_CORNER_RADIUS_VP,
+  resolveCenteredDialogControllerWidth,
+  resolveCenteredDialogSurfaceColor,
+  showCenteredAlertDialog
+} from '../common/CenteredDialogSurface';
+import { WebAppUrlEditDialog } from '../webapps/WebAppAddressEditor';
 import {
   BrowserBoundaryRouteState,
   isPrivateBoundaryRoute
@@ -91,12 +97,33 @@ export struct SettingsWebAppsDetailPanel {
   @State private sessionSnapshot: WebAppSettingsSessionSnapshot = this.sessionCoordinator.snapshot();
   @State private sessionReady: boolean = false;
 
+  private urlDialog: CustomDialogController = new CustomDialogController({
+    alignment: DialogAlignment.Center,
+    builder: WebAppUrlEditDialog({
+      shortcutId: this.sessionSnapshot.detailState.shortcutId,
+      initialUrl: this.sessionSnapshot.detailState.launchUrl,
+      onSave: (id: string, initial: string, url: string) => this.saveLaunchUrl(id, initial, url)
+    }),
+    customStyle: false,
+    backgroundColor: resolveCenteredDialogSurfaceColor(),
+    backgroundBlurStyle: BlurStyle.NONE,
+    cornerRadius: CENTERED_DIALOG_CORNER_RADIUS_VP,
+    width: resolveCenteredDialogControllerWidth('s'),
+    autoCancel: true,
+    onWillDismiss: (action: DismissDialogAction) => {
+      if (!this.sessionSnapshot.operationBusy) {
+        action.dismiss();
+      }
+    }
+  });
+
   aboutToAppear(): void {
     this.bindSession();
     this.activateEntry();
   }
 
   aboutToDisappear(): void {
+    this.urlDialog.close();
     this.unbindSession();
     this.sessionCoordinator.dispose();
   }
@@ -164,6 +191,8 @@ export struct SettingsWebAppsDetailPanel {
       onBack: () => {
         this.onBack?.();
       },
+      canEditUrl: this.sessionSnapshot.status === 'ready' && !this.sessionSnapshot.operationBusy,
+      onEditUrl: (): void => { this.urlDialog.open(); },
       onDefaultFullscreenChange: (enabled: boolean) => {
         this.runEnabledAction('set_default_fullscreen', enabled);
       },
@@ -444,6 +473,16 @@ export struct SettingsWebAppsDetailPanel {
       return this.detailKind;
     }
     return 'invalid';
+  }
+
+  private async saveLaunchUrl(id: string, initial: string, url: string): Promise<boolean> {
+    const action = new WebAppSettingsSessionAction('set_launch_url');
+    action.shortcutId = id;
+    action.expectedLaunchUrl = initial;
+    action.launchUrl = url;
+    const result = await this.sessionCoordinator.action(action);
+    this.handleActionResult(result);
+    return result.changed;
   }
 
   private runEnabledAction(

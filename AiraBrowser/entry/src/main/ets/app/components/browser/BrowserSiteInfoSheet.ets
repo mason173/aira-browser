@@ -1068,6 +1068,9 @@ export struct BrowserSiteInfoSheet {
     if (kind === 'sensor') {
       return this.snapshot.session.permissionDraft.sensor;
     }
+    if (kind === 'popup') {
+      return this.snapshot.session.permissionDraft.popup;
+    }
     return this.snapshot.session.permissionDraft.clipboard;
   }
 
@@ -1079,11 +1082,11 @@ export struct BrowserSiteInfoSheet {
   }
 
   private listPermissionKinds(): SitePermissionKind[] {
-    return this.capabilityCatalog.listDevicePermissionKinds();
+    return this.capabilityCatalog.listSitePermissionKinds();
   }
 
   private getPermissionRuleLabel(kind: SitePermissionKind): ResourceStr {
-    return this.capabilityCatalog.getPermissionRuleLabel(this.getPermissionRule(kind));
+    return this.capabilityCatalog.getPermissionRuleLabel(this.getPermissionRule(kind), kind);
   }
 
   private getPermissionRuleDescription(kind: SitePermissionKind): ResourceStr {
@@ -1096,6 +1099,9 @@ export struct BrowserSiteInfoSheet {
 
   /** 权限页标题沿用「X 权限」的组合，权限名本身由能力目录提供。 */
   private resolvePermissionHeaderTitle(kind: SitePermissionKind): ResourceStr {
+    if (kind === 'popup') {
+      return this.capabilityCatalog.getPermissionTitle(kind);
+    }
     return resolveAppResourceText(
       $r('app.string.settings_site_info_permission_header'),
       this.capabilityCatalog.getPermissionTitle(kind)
@@ -1108,7 +1114,8 @@ export struct BrowserSiteInfoSheet {
 
   private isPermissionPageMode(mode: string): boolean {
     return mode === 'permission_camera' || mode === 'permission_microphone' ||
-      mode === 'permission_location' || mode === 'permission_sensor' || mode === 'permission_clipboard';
+      mode === 'permission_location' || mode === 'permission_sensor' || mode === 'permission_clipboard' ||
+      mode === 'permission_popup';
   }
 
   private resolvePermissionKindFromMode(mode: string): SitePermissionKind {

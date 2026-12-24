@@ -17,6 +17,7 @@ export interface WebAppActiveContext {
   shortcutId: string;
   windowId: string;
   launchUrl: string;
+  launchRevision: number;
   origin: string;
   scope: string;
   manifestUrl: string;
@@ -201,10 +202,13 @@ export class WebAppSessionCoordinator {
       shortcutId: shortcut.shortcutId,
       windowId: windowId,
       launchUrl: record?.launchUrl ?? payload.uri,
-      origin: shortcut.origin.length > 0 ? shortcut.origin : (record?.origin ?? ''),
-      scope: shortcut.scope.length > 0 ? shortcut.scope : (record?.scope ?? ''),
-      manifestUrl: shortcut.manifestUrl.length > 0 ? shortcut.manifestUrl : (record?.manifestUrl ?? ''),
-      themeColor: shortcut.themeColor.length > 0 ? shortcut.themeColor : (record?.themeColor ?? ''),
+      launchRevision: record?.launchRevision ?? 0,
+      // A pinned Want can outlive a URL edit. Empty metadata on the record
+      // intentionally clears information belonging to the previous site.
+      origin: record?.origin ?? shortcut.origin,
+      scope: record?.scope ?? shortcut.scope,
+      manifestUrl: record?.manifestUrl ?? shortcut.manifestUrl,
+      themeColor: record?.themeColor ?? shortcut.themeColor,
       title: record?.title ?? '',
       iconPath: record?.iconPath ?? '',
       createdAt: shortcut.createdAt !== 0 ? shortcut.createdAt : (record?.createdAt ?? Date.now()),

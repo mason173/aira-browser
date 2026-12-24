@@ -51,3 +51,17 @@ Amended, 2026-11-03: Committed GM reads use a script/key index, published at the
 Prepared document-start artifacts now compare the requested script's committed value revision, rather than the global revision. Another script's commit therefore does not rebuild or hash an unchanged large snapshot. The Store still owns one monotonic global revision for persistence and bridge acknowledgements. Empty scripts use an in-memory `-1` cache token, distinct from valid imported revision-zero data, so clearing the last value invalidates the artifact without retaining deleted-script revision entries.
 
 Native URL matching reuses up to 512 recently used compiled patterns, including invalid-pattern results. Each global/sticky regex starts at index zero on every check. Bulk script matching parses the target URL once; rule edits, excludes, compatible URLs and grant checks keep their existing behavior. Regression replays measure compilation and traversal counts and check native/Web matcher parity, cache eviction, commit failure, synchronous commits, deletion and recreation.
+
+## Recovering an interrupted package deletion
+
+Amended on 2026-12-23. A package index write can fail independently of a GM manifest write. The repository serializes
+deletion with package edits and records `pendingRemovalId` in the existing index while retaining the original payload
+reference. The Value State Store drains previously admitted writes and refuses new mutations for the retiring script.
+It verifies the staged manifest before publishing it. Only after the Store acknowledges removal does the repository
+publish the shorter package list and retire the payload. Diagnostic cleanup cannot change the outcome.
+
+An interrupted removal is resolved before loading packages or scanning isolated files for recovery. A valid manifest
+that still lists the script preserves its package, including when its GM document has no keys. If the manifest has
+no entry for the pending script, recovery finishes the deletion and retries file cleanup. If the manifest cannot be
+read or validated, recovery keeps the intent and defers the decision. Other package writes cannot overtake recovery.
+The ordinary startup path has no additional GM reads when there is no pending deletion.

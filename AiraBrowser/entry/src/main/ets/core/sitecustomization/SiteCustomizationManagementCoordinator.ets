@@ -171,9 +171,10 @@ export class SiteCustomizationManagementCoordinator {
 
   buildListState(
     profileId: BrowserProfileId = DEFAULT_BROWSER_PROFILE_ID,
-    query: string = ''
+    query: string = '',
+    sessionPermissions?: SitePermissionSettings[]
   ): SiteCustomizationListState {
-    const aggregates = this.collectAggregates(profileId);
+    const aggregates = this.collectAggregates(profileId, sessionPermissions);
     const rows = aggregates
       .map((aggregate: SiteCustomizationAggregate) => this.buildListRow(aggregate))
       .filter((row: SiteCustomizationListRowState) => this.matchesQuery(row, query))
@@ -244,18 +245,16 @@ export class SiteCustomizationManagementCoordinator {
     const normalizedHost = this.normalizeHostKey(host);
     const normalizedOrigin = this.normalizeOriginKey(origin);
     const normalizedDataScope = this.resolveDataScope(dataScope, privacyMode);
-    const siteControls = this.siteControlsCoordinator.buildState(normalizedHost, normalizedOrigin, profileId);
+    const isSession = normalizedDataScope === 'session_ephemeral';
+    const sessionPermissions: SitePermissionSettings[] | undefined = isSession
+      ? this.sitePolicyService?.listSessionSitePermissionSettings(profileId) ?? []
+      : undefined;
+    const siteControls = this.siteControlsCoordinator.buildState(
+      normalizedHost, normalizedOrigin, profileId, sessionPermissions
+    );
     const externalNavigationState = this.findCapabilityState(siteControls, 'open_app');
     const privateSiteRule = this.findPrivateSiteRule(normalizedHost, normalizedOrigin, profileId);
-    const sessionPermissionSettings = this.resolveSessionPermissionSettings(
-      normalizedHost,
-      normalizedOrigin,
-      profileId,
-      normalizedDataScope
-    );
-    const permissionGroups = sessionPermissionSettings === undefined
-      ? this.buildPermissionGroupsFromControls(siteControls)
-      : this.buildPermissionGroupsFromSettings(sessionPermissionSettings);
+    const permissionGroups = this.buildPermissionGroupsFromControls(siteControls);
     const savedTarget = this.resolveTarget(normalizedOrigin);
     const savedEntry = savedTarget === undefined
       ? undefined
@@ -284,12 +283,12 @@ export class SiteCustomizationManagementCoordinator {
         ? resolveAppResourceText($r('app.string.settings_site_customization_fragment_clear_keep_cookies'))
         : resolveAppResourceText($r('app.string.settings_site_customization_fragment_clear_on_close')));
     }
-    const sessionPermissionSummary = this.buildPermissionSettingsSummary(sessionPermissionSettings);
-    if (sessionPermissionSummary.length > 0) {
-      summaryParts.push(sessionPermissionSummary);
-    } else if (siteControls.summary.length > 0) {
+    if (siteControls.summary.length > 0) {
       summaryParts.push(siteControls.summary);
     }
+    const hasAnyRules = isSession
+      ? siteControls.capabilities.some((item: SiteControlCapabilityState) => item.id !== 'open_app' && item.hasSiteRule)
+      : isUnreadable || savedEntry !== undefined || siteControls.hasAnySiteRules || privateSiteRule !== undefined;
     return {
       host: normalizedHost,
       origin: siteControls.origin.length > 0 ? siteControls.origin : normalizedOrigin,
@@ -314,10 +313,8 @@ export class SiteCustomizationManagementCoordinator {
       preserveCookiesOnClose: privateSiteRule?.preserveCookiesOnClose === true,
       hasPrivateSiteRule: privateSiteRule !== undefined,
       permissionGroups: permissionGroups,
-      hasAnyRules: isUnreadable || savedEntry !== undefined || siteControls.hasAnySiteRules ||
-        privateSiteRule !== undefined,
-      resetEnabled: isUnreadable || savedEntry !== undefined || siteControls.hasAnySiteRules ||
-        privateSiteRule !== undefined,
+      hasAnyRules: hasAnyRules,
+      resetEnabled: hasAnyRules,
       hasUnreadableEntry: isUnreadable
     };
   }
@@ -573,6 +570,9 @@ export class SiteCustomizationManagementCoordinator {
       );
       return;
     }
+    if (normalizedDataScope === 'session_ephemeral') {
+      return;
+    }
     for (let index = 0; index < permissionOrigins.length; index += 1) {
       const permissionOrigin = permissionOrigins[index];
       await this.preferencesRepository.updateSitePermissionRule(permissionOrigin, kind, rule, profileId);
@@ -646,6 +646,10 @@ export class SiteCustomizationManagementCoordinator {
     const normalizedHost = this.normalizeHostKey(host);
     const normalizedOrigin = this.normalizeOriginKey(origin);
     const normalizedDataScope = this.resolveDataScope(dataScope, privacyMode);
+    if (normalizedDataScope === 'session_ephemeral') {
+      await this.resetPermissionSettingsForSite(normalizedHost, normalizedOrigin, profileId, normalizedDataScope);
+      return;
+    }
     const unreadableEntry = this.savedSiteSettingRepository.findUnreadableEntry(normalizedOrigin, profileId);
     if (unreadableEntry !== undefined) {
       const reset = await this.savedSiteSettingRepository.resetUnreadableEntry(normalizedOrigin, profileId);
@@ -685,6 +689,10 @@ export class SiteCustomizationManagementCoordinator {
     const normalizedHost = this.normalizeHostKey(host);
     const normalizedOrigin = this.normalizeOriginKey(origin);
     const normalizedDataScope = this.resolveDataScope(dataScope, privacyMode);
+    if (normalizedDataScope === 'session_ephemeral') {
+      await this.resetPermissionSettingsForSite(normalizedHost, normalizedOrigin, profileId, normalizedDataScope);
+      return;
+    }
     const unreadableEntry = this.savedSiteSettingRepository.findUnreadableEntry(normalizedOrigin, profileId);
     if (unreadableEntry !== undefined) {
       const reset = await this.savedSiteSettingRepository.resetUnreadableEntry(normalizedOrigin, profileId);
@@ -762,7 +770,10 @@ export class SiteCustomizationManagementCoordinator {
     });
   }
 
-  private collectAggregates(profileId: BrowserProfileId): SiteCustomizationAggregate[] {
+  private collectAggregates(
+    profileId: BrowserProfileId,
+    sessionPermissions?: SitePermissionSettings[]
+  ): SiteCustomizationAggregate[] {
     const map: Map<string, SiteCustomizationAggregate> = new Map<string, SiteCustomizationAggregate>();
 
     this.savedSiteSettingRepository.listEntries(profileId)
@@ -802,7 +813,8 @@ export class SiteCustomizationManagementCoordinator {
         next.updatedAt = Math.max(next.updatedAt, entry.updatedAt);
       });
 
-    this.preferencesRepository.listSitePermissionSettings(profileId)
+    const permissions = sessionPermissions ?? this.preferencesRepository.listSitePermissionSettings(profileId);
+    permissions
       .forEach((item: SitePermissionSettings) => {
         const origin = this.normalizeOriginKey(item.primaryOrigin);
         const host = this.normalizeHostKey(item.displayHost);
@@ -986,15 +998,11 @@ export class SiteCustomizationManagementCoordinator {
   private buildPermissionGroupsFromControls(
     siteControls: SiteControlsState
   ): SiteCustomizationPermissionGroupState[] {
-    return siteControls.devicePermissions.map((capability: SiteControlCapabilityState) => {
-      return this.buildPermissionGroup(capability.id as SitePermissionKind, capability.rule as SitePermissionRule);
-    });
-  }
-
-  private buildPermissionGroupsFromSettings(settings: SitePermissionSettings): SiteCustomizationPermissionGroupState[] {
-    return this.capabilityCatalog.listDevicePermissionKinds().map((kind: SitePermissionKind) => {
-      return this.buildPermissionGroup(kind, this.getPermissionRule(settings, kind));
-    });
+    return siteControls.capabilities
+      .filter((capability: SiteControlCapabilityState) => capability.id !== 'open_app')
+      .map((capability: SiteControlCapabilityState) => {
+        return this.buildPermissionGroup(capability.id as SitePermissionKind, capability.rule as SitePermissionRule);
+      });
   }
 
   private buildPermissionGroup(
@@ -1005,7 +1013,7 @@ export class SiteCustomizationManagementCoordinator {
       kind: kind,
       title: this.capabilityCatalog.getPermissionTitle(kind),
       selectedRule: selectedRule,
-      options: this.capabilityCatalog.buildDefaultPermissionOptions().map((option: SitePermissionRuleOption) => {
+      options: this.capabilityCatalog.buildSitePermissionOptions(kind).map((option: SitePermissionRuleOption) => {
         const nextOption: SiteCustomizationPermissionOptionState = {
           value: option.value,
           label: option.label,
@@ -1014,70 +1022,6 @@ export class SiteCustomizationManagementCoordinator {
         return nextOption;
       })
     };
-  }
-
-  private resolveSessionPermissionSettings(
-    host: string,
-    origin: string,
-    profileId: BrowserProfileId,
-    dataScope: BrowserDataScope
-  ): SitePermissionSettings | undefined {
-    if (dataScope !== 'session_ephemeral' || this.sitePolicyService === undefined) {
-      return undefined;
-    }
-    const permissionOrigin = this.resolvePermissionOrigin(host, origin);
-    if (permissionOrigin.length === 0) {
-      return undefined;
-    }
-    return this.sitePolicyService.getEffectiveSitePermissionSettings(permissionOrigin, profileId, dataScope);
-  }
-
-  private buildPermissionSettingsSummary(settings: SitePermissionSettings | undefined): string {
-    if (settings === undefined || settings.updatedAt <= 0) {
-      return '';
-    }
-    const parts: string[] = [];
-    this.capabilityCatalog.listDevicePermissionKinds().forEach((kind: SitePermissionKind) => {
-      const rule = this.getPermissionRule(settings, kind);
-      if (rule === this.getDefaultPermissionRule(kind)) {
-        return;
-      }
-      parts.push(`${this.capabilityCatalog.getPermissionTitle(kind)}${this.capabilityCatalog.getPermissionRuleLabel(rule)}`);
-    });
-    return parts.join(' · ');
-  }
-
-  private getPermissionRule(settings: SitePermissionSettings, kind: SitePermissionKind): SitePermissionRule {
-    if (kind === 'camera') {
-      return settings.camera;
-    }
-    if (kind === 'microphone') {
-      return settings.microphone;
-    }
-    if (kind === 'location') {
-      return settings.location;
-    }
-    if (kind === 'sensor') {
-      return settings.sensor;
-    }
-    return settings.clipboard;
-  }
-
-  private getDefaultPermissionRule(kind: SitePermissionKind): SitePermissionRule {
-    const defaults = this.preferencesRepository.getPreferences().sitePermissionDefaults;
-    if (kind === 'camera') {
-      return defaults.camera;
-    }
-    if (kind === 'microphone') {
-      return defaults.microphone;
-    }
-    if (kind === 'location') {
-      return defaults.location;
-    }
-    if (kind === 'sensor') {
-      return defaults.sensor;
-    }
-    return defaults.clipboard;
   }
 
   private resolveDataScope(

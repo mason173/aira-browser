@@ -1,6 +1,6 @@
 import { InstalledUserScriptState } from '../../features/userscripts/UserScriptMetadataModels';
 import { USER_SCRIPT_NATIVE_BRIDGE_NAME } from '../../features/userscripts/UserScriptNativeBridgeModels';
-import { UserScriptCapabilityContractService } from './UserScriptCapabilityContractService';
+import { USER_SCRIPT_RUNTIME_BINDINGS, UserScriptCapabilityContractService } from './UserScriptCapabilityContractService';
 import {
   UserScriptRuntimeCompatibilityInjectionProfile,
   UserScriptRuntimeCompatibilityService
@@ -18,6 +18,11 @@ export interface UserScriptInjectionRequest {
   valueRevision: number;
   bridgeToken: string;
 }
+
+export const USER_SCRIPT_RUNTIME_MISSING_RESULT: string = '{"runtimeMissing":true}';
+const RUNTIME_READY_EXPRESSION: string = `typeof window.__airaUserScriptRuntimeFactoryV1 === 'function' &&
+    typeof window.__airaUserScriptMatchesV1 === 'function' &&
+    typeof window.__airaUserScriptIsExcludedV1 === 'function'`;
 
 export class UserScriptInjectionService {
   private capabilityContract: UserScriptCapabilityContractService = new UserScriptCapabilityContractService();
@@ -56,13 +61,22 @@ ${preparedBatch}
 `;
   }
 
-  buildPreparedDocumentEndBatch(preparedScripts: string, expectedDocumentToken: string = ''): string {
+  buildPreparedDocumentEndBatch(
+    preparedScripts: string,
+    expectedDocumentToken: string = '',
+    reuseRuntime: boolean = false
+  ): string {
     const documentTokenGuard = this.buildExpectedDocumentTokenGuard(expectedDocumentToken);
+    // The factory includes the URL matcher. Only a token-bound claim can skip
+    // both. Recheck before the first wrapper so a missing runtime is retryable
+    // without replaying any script side effects.
+    const bootstrap = reuseRuntime && expectedDocumentToken.length > 0 ?
+      `  if (!(${RUNTIME_READY_EXPRESSION})) return '${USER_SCRIPT_RUNTIME_MISSING_RESULT}';` :
+      this.buildRuntimeFactoryInstallScript();
     return `
 ;(function airaUserScriptBatch() {
 ${documentTokenGuard}
-${this.buildRuntimeFactoryInstallScript()}
-${this.buildUrlMatcherInstallScript()}
+${bootstrap}
   window.__airaUserScriptReports = window.__airaUserScriptReports || [];
 ${preparedScripts}
   return JSON.stringify(window.__airaUserScriptReports || []);
@@ -94,7 +108,7 @@ ${documentTokenGuard}
     claims[scriptId] = true;
     claimed.push(scriptId);
   });
-  return JSON.stringify(claimed);
+  return JSON.stringify({ scriptIds: claimed, runtimeReady: ${RUNTIME_READY_EXPRESSION} });
 })();
 `;
   }
@@ -482,11 +496,11 @@ ${source}
       this.compatibilityService.buildInjectionProfile(script);
     const standaloneOptionsPageUrlsLiteral = JSON.stringify(compatibilityProfile.standaloneOptionsPageUrls);
     const standaloneOptionsBridgeRuntimeSource = compatibilityProfile.bridgeRuntimeSource;
-    const scriptBodySource = apiOnly ? '' : `
+    const scriptBodySource = apiOnly ? '' : this.compatibilityService.scopeScriptGlobals(`
 ${requiresSource}
 ${script.source}
 ${compatibilityProfile.postScriptSource}
-`;
+`);
     return `
 ;(function airaUserScriptWrapper() {
   var __airaScriptId = ${scriptId};
@@ -595,67 +609,10 @@ ${compatibilityProfile.postScriptSource}
       resources: __airaResources,
       resourceUrls: __airaResourceUrls
     });
-    var unsafeWindow = __airaRuntime.unsafeWindow;
-    var GM_info = __airaRuntime.GM_info;
-    var GM_script = __airaRuntime.GM_script;
-    var GM_addStyle = __airaRuntime.GM_addStyle;
-    var GM_addElement = __airaRuntime.GM_addElement;
-    var GM_getValue = __airaRuntime.GM_getValue;
-    var GM_getValues = __airaRuntime.GM_getValues;
-    var GM_setValue = __airaRuntime.GM_setValue;
-    var GM_setValues = __airaRuntime.GM_setValues;
-    var GM_deleteValue = __airaRuntime.GM_deleteValue;
-    var GM_deleteValues = __airaRuntime.GM_deleteValues;
-    var GM_listValues = __airaRuntime.GM_listValues;
-    var GM_getResourceText = __airaRuntime.GM_getResourceText;
-    var GM_getResourceURL = __airaRuntime.GM_getResourceURL;
-    var GM_addValueChangeListener = __airaRuntime.GM_addValueChangeListener;
-    var GM_removeValueChangeListener = __airaRuntime.GM_removeValueChangeListener;
-    var GM_registerMenuCommand = __airaRuntime.GM_registerMenuCommand;
-    var GM_unregisterMenuCommand = __airaRuntime.GM_unregisterMenuCommand;
-    var GM_openInTab = __airaRuntime.GM_openInTab;
-    var GM_notification = __airaRuntime.GM_notification;
-    var GM_setClipboard = __airaRuntime.GM_setClipboard;
-    var GM_cookie = __airaRuntime.GM_cookie;
-    var GM_log = __airaRuntime.GM_log;
-    var GM_getTab = __airaRuntime.GM_getTab;
-    var GM_saveTab = __airaRuntime.GM_saveTab;
-    var GM_getTabs = __airaRuntime.GM_getTabs;
-    var GM_download = __airaRuntime.GM_download;
-    var GM_xmlhttpRequest = __airaRuntime.GM_xmlhttpRequest;
-    var GM_xmlHttpRequestPromise = __airaRuntime.GM_xmlHttpRequestPromise;
-    var GM_fetch = __airaRuntime.GM_fetch;
-    var GM_EX_getSearchEngines = __airaRuntime.GM_EX_getSearchEngines;
-    var GM_EX_getAppSearchEngineUrl = __airaRuntime.GM_EX_getAppSearchEngineUrl;
-    var GM_EX_TTS = __airaRuntime.GM_EX_TTS;
-    var GM_EX_ShareTextToApp = __airaRuntime.GM_EX_ShareTextToApp;
-    var GM_EX_sniffMedia = __airaRuntime.GM_EX_sniffMedia;
-    var GM_webextPref = __airaRuntime.GM_webextPref;
-    var GM = __airaRuntime.GM;
+    var { ${USER_SCRIPT_RUNTIME_BINDINGS} } = __airaRuntime;
     var __airaGetValuePromise = __airaRuntime.getValuePromise;
     var __airaSetValuePromise = __airaRuntime.setValuePromise;
     var __airaDeleteValuePromise = __airaRuntime.deleteValuePromise;
-    window.unsafeWindow = unsafeWindow;
-    window.GM = GM;
-    window.GM_info = GM_info;
-    window.GM_getValue = GM_getValue;
-    window.GM_getValues = GM_getValues;
-    window.GM_setValue = GM_setValue;
-    window.GM_setValues = GM_setValues;
-    window.GM_deleteValue = GM_deleteValue;
-    window.GM_deleteValues = GM_deleteValues;
-    window.GM_listValues = GM_listValues;
-    window.GM_fetch = GM_fetch;
-    window.GM_xmlhttpRequest = GM_xmlhttpRequest;
-    window.GM_xmlHttpRequest = GM_xmlhttpRequest;
-    window.GM_script = GM_script;
-    window.GM_cookie = GM_cookie;
-    window.GM_webextPref = GM_webextPref;
-    window.GM_EX_getSearchEngines = GM_EX_getSearchEngines;
-    window.GM_EX_getAppSearchEngineUrl = GM_EX_getAppSearchEngineUrl;
-    window.GM_EX_TTS = GM_EX_TTS;
-    window.GM_EX_ShareTextToApp = GM_EX_ShareTextToApp;
-    window.GM_EX_sniffMedia = GM_EX_sniffMedia;
 ${standaloneOptionsBridgeRuntimeSource}
 ${scriptBodySource}
   } catch (error) {
@@ -688,6 +645,56 @@ ${scriptBodySource}
   if (typeof window.__airaUserScriptRuntimeFactoryV1 === 'function') {
     return 'ready';
   }
+  // A fresh view of the globals for each injection. Never publish ordinary GM
+  // bindings on the page. The script can still address the page via unsafeWindow.
+  var createScriptGlobal = function(runtime, scopedWindow) {
+    var local = Object.create(Object.getPrototypeOf(window));
+    var isLocal = function(key) {
+      return key === 'unsafeWindow' || key === 'GM' || (typeof key === 'string' && key.startsWith('GM_'));
+    };
+    Object.keys(runtime).forEach(function(key) {
+      if (isLocal(key)) local[key] = runtime[key];
+    });
+    var methods = new WeakMap();
+    var scope = new Proxy(local, {
+      get: function(target, key, receiver) {
+        if (isLocal(key)) return Reflect.get(target, key, receiver);
+        var value = Reflect.get(window, key, window);
+        if (value === window) return scopedWindow ? scope : window;
+        // DOM methods need the real receiver. Keep constructors and installed
+        // hooks intact, and give repeated reads of a method a stable identity.
+        if (typeof value !== 'function' || value.prototype !== undefined) return value;
+        if (!methods.has(value)) methods.set(value, value.bind(window));
+        return methods.get(value);
+      },
+      set: function(target, key, value, receiver) {
+        if (isLocal(key)) return Reflect.set(target, key, value, receiver);
+        if (typeof value === 'function') methods.set(value, value);
+        return Reflect.set(window, key, value, window);
+      },
+      has: function(target, key) {
+        return Reflect.has(isLocal(key) ? target : window, key);
+      },
+      deleteProperty: function(target, key) {
+        return Reflect.deleteProperty(isLocal(key) ? target : window, key);
+      },
+      defineProperty: function(target, key, descriptor) {
+        return Reflect.defineProperty(isLocal(key) ? target : window, key, descriptor);
+      },
+      getOwnPropertyDescriptor: function(target, key) {
+        if (isLocal(key)) return Reflect.getOwnPropertyDescriptor(target, key);
+        var descriptor = Reflect.getOwnPropertyDescriptor(window, key);
+        if (descriptor) descriptor.configurable = true;
+        return descriptor;
+      },
+      ownKeys: function(target) {
+        return Reflect.ownKeys(target).concat(Reflect.ownKeys(window).filter(function(key) {
+          return !isLocal(key);
+        }));
+      }
+    });
+    return scope;
+  };
   window.__airaUserScriptRuntimeFactoryV1 = function(__airaConfig) {
   var __airaScriptId = String(__airaConfig.scriptId || '');
   var __airaScriptName = String(__airaConfig.scriptName || '');
@@ -2390,44 +2397,10 @@ ${scriptBodySource}
       unregisterMenuCommand: GM_unregisterMenuCommand,
       info: GM_info
     };
+    var GM_xmlHttpRequest = GM_xmlhttpRequest;
     return {
-      unsafeWindow: unsafeWindow,
-      GM_info: GM_info,
-      GM_script: GM_script,
-      GM_addStyle: GM_addStyle,
-      GM_addElement: GM_addElement,
-      GM_getValue: GM_getValue,
-      GM_getValues: GM_getValues,
-      GM_setValue: GM_setValue,
-      GM_setValues: GM_setValues,
-      GM_deleteValue: GM_deleteValue,
-      GM_deleteValues: GM_deleteValues,
-      GM_listValues: GM_listValues,
-      GM_getResourceText: GM_getResourceText,
-      GM_getResourceURL: GM_getResourceURL,
-      GM_addValueChangeListener: GM_addValueChangeListener,
-      GM_removeValueChangeListener: GM_removeValueChangeListener,
-      GM_registerMenuCommand: GM_registerMenuCommand,
-      GM_unregisterMenuCommand: GM_unregisterMenuCommand,
-      GM_openInTab: GM_openInTab,
-      GM_notification: GM_notification,
-      GM_setClipboard: GM_setClipboard,
-      GM_cookie: GM_cookie,
-      GM_log: GM_log,
-      GM_getTab: GM_getTab,
-      GM_saveTab: GM_saveTab,
-      GM_getTabs: GM_getTabs,
-      GM_download: GM_download,
-      GM_xmlhttpRequest: GM_xmlhttpRequest,
-      GM_xmlHttpRequestPromise: GM_xmlHttpRequestPromise,
-      GM_fetch: GM_fetch,
-      GM_EX_getSearchEngines: GM_EX_getSearchEngines,
-      GM_EX_getAppSearchEngineUrl: GM_EX_getAppSearchEngineUrl,
-      GM_EX_TTS: GM_EX_TTS,
-      GM_EX_ShareTextToApp: GM_EX_ShareTextToApp,
-      GM_EX_sniffMedia: GM_EX_sniffMedia,
-      GM_webextPref: GM_webextPref,
-      GM: GM,
+      ${USER_SCRIPT_RUNTIME_BINDINGS},
+      createScriptGlobal: function(scopedWindow) { return createScriptGlobal(this, scopedWindow); },
       getValuePromise: __airaGetValuePromise,
       setValuePromise: __airaSetValuePromise,
       deleteValuePromise: __airaDeleteValuePromise

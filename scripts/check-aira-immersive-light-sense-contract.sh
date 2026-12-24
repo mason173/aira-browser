@@ -7,6 +7,7 @@ COMPONENT_DIR="${REPO_ROOT}/AiraBrowser/entry/src/main/ets/app/components"
 TOKEN_FILE="${COMPONENT_DIR}/common/FloatingGlassMaterialTokens.ets"
 ACCESS_FILE="${COMPONENT_DIR}/common/ArkUiMaterialAccess.ets"
 SURFACE_FILE="${COMPONENT_DIR}/common/FloatingGlassMaterialSurface.ets"
+APP_PROMPT_FILE="${COMPONENT_DIR}/browser/BrowserExternalNavigationPromptCard.ets"
 BROWSER_SURFACE_FILE="${COMPONENT_DIR}/browser/BrowserFloatingGlassMaterialSurface.ets"
 BOTTOM_SURFACE_FILE="${COMPONENT_DIR}/browser/BrowserBottomChromeImmersiveMaterialSurface.ets"
 TABS_OVERLAY_FILE="${COMPONENT_DIR}/browser/BrowserTabsFloatingOverlay.ets"
@@ -69,6 +70,11 @@ require_text "$SURFACE_FILE" '@Prop materialEnabled: boolean = false;' \
   'ordinary FloatingGlassMaterialSurface instances must be opt-in.'
 require_text "$SURFACE_FILE" "@Prop fallbackColor: ResourceColor = \$r('app.color.surface_glass_background');" \
   'ordinary FloatingGlassMaterialSurface instances must have a visible glass-like fallback.'
+require_text "$APP_PROMPT_FILE" '.backgroundColor(this.storedFloatingSurfaceColor)' \
+  'app-open prompts must use the opaque floating surface of the current theme.'
+if rg -q 'FloatingGlassMaterial|systemMaterial\(|backgroundBlurStyle\(|overlayOpacity:' "$APP_PROMPT_FILE"; then
+  fail 'app-open prompts must stay solid without glass or background blur.'
+fi
 require_text "$BROWSER_SURFACE_FILE" '@Prop materialEnabled: boolean = false;' \
   'ordinary BrowserFloatingGlassMaterialSurface instances must be opt-in.'
 require_text "$BROWSER_SURFACE_FILE" "@Prop fallbackColor: ResourceColor = \$r('app.color.surface_glass_background');" \

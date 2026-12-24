@@ -126,7 +126,7 @@ export interface BrowserBackgroundOpenTopPromptState extends BrowserTopActionPro
 
 export interface BrowserExternalNavigationTopPromptState {
   state: ExternalNavigationPromptState;
-  topOffsetVp: number;
+  minimumTopVp: number;
 }
 
 export interface BrowserWebpageTranslationTopPromptState {
@@ -308,7 +308,7 @@ export class BrowserTopFloatingPromptCoordinator {
       offlineSave: this.buildOfflineSaveTopPromptState(input.offlineSave, backgroundTopOffset),
       externalNavigation: {
         state: externalNavigationState,
-        topOffsetVp: backgroundTopOffset
+        minimumTopVp: input.offsets.topInsetVp
       },
       webpageTranslation: {
         visible: input.webpageTranslationState.visible && input.webpageTranslationSurfaceVisible,
