@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.9.22 (1000616)
+
+2026-12-24
+
+You can now manage pop-ups by site, choose where web apps open, and edit user scripts more easily.
+
+- When Aira blocks a pop-up, you can allow it once or choose to always allow or block pop-ups from that site.
+- Change or reset the URL a web app opens the next time you launch it from the home screen.
+- Search your script, jump to a line, and review your changes before saving.
+
 ## 4.9.20 (1000614)
 
 2026-12-22
