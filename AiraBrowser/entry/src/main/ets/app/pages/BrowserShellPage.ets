@@ -2753,6 +2753,7 @@ struct BrowserShellPage {
       },
       {
         readContext: (): WebpageTranslationApplicationContext => this.buildWebpageTranslationApplicationContext(),
+        documentUpdateDelayMs: (): number => this.browserWebScrollInteractionCoordinator.getDocumentUpdateDelayMs(),
         publishSnapshot: (snapshot: WebpageTranslationApplicationSnapshot): void => {
           this.webpageTranslationApplicationSnapshot = snapshot;
         },

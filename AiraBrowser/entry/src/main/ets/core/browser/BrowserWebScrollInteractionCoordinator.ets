@@ -424,6 +424,14 @@ export class BrowserWebScrollInteractionCoordinator {
     return this.lastScrollY;
   }
 
+  // Document updates should outlast a sampled fling, without waiting for the
+  // much longer quiet window used for background maintenance.
+  getDocumentUpdateDelayMs(): number {
+    const now = Date.now();
+    const settledAt = this.scrollPerformanceState.lastActivatedAt + this.config.moveQuietRefreshMs + 180;
+    return Math.max(0, Math.min(this.scrollPerformanceState.activeUntil, settledAt) - now);
+  }
+
   getQuietDelayMs(baseDelayMs: number): number {
     return this.dependencies.scrollPerformanceCoordinator.getQuietDelayMs(
       this.scrollPerformanceState,

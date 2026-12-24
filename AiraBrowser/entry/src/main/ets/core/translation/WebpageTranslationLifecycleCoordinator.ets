@@ -38,8 +38,9 @@ export class WebpageTranslationLifecycleCoordinator {
   private pageSignalVersion: string = '0';
   private routeSignalVersion: string = '0';
   private dynamicTrackingPaused: boolean = false;
-  private dynamicPollInFlight: boolean = false;
-  private dynamicPollHandler?: () => Promise<void>;
+  private pollingEpoch: number = 0;
+  private trackingController?: WeakRef<webview.WebviewController>;
+  private trackingBridge?: WebpageTranslationRuntimeBridge;
   private currentUrl: string = '';
 
   pauseDynamicTranslation(): void {
@@ -60,7 +61,15 @@ export class WebpageTranslationLifecycleCoordinator {
       clearInterval(this.dynamicPollingTimer);
       this.dynamicPollingTimer = 0;
     }
-    this.dynamicPollHandler = undefined;
+    this.pollingEpoch++;
+    const controller = this.trackingController?.deref();
+    const bridge = this.trackingBridge;
+    this.trackingController = undefined;
+    this.trackingBridge = undefined;
+    if (controller !== undefined && bridge !== undefined) {
+      // Dispatch before a replacement observer can start. A detached document may already be gone.
+      void bridge.stopDynamicTracking(controller).catch(() => {});
+    }
   }
 
   handlePageBegin(url: string): WebpageTranslationLifecycleSnapshot {
@@ -122,70 +131,68 @@ export class WebpageTranslationLifecycleCoordinator {
     onPoll: () => Promise<void>
   ): Promise<void> {
     this.stopDynamicTranslationPolling();
-    try {
-      await runtimeBridge.startDynamicTracking(controller);
-      this.pageSignalVersion = await runtimeBridge.getPageSignalVersion(controller);
-      this.routeSignalVersion = await runtimeBridge.getRouteSignalVersion(controller);
-    } catch (_error) {
-      return;
-    }
     if (this.dynamicTrackingPaused) {
       return;
     }
-    this.dynamicPollHandler = onPoll;
+    const epoch = this.pollingEpoch;
+    this.trackingController = new WeakRef(controller);
+    this.trackingBridge = runtimeBridge;
+    try {
+      const signals = await runtimeBridge.startDynamicTracking(controller);
+      if (this.pollingEpoch !== epoch) {
+        return;
+      }
+      if (signals === undefined) {
+        this.stopDynamicTranslationPolling();
+        return;
+      }
+      this.pageSignalVersion = signals.page;
+      this.routeSignalVersion = signals.route;
+    } catch (_error) {
+      if (this.pollingEpoch === epoch) {
+        this.stopDynamicTranslationPolling();
+      }
+      return;
+    }
+    // Keep the in-flight flag local to this interval. A late completion must not unblock a newer poll.
+    let inFlight = false;
     this.dynamicPollingTimer = setInterval(() => {
-      this.triggerDynamicPoll();
+      if (this.pollingEpoch !== epoch || inFlight) {
+        return;
+      }
+      inFlight = true;
+      void this.runDynamicPoll(onPoll).then(() => {
+        inFlight = false;
+      });
     }, WEBPAGE_TRANSLATION_DYNAMIC_POLL_INTERVAL_MS);
-    this.triggerDynamicPoll();
   }
 
   async readSignalChange(
     controller: webview.WebviewController,
     runtimeBridge: WebpageTranslationRuntimeBridge
   ): Promise<WebpageTranslationRuntimeSignalChange> {
-    const nextRouteSignalVersion = await runtimeBridge.getRouteSignalVersion(controller);
-    const nextPageSignalVersion = await runtimeBridge.getPageSignalVersion(controller);
-    if (nextRouteSignalVersion !== this.routeSignalVersion) {
-      this.routeSignalVersion = nextRouteSignalVersion;
-      this.pageSignalVersion = nextPageSignalVersion;
-      return {
-        routeChanged: true,
-        pageChanged: true
-      };
+    const epoch = this.pollingEpoch;
+    const signals = await runtimeBridge.getSignalVersions(controller);
+    if (this.pollingEpoch !== epoch) {
+      return { routeChanged: false, pageChanged: false };
     }
-    if (nextPageSignalVersion === this.pageSignalVersion) {
-      return {
-        routeChanged: false,
-        pageChanged: false
-      };
+    if (signals === undefined) {
+      this.stopDynamicTranslationPolling();
+      return { routeChanged: false, pageChanged: false };
     }
-    this.pageSignalVersion = nextPageSignalVersion;
-    return {
-      routeChanged: false,
-      pageChanged: true
-    };
+    const routeChanged = signals.route !== this.routeSignalVersion;
+    const pageChanged = routeChanged || signals.page !== this.pageSignalVersion;
+    this.routeSignalVersion = signals.route;
+    this.pageSignalVersion = signals.page;
+    return { routeChanged: routeChanged, pageChanged: pageChanged };
   }
 
-  private triggerDynamicPoll(): void {
-    const pollHandler = this.dynamicPollHandler;
-    if (this.dynamicPollInFlight || pollHandler === undefined) {
-      return;
-    }
-    this.dynamicPollInFlight = true;
-    let pollPromise: Promise<void>;
+  private async runDynamicPoll(onPoll: () => Promise<void>): Promise<void> {
     try {
-      pollPromise = pollHandler();
+      await onPoll();
     } catch (_error) {
-      this.dynamicPollInFlight = false;
-      return;
+      // A single failed read must not permanently stall the observer.
     }
-    pollPromise
-      .then(() => {
-        this.dynamicPollInFlight = false;
-      })
-      .catch(() => {
-        this.dynamicPollInFlight = false;
-      });
   }
 
   private resetSignalVersions(): void {

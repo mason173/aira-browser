@@ -1,19 +1,18 @@
 # Aira 当前网页翻译架构调研
 
-本文基于 2026-08-27 本地仓库代码整理，范围是 Aira 现有网页翻译功能如何触发、如何抽取网页文字、如何请求翻译、如何回写页面、如何缓存、如何显示状态，以及它和前面研究的华为浏览器网页翻译方案有什么区别。
+本文初稿基于 2026-08-27 本地仓库代码，2026-12-24 更新滚动调度与动态追踪部分。本文介绍 Aira 现有网页翻译功能如何触发、如何抽取网页文字、如何请求翻译、如何回写页面、如何缓存、如何显示状态，以及它和前面研究的华为浏览器网页翻译方案有什么区别。
 
 ## 一句话结论
 
-Aira 当前网页翻译是一个应用层自研方案：ArkUI 浏览器壳层提供入口和浮层，`WebpageTranslationCoordinator` 负责翻译任务编排，ArkWeb `WebviewController.runJavaScript()` 注入 `window.__aira_translation__` 页面 runtime 来扫描和改写 DOM，翻译请求再走 Aira 系统服务或用户配置的第三方 provider。它不是 ArkWeb 内置翻译能力，也不是像华为浏览器那样完整的系统扩展模块。
+Aira 在应用层实现网页翻译。ArkUI 提供入口和浮层，`WebpageTranslationCoordinator` 编排任务，网页脚本负责抽取文本、追踪可见内容和写回译文。翻译请求由 Aira 系统服务或用户配置的第三方服务处理。
 
 ## 总体架构
 
 ```mermaid
 flowchart TD
-  A["底部工具栏 / 顶部翻译浮层"] --> B["BrowserShellPage.ets: 用户动作转发"]
-  B --> S["WebpageTranslationSurfaceCoordinator"]
-  B --> P0["WebpageTranslationPolicyService"]
-  S --> C["WebpageTranslationCoordinator\nfacade/流程编排"]
+  A["底部工具栏 / 顶部翻译浮层"] --> B["BrowserShellPage.ets 用户动作转发"]
+  B --> C["WebpageTranslationCoordinator\n页面归属和任务编排"]
+  C --> P0["WebpageTranslationPolicyService"]
   C --> SC["WebpageTranslationSessionCoordinator\ngeneration/stale/loading run"]
   C --> LC["WebpageTranslationLifecycleCoordinator\n动态追踪轮询/route signal"]
   C --> CC["WebpageTranslationCacheCoordinator\nruntime namespace/持久缓存"]
@@ -24,6 +23,7 @@ flowchart TD
   F --> G["WebviewController.runJavaScript()"]
   G --> H["window.__aira_translation__ 页面 runtime"]
   H --> DOM["DOM 文本块抽取 / loading / 译文插入 / 恢复原文"]
+  H --> OBS["WebpageTranslationObserverScript\n可见性和空闲遍历"]
   CC --> I["WebpageTranslationPersistentCacheService"]
   I --> J["WebpageTranslationPersistentCacheRepository"]
   RC --> K["WebpageTranslationBatchService"]
@@ -41,7 +41,7 @@ flowchart TD
 | 层 | 主要文件 | 当前责任 |
 | --- | --- | --- |
 | UI 入口和状态展示 | `AiraBrowser/entry/src/main/ets/app/pages/BrowserShellPage.ets`, `AiraBrowser/entry/src/main/ets/app/components/translation/WebpageTranslationPanel.ets`, `AiraBrowser/entry/src/main/ets/app/components/browser/BrowserTopFloatingPromptHost.ets` | 提供“翻译网页”入口、顶部浮层、取消、恢复原文、双语/仅译文、目标语言选择；页面文件主要做事件转发和状态绑定。 |
-| Surface owner | `AiraBrowser/entry/src/main/ets/core/translation/WebpageTranslationSurfaceCoordinator.ets` | 接管翻译面板 origin、panel surface 是否仍属于当前 tab/url、tabs sheet 打开时隐藏 prompt、异步回调 current-page 校验等 surface 决策。 |
+| Surface owner | `AiraBrowser/entry/src/main/ets/core/translation/WebpageTranslationCoordinator.ets` | 接管翻译面板 origin、panel surface 是否仍属于当前 tab/url、tabs sheet 打开时隐藏 prompt、异步回调 current-page 校验等 surface 决策。 |
 | 入口策略 owner | `AiraBrowser/entry/src/main/ets/services/translation/WebpageTranslationPolicyService.ets` | 统一承接手动翻译入口资格、active provider 解析、首次云端 disclosure、隐私标签开关、站点/语言规则、自动提示/自动翻译资格和 disclosure preferences patch。 |
 | 翻译流程 facade | `AiraBrowser/entry/src/main/ets/core/translation/WebpageTranslationCoordinator.ets` | 保留外部 API 和主要流程编排：检查设置/provider/controller，抽取文本，推断语言，派发给 policy/cache/request/lifecycle/session owner，构造 panel 状态。 |
 | Session owner | `AiraBrowser/entry/src/main/ets/core/translation/WebpageTranslationSessionCoordinator.ets` | 持有 generation、stale 判断和 loading run id，避免旧任务、旧 loading 状态污染当前网页。 |
@@ -51,7 +51,8 @@ flowchart TD
 | Runtime bridge | `AiraBrowser/entry/src/main/ets/services/web/WebpageTranslationRuntimeBridge.ets` | 作为 native translation subsystem 调用页面 runtime 的统一入口；当前薄封装低层 executor，后续 command/result 协议和 JavaScriptProxy/document-start 能从这里扩展。 |
 | Runtime models | `AiraBrowser/entry/src/main/ets/services/web/WebpageTranslationRuntimeModels.ets` | 定义 text item、extraction result、apply result、mutation result 等跨 provider/cache/language/runtime 共用的协议模型，避免上层依赖低层 ArkWeb executor 文件。 |
 | ArkWeb JS executor | `AiraBrowser/entry/src/main/ets/services/web/WebpageTranslationExtractionService.ets` | 安装页面 runtime；封装 `extractVisibleBatch()`、`extractPendingBatch()`、`applyTranslations()`、`markLoading()`、`restoreOriginals()` 等 `runJavaScript()` 调用；解析 JS 返回 JSON。 |
-| 页面 DOM runtime | `AiraBrowser/entry/src/main/ets/services/web/WebpageTranslationRuntimeScriptService.ets` | 生成注入脚本；维护 `nodeMap/originals/translated/pending/loading/translationCache`；扫描 DOM；插入译文节点；切换显示模式；监听 MutationObserver/IntersectionObserver/SPA route。 |
+| 页面 DOM runtime | `AiraBrowser/entry/src/main/ets/services/web/WebpageTranslationRuntimeScriptService.ets` | 生成注入脚本，抽取文本块，插入或恢复译文，跟踪站内路由。 |
+| 文档观察与调度 | `AiraBrowser/entry/src/main/ets/services/web/WebpageTranslationObserverScript.ets` | 维护可见候选、变化节点和遍历进度，在空闲时处理滚动期间积累的变化。 |
 | Provider/后端 | `AiraBrowser/entry/src/main/ets/services/translation/*`, `server/src/services/translation-service.js` | 客户端 provider 请求、密钥读取、签名、错误归类；Aira 系统翻译通过 `api.aira.cool` 后端级联第三方服务。 |
 
 ## 当前手动翻译流程
@@ -81,7 +82,7 @@ handleUserAction('translate')
 - 非全量模式会由 `WebpageTranslationPolicyService` 给出拦截 decision，页面只负责 toast。
 - 隐私标签页如果未开启 `allowInPrivateTabs`，以及当前站点命中 `never_translate_site` 规则，也由 `WebpageTranslationPolicyService` 给出拦截 decision。
 - 第一次把当前页面文字发送到云端 provider 前，会由 `WebpageTranslationPolicyService` 判断并弹 `确认网页翻译` disclosure，用户同意后通过该 service 构造 preferences patch，把 `firstCloudDisclosureAcceptedAt` 写入设置。
-- 每次启动翻译会记住 `expectedTabId` 和 `expectedUrl`。后续异步 state 回调会通过 `WebpageTranslationSurfaceCoordinator.isPageCurrent()` 校验，避免旧页面翻译状态更新到新页面。
+- 每次启动翻译会记住 `expectedTabId` 和 `expectedUrl`。后续异步 state 回调会通过 `WebpageTranslationCoordinator.isPageCurrent()` 校验，避免旧页面翻译状态更新到新页面。
 - Aira 系统翻译不读取 Aira 会员态，也不向翻译后端发送 Huawei UID 或账号 token。
 
 ### 3. Session owner 建立一次任务 generation
@@ -95,7 +96,7 @@ requestCoordinator.cancelActiveRequests()
 taskGeneration = sessionCoordinator.nextTaskGeneration()
 ```
 
-`WebpageTranslationSessionCoordinator` 持有 `generation` 和 `loadingRunId`。取消、重新翻译、关闭 panel 等都会推进 generation；翻译过程中每个异步阶段都会检查 `isStale(taskGeneration)`，旧任务结果不会继续 apply 到页面。
+`WebpageTranslationSessionCoordinator` 持有 `generation` 和 `loadingRunId`。取消、重新翻译、在翻译进行中关闭面板等都会推进 generation；翻译过程中每个异步阶段都会检查 `isStale(taskGeneration)`，旧任务结果不会继续 apply 到页面。
 
 Coordinator 不再直接调用低层 ArkWeb JS executor，而是通过 `WebpageTranslationRuntimeBridge` 调用页面 runtime 命令。
 
@@ -116,13 +117,15 @@ providers: [Aira 系统翻译]
 
 ### 5. 注入页面 runtime 并抽取可见文本
 
-Coordinator 通过 `WebpageTranslationRuntimeBridge.configureCache()` 先安装页面 runtime，并设置页面临时缓存 namespace。随后调用：
+`WebpageTranslationRuntimeBridge.configureCache()` 设置页面缓存的命名空间。每条短命令在目标文档中核对运行时版本。只有配置缓存或首次抽取明确返回运行时缺失时，才会发送安装脚本并执行该命令。轮询和写入遇到文档替换时直接停止，不会往新文档重放旧写入。
+
+首次抽取调用以下方法。
 
 ```text
 extractVisibleBatch(controller, initialNodeLimit, initialCharLimit)
 ```
 
-默认策略不是一次扫完整网页，而是优先扫当前可见区域附近。具体阈值由 `TranslationProviderBatchPolicyService` 按 provider 决定，例如：
+首次抽取优先读取视口附近的文本。对于同一容器内的长段落列表，先判断段落位置，再读取正文和分配编号。具体阈值由 `TranslationProviderBatchPolicyService` 按 provider 决定，例如：
 
 | provider | 首批节点上限 | 首批字符上限 | 单批字符预算 |
 | --- | ---: | ---: | ---: |
@@ -208,37 +211,28 @@ markItemsLoading()
   -> onState(progress)
 ```
 
-`markItemsLoading()` 和 `clearItemsLoading()` 对应页面 runtime 的正文 loading 节点。也就是说当前代码已经不只是顶部浮层 loading，而是会在未缓存段落旁边插入轻量 loading；缓存命中段落不会闪 loading。
+未缓存段落显示静态省略号。进度动画只在顶部卡片播放。翻译卡片和按钮使用主题背景色，滚动时无需对下方网页做实时模糊。
 
 如果 provider 失败：
 
 - 若已经有缓存命中或部分译文成功应用，则当前 batch 会 `markFailed()`，并以“部分翻译”状态返回。
 - 若还没有任何译文应用，则抛出 provider error，panel 进入 error。
 
-### 9. 回写 DOM 后进入动态追踪
+### 9. 滚动调度和动态追踪
 
-初始可见批次完成后，Coordinator 会调用：
+`WebpageTranslationCoordinator` 在抽取、插入等待标记、回写译文前读取浏览器已有的滚动时间戳。连续滑动时，已返回的翻译结果等页面停稳再写入，每次等待后重新检查任务 generation。滚动回调无需访问翻译面板或跨端调用网页脚本。
 
-```text
-lifecycleCoordinator.startDynamicTranslationPolling()
-```
+`translateAndApplyPageQueues()` 分批处理视口附近的内容。首轮任务结束后，`WebpageTranslationLifecycleCoordinator` 启动动态追踪，网页端一次返回初始的路由和内容信号。后续每 1400 ms 最多发一条短查询，滑动期间或上一轮尚未结束时跳过。路由变化触发重新翻译，只有内容变化时才读取待翻译段落。停止追踪会释放网页观察器、待处理节点和定时器。
 
-页面 runtime 会安装：
+`WebpageTranslationObserverScript` 管理文档内的工作队列。
 
-- `MutationObserver`：只把新增节点和文本变化放进队列。滚动过程中不做整页扫描，也不在回调里读取布局；空闲后再标记 `state.pending`。
-- `IntersectionObserver`：对懒加载/即将进入视口的文本块做 pending 标记。滚动本身不再触发全页重扫。
-- History API hooks：包装 `history.pushState()` / `replaceState()`，监听 `popstate` / `hashchange`。
-
-`WebpageTranslationLifecycleCoordinator` 持有 Native 侧每 1400ms 轮询的 timer 和 page/route signal 版本：
-
-- 如果 `routeSignalVersion` 变化，认为 SPA route 变了，重新跑 `translateCurrentPage()`。
-- 如果只有 `pageSignalVersion` 变化，则 `extractPendingBatch(controller, 8, 800)`，只翻译少量新增/新可见文本。
-
-当前 `translateAndApplyPageQueues()` 里有全页队列翻译能力，但在当前代码路径中没有被调用；实际用户路径主要是“可见区域首批 + 动态 pending 增量”。
+- 新增节点和文本变化按节点去重。空闲时沿上次的遍历位置继续，单次最多处理 48 步，达到 4 ms 或空闲时间用尽就让出执行权。
+- `IntersectionObserver` 只维护进出视口附近的元素引用。停止滚动后，`extractPendingBatch()` 才检查候选的当前内容和可见性。每次最多检查 96 个候选，最多选取 80 项、16,000 个字符，剩余内容留给下一批。
+- 切换页面、取消或恢复原文时丢弃旧任务。已经排队的回调即使晚到，也不能启动下一轮观察。
 
 ## 页面 runtime 如何抽取和改写网页
 
-`WebpageTranslationRuntimeScriptService` 生成一个版本号为 `wrapper_cache_v16_loading` 的页面脚本，挂在：
+`WebpageTranslationRuntimeProtocolScriptService` 定义协议版本。`WebpageTranslationRuntimeScriptService` 生成的脚本把接口挂在以下对象上。
 
 ```text
 window.__aira_translation__
@@ -258,7 +252,7 @@ window.__aira_translation__
 | `displayMode` | `bilingual` / `translation_only` / `original`。 |
 | `pending` | 动态新增或懒加载候选块。 |
 | `loading` / `failed` | 正文 loading/失败节点状态。 |
-| `observer` / `visibilityObserver` | 动态内容和可见性观察器。 |
+| `observer` | 封装动态内容、可见性观察器与空闲遍历进度。 |
 | `pageSignalVersion` / `routeSignalVersion` | native 轮询用的页面/路由变化信号。 |
 
 ### DOM 选择规则
@@ -273,7 +267,7 @@ runtime 不是简单 `document.body.innerText`，而是按块级文本抽取：
 - 对 `nav/footer` 和疑似分享/订阅/工具栏文本做降权或跳过。
 - 根据 article/main/content/story/detail 容器、标题/段落标签、文本长度、视口位置计算 score。
 
-首批 `extractVisibleBatch()` 只取 near viewport；`extractPageQueue()` 可取更大队列；`extractPendingBatch()` 只取 pending 里的少量新块。
+`extractVisibleBatch()` 与后续的 `extractPageQueue()` 只处理视口附近的文本。`extractPendingBatch()` 只读取待处理集合中的少量新块。
 
 ### 回写策略
 
@@ -484,7 +478,7 @@ Aira 当前方案和它的区别：
 | 限额 | 本地 RDB 记录字符/图片限额。 | 客户端不维护翻译字符额度或失败退避；provider 错误直接反馈给当前批次。页面抽取预算和服务端拆组大小只用于运行稳定性，不代表产品额度。 |
 | 缓存 | native 文本/图片缓存 + 云端缓存查询。 | 页面临时缓存 + ArkTS 文件分片持久缓存。 |
 | Provider | 华为 UserExp 云服务。 | Aira 系统后端级联 + 用户自配 provider。 |
-| 生命周期隔离 | extension lifecycle manager 管 tab/page/plugin。 | `WebpageTranslationSurfaceCoordinator` 记 origin，`WebpageTranslationSessionCoordinator` 管 generation/stale，`WebpageTranslationLifecycleCoordinator` 管动态轮询和 route/page signal，页面 runtime observer 追动态内容。 |
+| 生命周期隔离 | extension lifecycle manager 管 tab/page/plugin。 | `WebpageTranslationCoordinator` 记 origin，`WebpageTranslationSessionCoordinator` 管 generation/stale，`WebpageTranslationLifecycleCoordinator` 管动态轮询和 route/page signal，页面 runtime observer 追动态内容。 |
 
 所以 Aira 更像“浏览器壳层内的网页翻译特性”，华为更像“浏览器平台扩展能力”。Aira 的好处是实现可控、provider 可换、适合快速迭代；短板是自动翻译、图片翻译、Web->native bridge token 和深度系统集成没有华为那么完整。
 
@@ -498,7 +492,7 @@ Aira 当前方案和它的区别：
 
 4. 页面 DOM 注入方式会受到站点结构影响。虽然 runtime 已经规避很多编辑器、不可见元素、nav/footer、layout-sensitive 容器，但复杂 SPA、虚拟列表、强 CSS 布局、Shadow DOM 仍可能出现漏翻、重复、错位或布局扰动。
 
-5. 当前页面 runtime 是通过 `runJavaScript()` 安装到页面上下文，不是 document-start 持久注入；它适合用户手动触发后的翻译，但对非常早期的 SPA route、站点 CSP/脚本隔离、页面快速重建，需要靠后续轮询和重新安装兜底。
+5. 页面脚本由手动翻译触发，在 `runJavaScript()` 调用之前发生的站内跳转无法通过该脚本追溯。文档重建后，下一次翻译任务可以重新安装脚本。
 
 6. 用户自配 provider 的密钥虽然存在 AssetStore，但客户端直连 provider 意味着请求签名逻辑和密钥使用都在设备侧完成。安全性强于明文 preference，但弱于把所有第三方密钥放在自有服务端代理。
 

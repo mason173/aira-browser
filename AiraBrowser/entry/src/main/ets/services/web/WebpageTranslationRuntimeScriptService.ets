@@ -5,6 +5,7 @@ import {
   WebpageTranslationRuntimeProtocolScriptService
 } from './WebpageTranslationRuntimeProtocolScriptService';
 import { WEBPAGE_TRANSLATION_SITE_RULES_JSON } from './WebpageTranslationSiteRuleCatalog';
+import { buildTranslationObserverScript } from './WebpageTranslationObserverScript';
 
 export class WebpageTranslationRuntimeScriptService {
   private protocolScriptService: WebpageTranslationRuntimeProtocolScriptService =
@@ -30,6 +31,10 @@ export class WebpageTranslationRuntimeScriptService {
     typeof window.${TRANSLATION_RUNTIME_NAME}.startObserver === 'function') {
     return 'already_installed';
   }
+  var previous = window.${TRANSLATION_RUNTIME_NAME};
+  if (previous && previous.installed === true && typeof previous.stopObserver === 'function') {
+    previous.stopObserver();
+  }
   var state = {
     installed: true,
     runtimeVersion: '${TRANSLATION_RUNTIME_VERSION}',
@@ -39,24 +44,12 @@ export class WebpageTranslationRuntimeScriptService {
     translationCache: {},
     cacheNamespace: '',
     displayMode: 'translation_only',
-    pending: {},
+    pending: new Set(),
     loading: {},
     failed: {},
     activeLoadingRunId: 0,
     noopTranslated: {},
     observer: null,
-    visibilityObserver: null,
-    observedLazyBlocks: {},
-    clickListener: null,
-    toggleListener: null,
-    scrollListener: null,
-    loadListener: null,
-    debounceTimer: 0,
-    lastScrollAt: 0,
-    queuedMutationNodes: [],
-    mutationFlushTimer: 0,
-    viewportRefreshTimer: 0,
-    startupScanPasses: 0,
     chunkMeta: {},
     chunkTranslations: {},
     targetLanguage: '',
@@ -557,6 +550,11 @@ export class WebpageTranslationRuntimeScriptService {
     parent.removeChild(wrapper);
     return true;
   }
+  function repairSourceWrapper(element) {
+    if (!element || element.nodeType !== Node.ELEMENT_NODE) return false;
+    var wrapper = closestElement(element, '[data-aira-translation-wrap="true"]');
+    return !!wrapper && isLayoutSensitiveContainer(wrapper.parentElement) && unwrapTranslationWrapper(wrapper);
+  }
   function repairLayoutSensitiveTranslationWrappers(root) {
     var scope = root || document.body || document.documentElement;
     if (!scope || typeof scope.querySelectorAll !== 'function') {
@@ -867,44 +865,6 @@ export class WebpageTranslationRuntimeScriptService {
     result.classList.remove('aira-translation-loading');
     result.classList.remove('aira-translation-failed');
   }
-  function createSvgElement(tag, attrs) {
-    var element = document.createElementNS('http://www.w3.org/2000/svg', tag);
-    Object.keys(attrs || {}).forEach(function (key) {
-      element.setAttribute(key, attrs[key]);
-    });
-    return element;
-  }
-  function createLoadingIndicator() {
-    var svg = createSvgElement('svg', {
-      viewBox: '-20 0 100 100',
-      style: 'display:inline-block;width:1em;height:1em;vertical-align:-0.12em;'
-    });
-    var dots = [
-      { cx: '6', begin: '0.1s', values: '0 15;0 -15;0 15' },
-      { cx: '30', begin: '0.2s', values: '0 10;0 -10;0 10' },
-      { cx: '54', begin: '0.3s', values: '0 5;0 -5;0 5' }
-    ];
-    for (var i = 0; i < dots.length; i++) {
-      var circle = createSvgElement('circle', {
-        fill: 'currentColor',
-        stroke: 'none',
-        cx: dots[i].cx,
-        cy: '50',
-        r: '6'
-      });
-      var animation = createSvgElement('animateTransform', {
-        attributeName: 'transform',
-        dur: '1s',
-        type: 'translate',
-        values: dots[i].values,
-        repeatCount: 'indefinite',
-        begin: dots[i].begin
-      });
-      circle.appendChild(animation);
-      svg.appendChild(circle);
-    }
-    return svg;
-  }
   function styleTransientResultElement(result, sourceElement) {
     styleTranslationResultElement(result, sourceElement, 'bilingual');
     showSourceElement(sourceElement);
@@ -931,8 +891,8 @@ export class WebpageTranslationRuntimeScriptService {
     result.setAttribute('data-aira-loading-run-id', String(runId || ''));
     result.setAttribute('aria-busy', 'true');
     result.setAttribute('role', 'status');
-    result.textContent = '';
-    result.appendChild(createLoadingIndicator());
+    // Progress is animated once in the native panel, not once per paragraph.
+    result.textContent = '…';
     return result;
   }
   function createFailedResultElement(sourceElement, originalText, message, runId) {
@@ -1704,6 +1664,15 @@ export class WebpageTranslationRuntimeScriptService {
         if (!child.parentNode) {
           continue;
         }
+        // Long articles often put every paragraph in a single flat list.
+        // Cull distant blocks before reading text, classifying styles or allocating ids.
+        if (onlyNearViewport && child.nodeType === Node.ELEMENT_NODE &&
+          leafBlockTags[tagNameOf(child)] === true && !isNearViewport(child)) {
+          flush();
+          diagnostics.rejectedByViewport++;
+          walkShadow(child);
+          continue;
+        }
         if (isInlineish(child)) {
           run.push(child);
         } else if (child.nodeType === Node.ELEMENT_NODE) {
@@ -1735,44 +1704,20 @@ export class WebpageTranslationRuntimeScriptService {
         diagnostics.rejectedByElement++;
         return;
       }
-      if (isLeafBlock(element)) {
-        if (typeof element.querySelector === 'function' && element.querySelector('a, button, [role="button"], [role="link"]')) {
-          if (onlyNearViewport && !isNearViewport(element)) {
-            diagnostics.rejectedByViewport++;
-            walkShadow(element);
-            return;
-          }
-          walkMixed(element);
-          walkShadow(element);
-          return;
-        }
-        addBlock(element, visibleTextOfElement(element));
+      if (onlyNearViewport && !isNearViewport(element)) {
+        diagnostics.rejectedByViewport++;
         walkShadow(element);
         return;
       }
-      if (hasBlockChild(element) || hasBrBrSeparator(element)) {
-        if (onlyNearViewport && !isNearViewport(element)) {
-          diagnostics.rejectedByViewport++;
-          walkShadow(element);
-          return;
-        }
+      var leaf = isLeafBlock(element);
+      if ((!leaf && (hasBlockChild(element) || hasBrBrSeparator(element))) ||
+        (typeof element.querySelector === 'function' && element.querySelector('a, button, [role="button"], [role="link"]'))) {
         walkMixed(element);
         walkShadow(element);
         return;
       }
       var text = visibleTextOfElement(element);
-      if (normalizeText(text).length > 0) {
-        if (typeof element.querySelector === 'function' &&
-          element.querySelector('a, button, [role="button"], [role="link"]')) {
-          if (onlyNearViewport && !isNearViewport(element)) {
-            diagnostics.rejectedByViewport++;
-            walkShadow(element);
-            return;
-          }
-          walkMixed(element);
-          walkShadow(element);
-          return;
-        }
+      if (leaf || normalizeText(text).length > 0) {
         addBlock(element, text);
         walkShadow(element);
         return;
@@ -1832,101 +1777,6 @@ export class WebpageTranslationRuntimeScriptService {
     walk(root || document.body || document.documentElement);
     appendSiteRuleBlocks(root || document.body || document.documentElement);
     return blocks;
-  }
-  function markPendingNode(node) {
-    if (!node || !node.parentElement) {
-      return;
-    }
-    var parent = node.parentElement;
-    if (shouldSkipElement(parent) || hasSkippedAncestor(parent) || isChromeContainer(parent) || !isNearViewport(parent)) {
-      return;
-    }
-    var text = normalizeText(node.textContent);
-    if (text.length < 2 || isLikelyChromeText(text, parent)) {
-      return;
-    }
-    var block = closestElement(parent, 'p, h1, h2, h3, h4, h5, h6, li, td, th, dd, dt, blockquote, figcaption, caption') || parent;
-    var id = getBlockId(block);
-    state.pending[id] = true;
-  }
-  function markPendingBlock(element) {
-    if (!element || element.nodeType !== Node.ELEMENT_NODE) {
-      return false;
-    }
-    if (shouldSkipElement(element) || hasSkippedAncestor(element) || isCodePre(element)) {
-      return false;
-    }
-    var id = getBlockId(element);
-    if (state.translated[id] || state.noopTranslated[id] || hasVisibleTranslationResult(element)) {
-      delete state.pending[id];
-      return false;
-    }
-    var text = normalizeText(visibleTextOfElement(element));
-    if (text.length < 2 || isLikelyChromeText(text, element)) {
-      return false;
-    }
-    state.pending[id] = true;
-    return true;
-  }
-  function scanLazyObservationCandidates(root, limit) {
-    if (!state.visibilityObserver) {
-      return 0;
-    }
-    var maxCount = Math.max(20, Number(limit) || 240);
-    var observed = 0;
-    function observeElement(element) {
-      if (!element || element.nodeType !== Node.ELEMENT_NODE || observed >= maxCount) {
-        return;
-      }
-      if (shouldSkipElement(element) || hasSkippedAncestor(element) || isCodePre(element)) {
-        return;
-      }
-      var text = normalizeText(visibleTextOfElement(element));
-      if (text.length < 2 || noLetterPattern.test(text) || isLikelyChromeText(text, element) || isTargetLanguageText(text)) {
-        return;
-      }
-      var id = getBlockId(element);
-      if (state.observedLazyBlocks[id] || state.translated[id] || state.noopTranslated[id] || hasVisibleTranslationResult(element)) {
-        return;
-      }
-      state.observedLazyBlocks[id] = true;
-      try {
-        state.visibilityObserver.observe(element);
-        observed++;
-      } catch (ignoreObserve) {
-      }
-    }
-    function walk(element) {
-      if (!element || element.nodeType !== Node.ELEMENT_NODE || observed >= maxCount) {
-        return;
-      }
-      if (shouldSkipElement(element) || hasSkippedAncestor(element) || isCodePre(element)) {
-        return;
-      }
-      var tag = tagNameOf(element);
-      if (tag === 'iframe') {
-        try {
-          if (element.contentDocument && element.contentDocument.body) {
-            walk(element.contentDocument.body);
-          }
-        } catch (ignoreFrame) {
-        }
-        return;
-      }
-      if (isLeafBlock(element)) {
-        observeElement(element);
-        return;
-      }
-      if (hasBlockChild(element) || hasBrBrSeparator(element)) {
-        for (var childIndex = 0; childIndex < element.children.length && observed < maxCount; childIndex++) {
-          walk(element.children[childIndex]);
-        }
-        return;
-      }
-      observeElement(element);
-    }
-    walk(root || document.body || document.documentElement);
-    return observed;
   }
   function collectTextNodes(root) {
     var results = [];
@@ -2130,6 +1980,7 @@ export class WebpageTranslationRuntimeScriptService {
       items: items,
       chars: chars,
       remaining: remaining,
+      nextIndex: index,
       cachedHitCount: cachedHitCount
     };
   }
@@ -2163,7 +2014,7 @@ export class WebpageTranslationRuntimeScriptService {
       limitNodes: nodeLimit,
       limitChars: charLimit,
       maxItemChars: safeItemLimit,
-      pendingCount: Object.keys(state.pending).length
+      pendingCount: state.pending.size
     };
     var candidates = collectTranslationBlocks(document.body || document.documentElement, diagnostics, { onlyNearViewport: true })
       .filter(function (candidate) {
@@ -2190,12 +2041,12 @@ export class WebpageTranslationRuntimeScriptService {
     return extractViewportBatch(limitNodes, limitChars, 'visible_blocks', 500);
   }
   function extractPendingBatch(limitNodes, limitChars) {
-    var ids = Object.keys(state.pending);
+    var pending = state.pending;
     var nodeLimit = Math.max(1, Number(limitNodes) || 80);
     var charLimit = Math.max(100, Number(limitChars) || 6000);
     var diagnostics = {
       mode: 'pending_batch',
-      totalTextNodes: ids.length,
+      totalTextNodes: pending.size,
       acceptedTextNodes: 0,
       rejectedByElement: 0,
       rejectedByText: 0,
@@ -2211,40 +2062,34 @@ export class WebpageTranslationRuntimeScriptService {
       limitNodes: nodeLimit,
       limitChars: charLimit,
       maxItemChars: 500,
-      pendingCount: ids.length
+      pendingCount: pending.size
     };
-    if (ids.length === 0) {
-      return publishChunkSelection([], 0, 0, 0, diagnostics);
-    }
-    state.pending = {};
-    if (Date.now() - state.lastScrollAt < 180) {
-      for (var deferredIndex = 0; deferredIndex < ids.length; deferredIndex++) {
-        state.pending[ids[deferredIndex]] = true;
-      }
-      scheduleSignal(520);
-      return publishChunkSelection([], 0, 0, 0, diagnostics);
+    if (!pending.size || (state.observer && state.observer.scrolling())) {
+      if (state.observer) state.observer.notify();
+      return JSON.stringify({items: [], diagnostics: diagnostics});
     }
     var candidates = [];
-    for (var index = 0; index < ids.length; index++) {
-      var id = ids[index];
-      var element = state.nodeMap[id];
-      if (!element || element.nodeType !== Node.ELEMENT_NODE || !element.parentNode || isOwnTranslationNode(element)) {
+    var index = 0;
+    var iterator = pending.values();
+    // Limit rejected candidates too, including stale entries from virtual lists.
+    while (index < 96 && candidates.length < nodeLimit) {
+      var next = iterator.next();
+      if (next.done) break;
+      index++;
+      var element = next.value;
+      pending.delete(element);
+      if (element.isConnected === false || !element.parentNode || isOwnTranslationNode(element) ||
+        hasSkippedAncestor(element) || isCodePre(element) || isIgnoredBySiteRule(element)) {
         diagnostics.rejectedByElement++;
         continue;
       }
-      if (state.translated[id] || state.noopTranslated[id] || hasVisibleTranslationResult(element)) {
+      var id = element.__airaTranslationBlockId;
+      if ((id && (state.translated[id] || state.noopTranslated[id])) || hasVisibleTranslationResult(element)) {
         diagnostics.skippedTranslated++;
         continue;
       }
       if (!isNearViewport(element)) {
         diagnostics.rejectedByViewport++;
-        if (state.visibilityObserver && !state.observedLazyBlocks[id]) {
-          state.observedLazyBlocks[id] = true;
-          try {
-            state.visibilityObserver.observe(element);
-          } catch (ignoreObserve) {
-          }
-        }
         continue;
       }
       var text = normalizeText(visibleTextOfElement(element));
@@ -2263,6 +2108,10 @@ export class WebpageTranslationRuntimeScriptService {
       diagnostics.acceptedTextNodes++;
     }
     var taken = takeChunkItems(candidates, nodeLimit, charLimit, 500);
+    if (taken.remaining) {
+      for (var i = taken.nextIndex; i < candidates.length; i++) pending.add(candidates[i].element);
+    }
+    if (state.observer) state.observer.notify();
     return publishChunkSelection(taken.items, taken.chars, taken.remaining, taken.cachedHitCount, diagnostics);
   }
   function parseRuntimeItemsPayload(json) {
@@ -2277,7 +2126,6 @@ export class WebpageTranslationRuntimeScriptService {
     }
   }
   function markLoading(json) {
-    repairLayoutSensitiveTranslationWrappers(document.body || document.documentElement);
     var payload = parseRuntimeItemsPayload(json);
     if (!payload) {
       return 'invalid_payload';
@@ -2292,7 +2140,7 @@ export class WebpageTranslationRuntimeScriptService {
       var item = payload.items[i];
       var id = String(item.id || '');
       var node = state.nodeMap[id];
-      if (!id || !node || !node.parentElement) {
+      if (!id || !node || !node.parentElement || repairSourceWrapper(node)) {
         missingNodeCount++;
         continue;
       }
@@ -2353,7 +2201,6 @@ export class WebpageTranslationRuntimeScriptService {
     });
   }
   function markFailed(json) {
-    repairLayoutSensitiveTranslationWrappers(document.body || document.documentElement);
     var payload = parseRuntimeItemsPayload(json);
     if (!payload) {
       return 'invalid_payload';
@@ -2368,7 +2215,7 @@ export class WebpageTranslationRuntimeScriptService {
       var item = payload.items[i];
       var id = String(item.id || '');
       var node = state.nodeMap[id];
-      if (!id || !node || !node.parentElement) {
+      if (!id || !node || !node.parentElement || repairSourceWrapper(node)) {
         missingNodeCount++;
         delete state.loading[id];
         delete state.failed[id];
@@ -2429,7 +2276,6 @@ export class WebpageTranslationRuntimeScriptService {
     return String(cleared);
   }
   function applyTranslations(json) {
-    repairLayoutSensitiveTranslationWrappers(document.body || document.documentElement);
     var payload;
     try {
       payload = JSON.parse(String(json || '{}'));
@@ -2448,7 +2294,7 @@ export class WebpageTranslationRuntimeScriptService {
     for (var i = 0; i < payload.items.length; i++) {
       var item = payload.items[i];
       var node = state.nodeMap[item.id];
-      if (!node) {
+      if (!node || repairSourceWrapper(node)) {
         missingNodeCount++;
         delete state.loading[item.id];
         delete state.failed[item.id];
@@ -2544,6 +2390,7 @@ export class WebpageTranslationRuntimeScriptService {
     });
   }
   function restoreOriginals() {
+    stopObserver();
     state.displayMode = 'original';
     repairLayoutSensitiveTranslationWrappers(document.body || document.documentElement);
     clearTransientStates();
@@ -2627,6 +2474,7 @@ export class WebpageTranslationRuntimeScriptService {
     return String(shown);
   }
   function clear() {
+    stopObserver();
     clearTransientStates();
     Object.keys(state.originals).forEach(function (id) {
       var node = state.nodeMap[id];
@@ -2644,28 +2492,21 @@ export class WebpageTranslationRuntimeScriptService {
     state.originals = {};
     state.translated = {};
     state.noopTranslated = {};
-    state.pending = {};
+    state.pending.clear();
     state.loading = {};
     state.failed = {};
     state.chunkMeta = {};
     state.chunkTranslations = {};
     state.activeLoadingRunId = 0;
-    state.nextId = 1;
     return 'cleared';
   }
   function configureCache(namespace) {
-    state.cacheNamespace = normalizeText(namespace);
+    var next = normalizeText(namespace);
+    if (state.cacheNamespace === next) return 'cache_configured';
+    state.cacheNamespace = next;
     rememberTargetLanguage(namespace);
     hydrateTranslationCacheFromDom();
     return 'cache_configured';
-  }
-  function scheduleSignal(debounceMs) {
-    if (state.debounceTimer) {
-      clearTimeout(state.debounceTimer);
-    }
-    state.debounceTimer = setTimeout(function () {
-      state.pageSignalVersion++;
-    }, Math.max(200, Number(debounceMs) || 800));
   }
   function isOwnTranslationNode(node) {
     var current = node && node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
@@ -2688,287 +2529,34 @@ export class WebpageTranslationRuntimeScriptService {
     }
     return false;
   }
-  function userIsScrolling() {
-    return Date.now() - state.lastScrollAt < 180;
-  }
-  function queueMutationNode(node) {
-    if (!node || isOwnTranslationNode(node) || state.queuedMutationNodes.length >= 160) {
-      return;
-    }
-    state.queuedMutationNodes.push(node);
-  }
-  function markPendingNodeCheap(node) {
-    if (!node || !node.parentElement || isOwnTranslationNode(node)) {
-      return false;
-    }
-    var parent = node.parentElement;
-    if (shouldSkipElement(parent) || hasSkippedAncestor(parent) || isCodePre(parent)) {
-      return false;
-    }
-    var text = normalizeText(node.textContent);
-    if (text.length < 2 || isLikelyChromeText(text, parent) || isTargetLanguageText(text)) {
-      return false;
-    }
-    var block = closestElement(parent, 'p, h1, h2, h3, h4, h5, h6, li, td, th, dd, dt, blockquote, figcaption, caption') || parent;
-    if (!block || shouldSkipElement(block) || isOwnTranslationNode(block)) {
-      return false;
-    }
-    state.pending[getBlockId(block)] = true;
-    return true;
-  }
-  function scheduleMutationFlush() {
-    if (state.mutationFlushTimer) {
-      return;
-    }
-    state.mutationFlushTimer = setTimeout(function () {
-      state.mutationFlushTimer = 0;
-      if (!state.observer) {
-        state.queuedMutationNodes = [];
-        return;
-      }
-      if (userIsScrolling()) {
-        scheduleMutationFlush();
-        return;
-      }
-      flushQueuedMutations();
-    }, 240);
-  }
-  function flushQueuedMutations() {
-    var nodes = state.queuedMutationNodes;
-    state.queuedMutationNodes = [];
-    var marked = 0;
-    var budget = 48;
-    for (var i = 0; i < nodes.length && budget > 0; i++) {
-      var node = nodes[i];
-      if (!node || isOwnTranslationNode(node)) {
-        continue;
-      }
-      if (node.nodeType === Node.TEXT_NODE) {
-        if (markPendingNodeCheap(node)) {
-          marked++;
-          budget--;
-        }
-        continue;
-      }
-      if (node.nodeType !== Node.ELEMENT_NODE) {
-        continue;
-      }
-      if (node.shadowRoot) {
-        observeDynamicRoot(node.shadowRoot);
-      }
-      var observed = scanLazyObservationCandidates(node, Math.min(24, budget));
-      budget -= Math.max(1, observed);
-      marked += observed;
-    }
-    if (nodes.length > 48) {
-      scheduleMutationFlush();
-    }
-    if (marked > 0) {
-      scheduleSignal(520);
-    }
-  }
-  function scheduleViewportRefresh() {
-    if (state.viewportRefreshTimer) {
-      return;
-    }
-    state.viewportRefreshTimer = setTimeout(function () {
-      state.viewportRefreshTimer = 0;
-      if (!state.observer) {
-        return;
-      }
-      if (userIsScrolling()) {
-        scheduleViewportRefresh();
-        return;
-      }
-      var observed = scanLazyObservationCandidates(document.body || document.documentElement, 80);
-      if (observed > 0) {
-        scheduleSignal(420);
-      }
-    }, 320);
-  }
-  function scheduleIdleWork(work, delayMs) {
-    if (typeof requestIdleCallback === 'function') {
-      requestIdleCallback(function () {
-        work();
-      }, { timeout: Math.max(240, Number(delayMs) || 700) });
-      return;
-    }
-    setTimeout(work, Math.max(80, Number(delayMs) || 180));
-  }
-  function scheduleStartupScan() {
-    scheduleIdleWork(function () {
-      if (!state.observer) {
-        return;
-      }
-      if (userIsScrolling()) {
-        setTimeout(scheduleStartupScan, 280);
-        return;
-      }
-      var observed = scanLazyObservationCandidates(document.body || document.documentElement, 400);
-      state.startupScanPasses++;
-      if (observed >= 400 && state.startupScanPasses < 8) {
-        scheduleStartupScan();
-        return;
-      }
-      attachNestedRoots(document.body || document.documentElement);
-    }, 700);
-  }
+  ${buildTranslationObserverScript()}
   function startObserver(debounceMs) {
     stopObserver();
-    if (!document.body) {
-      return 'missing_body';
-    }
-    state.visibilityObserver = typeof IntersectionObserver === 'function'
-      ? new IntersectionObserver(function (entries) {
-        var marked = 0;
-        for (var i = 0; i < entries.length; i++) {
-          var entry = entries[i];
-          if (entry && entry.isIntersecting && markPendingBlock(entry.target)) {
-            marked++;
-          }
-        }
-        if (marked > 0) {
-          scheduleSignal(debounceMs);
-        }
-      }, { threshold: 0.01, rootMargin: '480px 0px 480px 0px' })
-      : null;
-    state.observer = new MutationObserver(function (mutations) {
-      var queued = 0;
-      for (var i = 0; i < mutations.length; i++) {
-        var mutation = mutations[i];
-        if (mutation.type === 'characterData') {
-          if (!isOwnTranslationNode(mutation.target)) {
-            queueMutationNode(mutation.target);
-            queued++;
-          }
-          continue;
-        }
-        if (mutation.type !== 'childList') {
-          continue;
-        }
-        var added = mutation.addedNodes;
-        for (var j = 0; j < added.length; j++) {
-          var node = added[j];
-          if (isOwnTranslationNode(node)) {
-            continue;
-          }
-          queueMutationNode(node);
-          queued++;
-        }
-      }
-      if (queued > 0) {
-        scheduleMutationFlush();
+    if (!document.body) return 'missing_body';
+    state.observer = createTranslationObserver({
+      pending: state.pending,
+      debounceMs: Math.max(200, Number(debounceMs) || 800),
+      onReady: function () { state.pageSignalVersion++; },
+      canVisit: function (node) {
+        return !shouldSkipElement(node) && !isCodePre(node) && !isIgnoredBySiteRule(node) &&
+          !isOwnTranslationNode(node);
+      },
+      isBlock: function (node) {
+        var tag = tagNameOf(node);
+        return leafBlockTags[tag] === true || (isBlockTag(tag) && !isInlineDisplay(node));
+      },
+      changedBlock: function (node) {
+        var parent = node.parentElement;
+        if (!parent || isOwnTranslationNode(node) || hasSkippedAncestor(parent) || isCodePre(parent)) return null;
+        return closestElement(parent, 'p, h1, h2, h3, h4, h5, h6, li, td, th, dd, dt, blockquote, figcaption, caption') || parent;
       }
     });
-    state.observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-    state.clickListener = function () {
-      scheduleViewportRefresh();
-    };
-    state.toggleListener = function () {
-      scheduleViewportRefresh();
-    };
-    state.scrollListener = function () {
-      state.lastScrollAt = Date.now();
-    };
-    state.loadListener = function (event) {
-      var target = event && event.target;
-      if (!target || tagNameOf(target) !== 'iframe') {
-        return;
-      }
-      try {
-        if (target.contentDocument && target.contentDocument.body) {
-          observeDynamicRoot(target.contentDocument.body);
-        }
-      } catch (ignoreFrame) {
-      }
-      scheduleViewportRefresh();
-    };
-    document.addEventListener('click', state.clickListener, true);
-    document.addEventListener('toggle', state.toggleListener, true);
-    window.addEventListener('scroll', state.scrollListener, { capture: true, passive: true });
-    window.addEventListener('load', state.loadListener, true);
-    scheduleStartupScan();
     return 'observer_started';
   }
   function stopObserver() {
-    if (state.debounceTimer) {
-      clearTimeout(state.debounceTimer);
-      state.debounceTimer = 0;
-    }
-    if (state.mutationFlushTimer) {
-      clearTimeout(state.mutationFlushTimer);
-      state.mutationFlushTimer = 0;
-    }
-    if (state.viewportRefreshTimer) {
-      clearTimeout(state.viewportRefreshTimer);
-      state.viewportRefreshTimer = 0;
-    }
-    state.queuedMutationNodes = [];
-    state.startupScanPasses = 0;
-    if (state.observer) {
-      state.observer.disconnect();
-      state.observer = null;
-    }
-    if (state.visibilityObserver) {
-      state.visibilityObserver.disconnect();
-      state.visibilityObserver = null;
-    }
-    state.observedLazyBlocks = {};
-    if (state.clickListener) {
-      document.removeEventListener('click', state.clickListener, true);
-      state.clickListener = null;
-    }
-    if (state.toggleListener) {
-      document.removeEventListener('toggle', state.toggleListener, true);
-      state.toggleListener = null;
-    }
-    if (state.scrollListener) {
-      window.removeEventListener('scroll', state.scrollListener, true);
-      state.scrollListener = null;
-    }
-    if (state.loadListener) {
-      window.removeEventListener('load', state.loadListener, true);
-      state.loadListener = null;
-    }
+    if (state.observer) state.observer.disconnect();
+    state.observer = null;
     return 'observer_stopped';
-  }
-  function observeDynamicRoot(root) {
-    if (!root || !state.observer) {
-      return;
-    }
-    try {
-      state.observer.observe(root, { childList: true, subtree: true, characterData: true });
-    } catch (ignoreObserve) {
-    }
-    scanLazyObservationCandidates(root, 800);
-  }
-  function attachNestedRoots(root) {
-    if (!root || typeof root.querySelectorAll !== 'function') {
-      return;
-    }
-    var nodes;
-    try {
-      nodes = root.querySelectorAll('*');
-    } catch (ignoreQuery) {
-      return;
-    }
-    var limit = Math.min(nodes.length, 1200);
-    for (var i = 0; i < limit; i++) {
-      var el = nodes[i];
-      if (el.shadowRoot) {
-        observeDynamicRoot(el.shadowRoot);
-        attachNestedRoots(el.shadowRoot);
-      }
-      if (tagNameOf(el) === 'iframe') {
-        try {
-          if (el.contentDocument && el.contentDocument.body) {
-            observeDynamicRoot(el.contentDocument.body);
-            attachNestedRoots(el.contentDocument.body);
-          }
-        } catch (ignoreFrame) {
-        }
-      }
-    }
   }
   function installSpaHooks() {
     if (state.spaHooked) {
@@ -3091,15 +2679,7 @@ export class WebpageTranslationRuntimeScriptService {
     return this.protocolScriptService.buildStopObserverScript();
   }
 
-  buildInstallSpaHooksScript(): string {
-    return this.protocolScriptService.buildInstallSpaHooksScript();
-  }
-
-  buildGetPageSignalVersionScript(): string {
-    return this.protocolScriptService.buildGetPageSignalVersionScript();
-  }
-
-  buildGetRouteSignalVersionScript(): string {
-    return this.protocolScriptService.buildGetRouteSignalVersionScript();
+  buildGetSignalVersionsScript(): string {
+    return this.protocolScriptService.buildGetSignalVersionsScript();
   }
 }

@@ -1,5 +1,8 @@
 import { curves } from '@kit.ArkUI';
-import { BROWSER_THEME_STORAGE_RESOLVED_MODE_KEY } from '../../../core/theme/BrowserThemeStorageKeys';
+import {
+  BROWSER_THEME_STORAGE_FLOATING_SURFACE_KEY,
+  BROWSER_THEME_STORAGE_RESOLVED_MODE_KEY
+} from '../../../core/theme/BrowserThemeStorageKeys';
 import { FloatingGlassMaterialSurface } from './FloatingGlassMaterialSurface';
 import { resolveFloatingGlassMaterialTintForMode } from './FloatingGlassMaterialTokens';
 
@@ -279,7 +282,9 @@ export struct TopFloatingSwipeDismissContainer {
 
 @Component
 export struct TopFloatingSurface {
+  @StorageProp(BROWSER_THEME_STORAGE_FLOATING_SURFACE_KEY) private storedFloatingSurfaceColor: string = '#FFFFFF';
   @StorageProp(BROWSER_THEME_STORAGE_RESOLVED_MODE_KEY) private storedResolvedThemeMode: string = 'light';
+  useSolidBackground: boolean = false;
   heightVp: number = 54;
   radiusVp: number = TOP_FLOATING_DEFAULT_RADIUS;
   paddingLeftVp: number = 0;
@@ -295,8 +300,9 @@ export struct TopFloatingSurface {
         surfaceHeight: this.heightVp,
         surfaceRadius: this.radiusVp,
         tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode),
-        fallbackColor: $r('app.color.browser_bottom_toolbar_glass_background'),
-        backgroundBlurEnabled: true
+        fallbackColor: this.useSolidBackground ? this.storedFloatingSurfaceColor :
+          $r('app.color.browser_bottom_toolbar_glass_background'),
+        backgroundBlurEnabled: !this.useSolidBackground
       }) {
         Row() {
           this.content()

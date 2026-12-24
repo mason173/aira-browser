@@ -32,7 +32,7 @@ export struct WebpageTranslationPanel {
   @StorageProp(BROWSER_THEME_STORAGE_RESOLVED_MODE_KEY) private storedResolvedThemeMode: string = 'light';
   @StorageProp(BROWSER_THEME_STORAGE_SURFACE_BACKGROUND_KEY) private storedSurfaceBackgroundColor: string = '#FFFFFF';
   @StorageProp(BROWSER_THEME_STORAGE_TEXT_PRIMARY_KEY) private storedPrimaryTextColor: string = '#111318';
-  @Prop state: WebpageTranslationPanelState;
+  @Prop @Watch('syncTranslatingTipTimer') state: WebpageTranslationPanelState;
   @State private translatingTipIndex: number = 0;
   private translatingTipTimer: number = 0;
   private logoViewModel: TranslationProviderLogoViewModel = new TranslationProviderLogoViewModel();
@@ -45,7 +45,7 @@ export struct WebpageTranslationPanel {
   onOpenTargetLanguage: () => void = () => {};
 
   aboutToAppear(): void {
-    this.startTranslatingTipTimer();
+    this.syncTranslatingTipTimer();
   }
 
   aboutToDisappear(): void {
@@ -53,7 +53,9 @@ export struct WebpageTranslationPanel {
   }
 
   build() {
+    // This prompt stays on screen while the user scrolls through translated content.
     FloatingPromptCard({
+      useSolidBackground: true,
       title: this.buildTitleText(),
       subtitle: this.buildSubtitleText(),
       loading: this.state.canCancel,
@@ -88,12 +90,14 @@ export struct WebpageTranslationPanel {
   private buildTrailingAction() {
     if (this.state.canCancel) {
       FloatingPromptActionButton({
+        useSolidBackground: true,
         text: resolveAppResourceText($r('app.string.settings_web_translation_cancel')),
         actionEnabled: true,
         onAction: this.onCancel
       })
     } else {
       FloatingPromptMenuButton({
+        useSolidBackground: true,
         text: resolveAppResourceText($r('app.string.webpage_translation_actions')),
         menuContent: () => {
           this.buildMoreMenu()
@@ -363,15 +367,16 @@ export struct WebpageTranslationPanel {
     }
   }
 
-  private startTranslatingTipTimer(): void {
+  private syncTranslatingTipTimer(): void {
+    if (!this.state.canCancel) {
+      this.stopTranslatingTipTimer();
+      this.translatingTipIndex = 0;
+      return;
+    }
     if (this.translatingTipTimer !== 0) {
       return;
     }
     this.translatingTipTimer = setInterval(() => {
-      if (!this.state.canCancel) {
-        this.translatingTipIndex = 0;
-        return;
-      }
       this.translatingTipIndex = this.translatingTipIndex + 1;
     }, 3200);
   }

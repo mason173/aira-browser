@@ -159,6 +159,7 @@ export interface WebpageTranslationCloudDisclosureRequest {
 }
 
 interface WebpageTranslationApplicationShell {
+  documentUpdateDelayMs: () => number;
   readContext: () => WebpageTranslationApplicationContext;
   publishSnapshot: (snapshot: WebpageTranslationApplicationSnapshot) => void;
   showToast: (message: string) => void;
@@ -402,7 +403,14 @@ export class WebpageTranslationCoordinator {
 
   private closeApplicationSurface(): void {
     this.applicationSurfaceVersion += 1;
-    const panel = this.closePanel(this.applicationSnapshot.panel);
+    const current = this.applicationSnapshot.panel;
+    const panel = this.closePanel(current);
+    if (current.canCancel) {
+      const controller = this.runtimeLifecyclePort.resolveController(this.applicationSnapshot.origin.tabId);
+      if (controller !== undefined) {
+        void this.clearTransientTranslationStates(controller);
+      }
+    }
     this.transientSurfaceCoordinator.reset('translation_target_language');
     this.publishApplicationSnapshot(
       panel,
@@ -840,7 +848,13 @@ export class WebpageTranslationCoordinator {
       canCancel: true
     });
     try {
+      if (!await this.waitForDocumentIdle(taskGeneration)) {
+        return;
+      }
       await this.runtimeBridge.configureCache(controller, initialRuntimeCacheNamespace);
+      if (!await this.waitForDocumentIdle(taskGeneration)) {
+        return;
+      }
       hilog.info(WEBPAGE_TRANSLATION_LOG_DOMAIN, WEBPAGE_TRANSLATION_LOG_TAG, 'extract initial visible batch start');
       const extraction = await this.runtimeBridge.extractVisibleBatch(
         controller,
@@ -888,6 +902,9 @@ export class WebpageTranslationCoordinator {
       const effectiveSettings = this.buildSettingsWithTargetLanguage(settings, sourcePolicyDecision.targetLanguage);
       const runtimeCacheNamespace = this.cacheCoordinator.buildRuntimeCacheNamespace(provider, effectiveSettings, sourceLanguage);
       await this.runtimeBridge.configureCache(controller, runtimeCacheNamespace);
+      if (this.isStale(taskGeneration)) {
+        return;
+      }
       onState({
         visible: true,
         status: 'translating',
@@ -1466,6 +1483,21 @@ export class WebpageTranslationCoordinator {
     };
   }
 
+  // Use the existing scroll timestamps at work boundaries. No translation
+  // callback or panel state update runs for individual scroll events.
+  private async waitForDocumentIdle(taskGeneration: number): Promise<boolean> {
+    while (!this.isStale(taskGeneration)) {
+      const delay = this.applicationShell.documentUpdateDelayMs();
+      if (delay <= 0) {
+        return true;
+      }
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, delay);
+      });
+    }
+    return false;
+  }
+
   private isStale(taskGeneration: number): boolean {
     return this.sessionCoordinator.isStale(taskGeneration);
   }
@@ -1687,6 +1719,9 @@ export class WebpageTranslationCoordinator {
       return;
     }
     try {
+      if (this.applicationShell.documentUpdateDelayMs() > 0) {
+        return;
+      }
       const signalChange = await this.lifecycleCoordinator.readSignalChange(controller, this.runtimeBridge);
       if (signalChange.routeChanged) {
         await this.translateCurrentPage(controller, settings, onState);
@@ -1714,12 +1749,14 @@ export class WebpageTranslationCoordinator {
       }
       const provider = session.provider;
       const effectiveSettings = session.settings;
-      await this.runtimeBridge.configureCache(controller, session.runtimeCacheNamespace);
       const cacheContext = session.cacheContext;
       const hydratedItems = await this.cacheCoordinator.hydrateItems(
         this.prioritizeItemsForTranslation(extraction.items).slice(0, CLOUD_TRANSLATION_DYNAMIC_PENDING_NODE_LIMIT),
         cacheContext
       );
+      if (!await this.waitForDocumentIdle(taskGeneration)) {
+        return;
+      }
       this.sessionCoordinator.addSessionProgress(hydratedItems.length, 0, 0, 0, 0);
       const cachePipeline = this.cacheCoordinator.buildCachePipeline(hydratedItems);
       this.sessionCoordinator.logSessionEvent(
@@ -1771,13 +1808,23 @@ export class WebpageTranslationCoordinator {
           ));
         }
       }
+      if (this.isStale(taskGeneration)) {
+        return;
+      }
       const uncachedItems = cachePipeline.missedSourceItems;
       if (uncachedItems.length === 0) {
         this.sessionCoordinator.updateSessionStatus('translated');
         return;
       }
       const loadingRunId = this.nextLoadingRunId();
+      if (!await this.waitForDocumentIdle(taskGeneration)) {
+        return;
+      }
       await this.markItemsLoading(controller, uncachedItems, loadingRunId);
+      if (this.isStale(taskGeneration)) {
+        await this.clearItemsLoading(controller, uncachedItems, loadingRunId);
+        return;
+      }
       let translations: WebpageTranslationApplyItem[] = [];
       this.sessionCoordinator.addSessionProgress(
         0,
@@ -1794,6 +1841,10 @@ export class WebpageTranslationCoordinator {
           effectiveSettings.preferences.preferredTargetLanguage
         );
       } catch (error) {
+        if (!await this.waitForDocumentIdle(taskGeneration)) {
+          await this.clearItemsLoading(controller, uncachedItems, loadingRunId);
+          return;
+        }
         this.sessionCoordinator.logSessionEvent(
           'provider_request_failed',
           uncachedItems.length,
@@ -1809,9 +1860,12 @@ export class WebpageTranslationCoordinator {
         await this.clearItemsLoading(controller, uncachedItems, loadingRunId);
         return;
       }
-      await this.cacheCoordinator.storeTranslations(uncachedItems, translations, cacheContext);
       let applyResult: WebpageTranslationApplyResult;
       try {
+        await this.cacheCoordinator.storeTranslations(uncachedItems, translations, cacheContext);
+        if (!await this.waitForDocumentIdle(taskGeneration)) {
+          return;
+        }
         applyResult = await this.runtimeBridge.applyTranslations(controller, translations);
       } finally {
         await this.clearItemsLoading(controller, uncachedItems, loadingRunId);
@@ -1911,18 +1965,8 @@ export class WebpageTranslationCoordinator {
       if (index > 0) {
         await this.requestCoordinator.delayBetweenTranslationBatches(provider);
       }
-      if (this.isStale(taskGeneration)) {
-        return {
-          appliedCount: appliedTotal,
-          appliedChars: appliedChars,
-          attemptedCount: attemptedCount,
-          attemptedChars: attemptedChars,
-          requestedCount: requestedCount,
-          requestedChars: requestedChars,
-          cacheHitCount: cacheHitCount,
-          stoppedAfterProviderFailure: false,
-          hasMore: index < batches.length - 1
-        };
+      if (!await this.waitForDocumentIdle(taskGeneration)) {
+        break;
       }
       const batch = batches[index];
       requestedCount += batch.items.length;
@@ -1945,6 +1989,10 @@ export class WebpageTranslationCoordinator {
       let translations: WebpageTranslationApplyItem[] = [];
       const loadingRunId = this.nextLoadingRunId();
       await this.markItemsLoading(controller, batch.items, loadingRunId);
+      if (this.isStale(taskGeneration)) {
+        await this.clearItemsLoading(controller, batch.items, loadingRunId);
+        break;
+      }
       try {
         translations = await this.requestCoordinator.translateBatch(
           provider,
@@ -1953,6 +2001,10 @@ export class WebpageTranslationCoordinator {
           settings.preferences.preferredTargetLanguage
         );
       } catch (error) {
+        if (!await this.waitForDocumentIdle(taskGeneration)) {
+          await this.clearItemsLoading(controller, batch.items, loadingRunId);
+          break;
+        }
         this.sessionCoordinator.logSessionEvent(
           'provider_request_failed',
           batch.items.length,
@@ -1996,7 +2048,7 @@ export class WebpageTranslationCoordinator {
         this.buildTranslationBatchSample(translations)
       );
       await this.cacheCoordinator.storeTranslations(batch.items, translations, cacheContext);
-      if (this.isStale(taskGeneration)) {
+      if (!await this.waitForDocumentIdle(taskGeneration)) {
         await this.clearItemsLoading(controller, batch.items, loadingRunId);
         return {
           appliedCount: appliedTotal,
@@ -2239,6 +2291,9 @@ export class WebpageTranslationCoordinator {
         break;
       }
       await this.requestCoordinator.delayBetweenTranslationBatches(provider);
+      if (!await this.waitForDocumentIdle(taskGeneration)) {
+        break;
+      }
       const nextExtraction = await this.runtimeBridge.extractPageQueue(
         controller,
         this.requestCoordinator.resolveInitialNodeLimit(provider),
@@ -2284,7 +2339,7 @@ export class WebpageTranslationCoordinator {
     taskGeneration: number
   ): Promise<WebpageTranslationCachedApplySummary> {
     const items = cachePipeline.sourceItems;
-    if (cachePipeline.cachedApplyItems.length === 0) {
+    if (cachePipeline.cachedApplyItems.length === 0 || !await this.waitForDocumentIdle(taskGeneration)) {
       return {
         appliedCount: 0,
         appliedChars: 0,

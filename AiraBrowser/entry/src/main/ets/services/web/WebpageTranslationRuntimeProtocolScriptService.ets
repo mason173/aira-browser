@@ -1,76 +1,78 @@
 export const TRANSLATION_RUNTIME_NAME: string = '__aira_translation__';
-export const TRANSLATION_RUNTIME_VERSION: string = 'wrapper_cache_v22_interactive_links';
+export const TRANSLATION_RUNTIME_VERSION: string = 'wrapper_cache_v23_scroll_idle';
+export const TRANSLATION_RUNTIME_MISSING: string = 'not_installed';
 
 export class WebpageTranslationRuntimeProtocolScriptService {
+  // The controller survives navigation. Check the receiving document in the same JS turn as the command.
+  private command(expression: string): string {
+    return `(r => r?.installed === true && r.runtimeVersion === '${TRANSLATION_RUNTIME_VERSION}' ? (${expression}) : '${TRANSLATION_RUNTIME_MISSING}')(window.${TRANSLATION_RUNTIME_NAME})`;
+  }
+
   buildExtractVisibleBatchScript(limitNodes: number, limitChars: number): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.extractVisibleBatch?.(${limitNodes}, ${limitChars}) || ''`;
+    return this.command(`r.extractVisibleBatch?.(${limitNodes}, ${limitChars}) || ''`);
   }
 
   buildExtractPageQueueScript(limitNodes: number, limitChars: number, maxItemChars: number): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.extractPageQueue?.(${limitNodes}, ${limitChars}, ${maxItemChars}) || ''`;
+    return this.command(`r.extractPageQueue?.(${limitNodes}, ${limitChars}, ${maxItemChars}) || ''`);
   }
 
   buildExtractPendingBatchScript(limitNodes: number, limitChars: number): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.extractPendingBatch?.(${limitNodes}, ${limitChars}) || ''`;
+    return this.command(`r.extractPendingBatch?.(${limitNodes}, ${limitChars}) || ''`);
   }
 
   buildApplyTranslationsScript(payloadJson: string): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.applyTranslations?.(${JSON.stringify(payloadJson)}) || 'not_installed'`;
+    return this.command(`r.applyTranslations?.(${JSON.stringify(payloadJson)})`);
   }
 
   buildMarkLoadingScript(payloadJson: string): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.markLoading?.(${JSON.stringify(payloadJson)}) || 'not_installed'`;
+    return this.command(`r.markLoading?.(${JSON.stringify(payloadJson)})`);
   }
 
   buildClearLoadingScript(payloadJson: string): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.clearLoading?.(${JSON.stringify(payloadJson)}) || 'not_installed'`;
+    return this.command(`r.clearLoading?.(${JSON.stringify(payloadJson)})`);
   }
 
   buildMarkFailedScript(payloadJson: string): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.markFailed?.(${JSON.stringify(payloadJson)}) || 'not_installed'`;
+    return this.command(`r.markFailed?.(${JSON.stringify(payloadJson)})`);
   }
 
   buildClearTransientStatesScript(): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.clearTransientStates?.() || 'not_installed'`;
+    return this.command('r.clearTransientStates?.()');
   }
 
   buildConfigureCacheScript(namespace: string): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.configureCache?.(${JSON.stringify(namespace)}) || 'not_installed'`;
+    return this.command(`r.configureCache?.(${JSON.stringify(namespace)})`);
   }
 
   buildRestoreOriginalsScript(): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.restoreOriginals?.() || 'not_installed'`;
+    return this.command('r.restoreOriginals?.()');
   }
 
   buildShowBilingualTranslationsScript(): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.showBilingualTranslations?.() || 'not_installed'`;
+    return this.command('r.showBilingualTranslations?.()');
   }
 
   buildShowTranslationOnlyScript(): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.showTranslationOnly?.() || 'not_installed'`;
+    return this.command('r.showTranslationOnly?.()');
   }
 
   buildClearScript(): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.clear?.() || 'not_installed'`;
+    return this.command('r.clear?.()');
   }
 
   buildStartObserverScript(debounceMs: number): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.startObserver?.(${debounceMs}) || 'not_installed'`;
+    return this.command(`r.installSpaHooks(), r.startObserver(${debounceMs}) === 'observer_started' ? ${this.signals()} : ''`);
   }
 
   buildStopObserverScript(): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.stopObserver?.() || 'not_installed'`;
+    return this.command('r.stopObserver?.()');
   }
 
-  buildInstallSpaHooksScript(): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.installSpaHooks?.() || 'not_installed'`;
+  buildGetSignalVersionsScript(): string {
+    return this.command(this.signals());
   }
 
-  buildGetPageSignalVersionScript(): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.getPageSignalVersion?.() || '0'`;
-  }
-
-  buildGetRouteSignalVersionScript(): string {
-    return `window.${TRANSLATION_RUNTIME_NAME}?.getRouteSignalVersion?.() || '0'`;
+  private signals(): string {
+    return "r.getRouteSignalVersion() + '|' + r.getPageSignalVersion()";
   }
 }

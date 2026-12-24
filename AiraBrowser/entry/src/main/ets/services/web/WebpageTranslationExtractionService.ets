@@ -1,5 +1,6 @@
 import { webview } from '@kit.ArkWeb';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { TRANSLATION_RUNTIME_MISSING } from './WebpageTranslationRuntimeProtocolScriptService';
 import { WebpageTranslationRuntimeScriptService } from './WebpageTranslationRuntimeScriptService';
 import {
   WebpageTranslationApplyItem,
@@ -7,6 +8,7 @@ import {
   WebpageTranslationExtractionDiagnostics,
   WebpageTranslationExtractionResult,
   WebpageTranslationRuntimeMutationResult,
+  WebpageTranslationRuntimeSignals,
   WebpageTranslationTextItem
 } from './WebpageTranslationRuntimeModels';
 
@@ -38,15 +40,15 @@ interface RawWebpageTranslationRuntimeMutationResult {
 export class WebpageTranslationExtractionService {
   private runtimeScriptService: WebpageTranslationRuntimeScriptService = new WebpageTranslationRuntimeScriptService();
 
-  async install(controller: webview.WebviewController): Promise<void> {
-    const rawResult = await controller.runJavaScript(this.runtimeScriptService.buildInstallScript());
-    const result = this.normalizeJavaScriptResult(rawResult);
-    hilog.info(
-      WEBPAGE_TRANSLATION_LOG_DOMAIN,
-      WEBPAGE_TRANSLATION_LOG_TAG,
-      'runtime install result=%{public}s',
-      result
-    );
+  // Only a fresh request may bootstrap the runtime. Never replay a pending mutation, observer or poll
+  // in a different document after navigation, or retry a command whose result is uncertain.
+  private async runInitialCommand(controller: webview.WebviewController, command: string): Promise<string> {
+    const result = this.normalizeJavaScriptResult(await controller.runJavaScript(command));
+    if (result !== TRANSLATION_RUNTIME_MISSING) {
+      return result;
+    }
+    const script = `${this.runtimeScriptService.buildInstallScript()}\n${command}`;
+    return this.normalizeJavaScriptResult(await controller.runJavaScript(script));
   }
 
   async extractVisibleBatch(
@@ -54,11 +56,10 @@ export class WebpageTranslationExtractionService {
     limitNodes: number = 80,
     limitChars: number = 6000
   ): Promise<WebpageTranslationExtractionResult> {
-    await this.install(controller);
-    const rawResult = await controller.runJavaScript(
+    const result = await this.runInitialCommand(
+      controller,
       this.runtimeScriptService.buildExtractVisibleBatchScript(limitNodes, limitChars)
     );
-    const result = this.normalizeJavaScriptResult(rawResult);
     hilog.info(
       WEBPAGE_TRANSLATION_LOG_DOMAIN,
       WEBPAGE_TRANSLATION_LOG_TAG,
@@ -77,7 +78,6 @@ export class WebpageTranslationExtractionService {
     limitChars: number = 24000,
     maxItemChars: number = 900
   ): Promise<WebpageTranslationExtractionResult> {
-    await this.install(controller);
     const rawResult = await controller.runJavaScript(
       this.runtimeScriptService.buildExtractPageQueueScript(limitNodes, limitChars, maxItemChars)
     );
@@ -98,8 +98,7 @@ export class WebpageTranslationExtractionService {
     controller: webview.WebviewController,
     namespace: string
   ): Promise<void> {
-    await this.install(controller);
-    await controller.runJavaScript(this.runtimeScriptService.buildConfigureCacheScript(namespace));
+    await this.runInitialCommand(controller, this.runtimeScriptService.buildConfigureCacheScript(namespace));
   }
 
   async extractPendingBatch(
@@ -107,7 +106,6 @@ export class WebpageTranslationExtractionService {
     limitNodes: number = 40,
     limitChars: number = 3000
   ): Promise<WebpageTranslationExtractionResult> {
-    await this.install(controller);
     const rawResult = await controller.runJavaScript(
       this.runtimeScriptService.buildExtractPendingBatchScript(limitNodes, limitChars)
     );
@@ -163,7 +161,6 @@ export class WebpageTranslationExtractionService {
     if (items.length === 0) {
       return this.createEmptyMutationResult();
     }
-    await this.install(controller);
     const payload = JSON.stringify({ runId: runId, items: this.buildRuntimeItemsPayload(items) });
     const rawResult = await controller.runJavaScript(this.runtimeScriptService.buildMarkLoadingScript(payload));
     const result = this.normalizeJavaScriptResult(rawResult);
@@ -185,7 +182,6 @@ export class WebpageTranslationExtractionService {
     if (items.length === 0) {
       return this.createEmptyMutationResult();
     }
-    await this.install(controller);
     const payload = JSON.stringify({
       runId: runId === undefined ? '' : runId,
       items: this.buildRuntimeItemsPayload(items)
@@ -211,7 +207,6 @@ export class WebpageTranslationExtractionService {
     if (items.length === 0) {
       return this.createEmptyMutationResult();
     }
-    await this.install(controller);
     const payload = JSON.stringify({
       runId: runId === undefined ? '' : runId,
       message: message,
@@ -230,7 +225,6 @@ export class WebpageTranslationExtractionService {
   }
 
   async clearTransientStates(controller: webview.WebviewController): Promise<number> {
-    await this.install(controller);
     const rawResult = await controller.runJavaScript(this.runtimeScriptService.buildClearTransientStatesScript());
     const cleared = Number(this.normalizeJavaScriptResult(rawResult));
     return Number.isFinite(cleared) && cleared > 0 ? Math.floor(cleared) : 0;
@@ -243,14 +237,12 @@ export class WebpageTranslationExtractionService {
   }
 
   async showBilingualTranslations(controller: webview.WebviewController): Promise<number> {
-    await this.install(controller);
     const rawResult = await controller.runJavaScript(this.runtimeScriptService.buildShowBilingualTranslationsScript());
     const shown = Number(this.normalizeJavaScriptResult(rawResult));
     return Number.isFinite(shown) && shown > 0 ? Math.floor(shown) : 0;
   }
 
   async showTranslationOnly(controller: webview.WebviewController): Promise<number> {
-    await this.install(controller);
     const rawResult = await controller.runJavaScript(this.runtimeScriptService.buildShowTranslationOnlyScript());
     const shown = Number(this.normalizeJavaScriptResult(rawResult));
     return Number.isFinite(shown) && shown > 0 ? Math.floor(shown) : 0;
@@ -260,26 +252,31 @@ export class WebpageTranslationExtractionService {
     await controller.runJavaScript(this.runtimeScriptService.buildClearScript());
   }
 
-  async startDynamicTracking(controller: webview.WebviewController, debounceMs: number = 800): Promise<void> {
-    await this.install(controller);
-    await controller.runJavaScript(this.runtimeScriptService.buildInstallSpaHooksScript());
-    await controller.runJavaScript(this.runtimeScriptService.buildStartObserverScript(debounceMs));
+  async startDynamicTracking(
+    controller: webview.WebviewController,
+    debounceMs: number = 800
+  ): Promise<WebpageTranslationRuntimeSignals | undefined> {
+    return this.readSignals(controller, this.runtimeScriptService.buildStartObserverScript(debounceMs));
   }
 
   async stopDynamicTracking(controller: webview.WebviewController): Promise<void> {
     await controller.runJavaScript(this.runtimeScriptService.buildStopObserverScript());
   }
 
-  async getPageSignalVersion(controller: webview.WebviewController): Promise<string> {
-    await this.install(controller);
-    const rawResult = await controller.runJavaScript(this.runtimeScriptService.buildGetPageSignalVersionScript());
-    return this.normalizeJavaScriptResult(rawResult);
+  async getSignalVersions(controller: webview.WebviewController): Promise<WebpageTranslationRuntimeSignals | undefined> {
+    return this.readSignals(controller, this.runtimeScriptService.buildGetSignalVersionsScript());
   }
 
-  async getRouteSignalVersion(controller: webview.WebviewController): Promise<string> {
-    await this.install(controller);
-    const rawResult = await controller.runJavaScript(this.runtimeScriptService.buildGetRouteSignalVersionScript());
-    return this.normalizeJavaScriptResult(rawResult);
+  private async readSignals(
+    controller: webview.WebviewController,
+    script: string
+  ): Promise<WebpageTranslationRuntimeSignals | undefined> {
+    const value = this.normalizeJavaScriptResult(await controller.runJavaScript(script));
+    const match = /^([0-9]+)\|([0-9]+)$/.exec(value);
+    if (match === null) {
+      return undefined;
+    }
+    return { route: match[1], page: match[2] };
   }
 
   private normalizeJavaScriptResult(rawResult: Object | string | number | boolean | undefined): string {

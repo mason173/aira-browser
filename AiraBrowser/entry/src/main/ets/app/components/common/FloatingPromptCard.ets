@@ -1,5 +1,6 @@
 import {
   BROWSER_THEME_STORAGE_ACCENT_KEY,
+  BROWSER_THEME_STORAGE_CONTROL_BACKGROUND_KEY,
   BROWSER_THEME_STORAGE_PRESSED_BACKGROUND_KEY,
   BROWSER_THEME_STORAGE_RESOLVED_MODE_KEY,
   BROWSER_THEME_STORAGE_TEXT_PRIMARY_KEY,
@@ -25,6 +26,7 @@ export const FLOATING_PROMPT_CARD_ANIMATION_MS: number = 520;
 
 @Component
 export struct FloatingPromptCard {
+  useSolidBackground: boolean = false;
   @StorageProp(BROWSER_THEME_STORAGE_ACCENT_KEY) private storedAccentColor: string = '#0A59F7';
   @StorageProp(BROWSER_THEME_STORAGE_PRESSED_BACKGROUND_KEY) private storedPressedBackgroundColor: string = '#DDE4EC';
   @StorageProp(BROWSER_THEME_STORAGE_TEXT_PRIMARY_KEY) private storedPrimaryTextColor: string = '#111318';
@@ -39,6 +41,7 @@ export struct FloatingPromptCard {
 
   build() {
     TopFloatingSurface({
+      useSolidBackground: this.useSolidBackground,
       heightVp: FLOATING_PROMPT_CARD_HEIGHT,
       paddingLeftVp: 12,
       paddingRightVp: 10,
@@ -117,6 +120,8 @@ export struct FloatingPromptCard {
 
 @Component
 export struct FloatingPromptActionButton {
+  useSolidBackground: boolean = false;
+  @StorageProp(BROWSER_THEME_STORAGE_CONTROL_BACKGROUND_KEY) private storedControlBackgroundColor: string = '#ECEDEF';
   @StorageProp(BROWSER_THEME_STORAGE_ACCENT_KEY) private storedAccentColor: string = '#0A59F7';
   @StorageProp(BROWSER_THEME_STORAGE_RESOLVED_MODE_KEY) private storedResolvedThemeMode: string = 'light';
   @Prop text: string = '';
@@ -130,8 +135,9 @@ export struct FloatingPromptActionButton {
         surfaceHeight: FLOATING_PROMPT_CARD_ACTION_HEIGHT,
         surfaceRadius: FLOATING_PROMPT_CARD_ACTION_HEIGHT / 2,
         tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode),
-        fallbackColor: $r('app.color.browser_bottom_toolbar_glass_background'),
-        backgroundBlurEnabled: true
+        fallbackColor: this.useSolidBackground ? this.storedControlBackgroundColor :
+          $r('app.color.browser_bottom_toolbar_glass_background'),
+        backgroundBlurEnabled: !this.useSolidBackground
       }) {
         Button(this.text)
           .width('100%')
@@ -159,6 +165,8 @@ export struct FloatingPromptActionButton {
 
 @Component
 export struct FloatingPromptMenuButton {
+  useSolidBackground: boolean = false;
+  @StorageProp(BROWSER_THEME_STORAGE_CONTROL_BACKGROUND_KEY) private storedControlBackgroundColor: string = '#ECEDEF';
   @StorageProp(BROWSER_THEME_STORAGE_ACCENT_KEY) private storedAccentColor: string = '#0A59F7';
   @StorageProp(BROWSER_THEME_STORAGE_RESOLVED_MODE_KEY) private storedResolvedThemeMode: string = 'light';
   @Prop text: string = '';
@@ -171,8 +179,9 @@ export struct FloatingPromptMenuButton {
         surfaceHeight: FLOATING_PROMPT_CARD_ACTION_HEIGHT,
         surfaceRadius: FLOATING_PROMPT_CARD_ACTION_HEIGHT / 2,
         tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode),
-        fallbackColor: $r('app.color.browser_bottom_toolbar_glass_background'),
-        backgroundBlurEnabled: true
+        fallbackColor: this.useSolidBackground ? this.storedControlBackgroundColor :
+          $r('app.color.browser_bottom_toolbar_glass_background'),
+        backgroundBlurEnabled: !this.useSolidBackground
       }) {
         Button(this.text)
           .width('100%')

@@ -644,6 +644,10 @@ AIRA_NODE_BIN="${NODE_BIN}" "${REPO_ROOT}/scripts/check-aira-downloads.sh"
   "${REPO_ROOT}/scripts/check-aira-adblock-cosmetic-discovery.cjs" \
   "${REPO_ROOT}/scripts/check-aira-adblock-popup.cjs" \
   "${REPO_ROOT}/scripts/check-aira-adblock-subscriptions.cjs"
+"${NODE_BIN}" --test "${REPO_ROOT}/scripts/check-aira-translation-bridge.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-translation-panel.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-translation-scheduling.cjs" \
+  "${REPO_ROOT}/scripts/check-aira-translation-scroll.cjs"
 "${NODE_BIN}" --test "${REPO_ROOT}/scripts/check-aira-window-open-concurrency.cjs" \
   "${REPO_ROOT}/scripts/check-aira-popup-permission.cjs" \
   "${REPO_ROOT}/scripts/check-aira-site-popup-permission.cjs"

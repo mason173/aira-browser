@@ -4,6 +4,7 @@ import {
   WebpageTranslationApplyResult,
   WebpageTranslationExtractionResult,
   WebpageTranslationRuntimeMutationResult,
+  WebpageTranslationRuntimeSignals,
   WebpageTranslationTextItem
 } from './WebpageTranslationRuntimeModels';
 import { WebpageTranslationExtractionService } from './WebpageTranslationExtractionService';
@@ -92,19 +93,15 @@ export class WebpageTranslationRuntimeBridge {
     await this.executor.clear(controller);
   }
 
-  async startDynamicTracking(controller: webview.WebviewController): Promise<void> {
-    await this.executor.startDynamicTracking(controller);
+  async startDynamicTracking(controller: webview.WebviewController): Promise<WebpageTranslationRuntimeSignals | undefined> {
+    return this.executor.startDynamicTracking(controller);
   }
 
   async stopDynamicTracking(controller: webview.WebviewController): Promise<void> {
     await this.executor.stopDynamicTracking(controller);
   }
 
-  async getPageSignalVersion(controller: webview.WebviewController): Promise<string> {
-    return this.executor.getPageSignalVersion(controller);
-  }
-
-  async getRouteSignalVersion(controller: webview.WebviewController): Promise<string> {
-    return this.executor.getRouteSignalVersion(controller);
+  async getSignalVersions(controller: webview.WebviewController): Promise<WebpageTranslationRuntimeSignals | undefined> {
+    return this.executor.getSignalVersions(controller);
   }
 }

@@ -1,3 +1,8 @@
+export interface WebpageTranslationRuntimeSignals {
+  page: string;
+  route: string;
+}
+
 export interface WebpageTranslationTextItem {
   id: string;
   text: string;
