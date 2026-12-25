@@ -1,7 +1,4 @@
-import {
-  BROWSER_THEME_STORAGE_RESOLVED_MODE_KEY,
-  BROWSER_THEME_STORAGE_TEXT_PRIMARY_KEY
-} from '../../../core/theme/BrowserThemeStorageKeys';
+import { BROWSER_THEME_STORAGE_RESOLVED_MODE_KEY } from '../../../core/theme/BrowserThemeStorageKeys';
 import { BrowserFloatingGlassMaterialSurface } from './BrowserFloatingGlassMaterialSurface';
 import { resolveBrowserFloatingGlassMaterialTintForMode } from './BrowserFloatingGlassMaterialTokens';
 
@@ -12,7 +9,6 @@ const HOME_SETTINGS_ACTION_BUTTON_HEIGHT: number = 32;
 @Component
 export struct HomeSettingsActionRow {
   @StorageProp(BROWSER_THEME_STORAGE_RESOLVED_MODE_KEY) private storedResolvedThemeMode: string = 'light';
-  @StorageProp(BROWSER_THEME_STORAGE_TEXT_PRIMARY_KEY) private storedPrimaryTextColor: string = '#111318';
   @Prop contentWidth: number = 1;
 
   onOpenSettings: () => void = () => {};
@@ -20,18 +16,23 @@ export struct HomeSettingsActionRow {
   build() {
     Row() {
       Button() {
-        BrowserFloatingGlassMaterialSurface({
-          materialEnabled: true,
-          surfaceWidth: HOME_SETTINGS_ACTION_BUTTON_WIDTH,
-          surfaceHeight: HOME_SETTINGS_ACTION_BUTTON_HEIGHT,
-          surfaceRadius: HOME_SETTINGS_ACTION_BUTTON_HEIGHT / 2,
-          tintColor: resolveBrowserFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode)
-        }) {
-          Text($r('app.string.bottom_panel_action_settings'))
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('sys.color.font_primary'))
+        // Keep the material's TabBar out of hit testing so Button and the Home Scroll own gestures.
+        Stack() {
+          BrowserFloatingGlassMaterialSurface({
+            materialEnabled: true,
+            surfaceWidth: HOME_SETTINGS_ACTION_BUTTON_WIDTH,
+            surfaceHeight: HOME_SETTINGS_ACTION_BUTTON_HEIGHT,
+            surfaceRadius: HOME_SETTINGS_ACTION_BUTTON_HEIGHT / 2,
+            tintColor: resolveBrowserFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode)
+          }) {
+            Text($r('app.string.bottom_panel_action_settings'))
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('sys.color.font_primary'))
+          }
         }
+        .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
+        .accessibilityLevel('no-hide-descendants')
       }
         .width(HOME_SETTINGS_ACTION_BUTTON_WIDTH)
         .height(HOME_SETTINGS_ACTION_BUTTON_HEIGHT)
@@ -40,6 +41,7 @@ export struct HomeSettingsActionRow {
         .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
         .borderRadius(HOME_SETTINGS_ACTION_BUTTON_HEIGHT / 2)
         .stateEffect(true)
+        .accessibilityText($r('app.string.home_settings_title'))
         .onClick(() => {
           this.onOpenSettings();
         })

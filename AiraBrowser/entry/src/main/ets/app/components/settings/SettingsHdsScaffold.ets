@@ -280,13 +280,13 @@ export struct SettingsHdsScaffold {
         materialEnabled: true,
         fallbackColor: this.headerButtonBackground
       }) {
-        Button() {
-          AiraIcon({
-            airaIconId: 'browser.toolbar.back',
-            iconSize: SETTINGS_TITLE_BAR_ACTION_ICON_SIZE,
-            iconColor: this.resolveTitleActionIconColor()
-          })
-        }
+        AiraIcon({
+          airaIconId: 'browser.toolbar.back',
+          iconSize: SETTINGS_TITLE_BAR_ACTION_ICON_SIZE,
+          iconColor: this.resolveTitleActionIconColor()
+        })
+      }
+      Button()
         .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
         .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
         .type(ButtonType.Normal)
@@ -297,7 +297,6 @@ export struct SettingsHdsScaffold {
         .onClick(() => {
           this.onBack();
         })
-      }
     }
     .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
     .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
@@ -389,13 +388,13 @@ export struct SettingsHdsScaffold {
         materialEnabled: true,
         fallbackColor: this.headerButtonBackground
       }) {
-        Button() {
-          AiraIcon({
-            airaIconId: 'browser.toolbar.more',
-            iconSize: SETTINGS_TITLE_BAR_ACTION_ICON_SIZE,
-            iconColor: this.resolveTitleActionIconColor()
-          })
-        }
+        AiraIcon({
+          airaIconId: 'browser.toolbar.more',
+          iconSize: SETTINGS_TITLE_BAR_ACTION_ICON_SIZE,
+          iconColor: this.resolveTitleActionIconColor()
+        })
+      }
+      Button()
         .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
         .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
         .type(ButtonType.Normal)
@@ -404,7 +403,6 @@ export struct SettingsHdsScaffold {
         .borderRadius(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2)
         .accessibilityText(resolveAppResourceText(localizeSettingsCopy('更多操作')))
         .bindMenu(this.buildCollapsedMenu())
-      }
     }
     .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
     .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
@@ -436,20 +434,20 @@ export struct SettingsHdsScaffold {
         materialEnabled: true,
         fallbackColor: this.headerButtonBackground
       }) {
-        Button() {
-          if (menuAction.airaIconId !== undefined) {
-            AiraIcon({
-              airaIconId: menuAction.airaIconId,
-              iconSize: SETTINGS_TITLE_BAR_ACTION_ICON_SIZE,
-              iconColor: this.resolveTitleActionIconColor()
-            })
-          } else {
-            SymbolGlyph(this.resolveMenuActionIcon(menuAction.icon))
-              .fontSize(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
-              .fontWeight(FontWeight.Medium)
-              .fontColor([this.resolveTitleActionIconColor()])
-          }
+        if (menuAction.airaIconId !== undefined) {
+          AiraIcon({
+            airaIconId: menuAction.airaIconId,
+            iconSize: SETTINGS_TITLE_BAR_ACTION_ICON_SIZE,
+            iconColor: this.resolveTitleActionIconColor()
+          })
+        } else {
+          SymbolGlyph(this.resolveMenuActionIcon(menuAction.icon))
+            .fontSize(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
+            .fontWeight(FontWeight.Medium)
+            .fontColor([this.resolveTitleActionIconColor()])
         }
+      }
+      Button()
         .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
         .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
         .type(ButtonType.Normal)
@@ -463,7 +461,6 @@ export struct SettingsHdsScaffold {
             menuAction.action();
           }
         })
-      }
     }
     .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
     .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
@@ -480,28 +477,28 @@ export struct SettingsHdsScaffold {
         materialEnabled: true,
         fallbackColor: this.headerButtonBackground
       }) {
-        Button() {
-          if (this.menuActionAiraIconId !== undefined) {
-            AiraIcon({
-              airaIconId: this.menuActionAiraIconId,
-              iconSize: SETTINGS_TITLE_BAR_ACTION_ICON_SIZE,
-              iconColor: this.resolveTitleActionIconColor()
-            })
-          } else if (this.menuActionImageIcon !== undefined) {
-            Stack({ alignContent: Alignment.Center }) {
-              ForEach([this.resolveMenuActionImageRenderKey()], (_renderKey: string) => {
-                this.buildMenuActionImage()
-              }, (renderKey: string) => renderKey)
-            }
-              .width(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
-              .height(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
-          } else {
-            SymbolGlyph(this.resolveMenuActionIcon(this.menuActionIcon))
-              .fontSize(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
-              .fontWeight(FontWeight.Medium)
-              .fontColor([this.resolveTitleActionIconColor()])
+        if (this.menuActionAiraIconId !== undefined) {
+          AiraIcon({
+            airaIconId: this.menuActionAiraIconId,
+            iconSize: SETTINGS_TITLE_BAR_ACTION_ICON_SIZE,
+            iconColor: this.resolveTitleActionIconColor()
+          })
+        } else if (this.menuActionImageIcon !== undefined) {
+          Stack({ alignContent: Alignment.Center }) {
+            ForEach([this.resolveMenuActionImageRenderKey()], (_renderKey: string) => {
+              this.buildMenuActionImage()
+            }, (renderKey: string) => renderKey)
           }
+            .width(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
+            .height(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
+        } else {
+          SymbolGlyph(this.resolveMenuActionIcon(this.menuActionIcon))
+            .fontSize(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
+            .fontWeight(FontWeight.Medium)
+            .fontColor([this.resolveTitleActionIconColor()])
         }
+      }
+      Button()
         .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
         .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
         .type(ButtonType.Normal)
@@ -515,7 +512,6 @@ export struct SettingsHdsScaffold {
             this.onMenuAction();
           }
         })
-      }
     }
     .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
     .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
@@ -541,25 +537,17 @@ export struct SettingsHdsScaffold {
         materialEnabled: true,
         fallbackColor: this.headerButtonBackground
       }) {
-        Button() {
-          SymbolGlyph($r('sys.symbol.lock_fill'))
-            .fontSize(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
-            .fontWeight(FontWeight.Medium)
-            .fontColor([this.resolveTitleActionIconColor()])
-        }
-        .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
-        .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
-        .type(ButtonType.Normal)
-        .stateEffect(false)
-        .backgroundColor(Color.Transparent)
-        .borderRadius(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2)
-        .hitTestBehavior(HitTestMode.None)
-        .accessibilityText(resolveAppResourceText(localizeSettingsCopy('私密模式')))
+        SymbolGlyph($r('sys.symbol.lock_fill'))
+          .fontSize(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
+          .fontWeight(FontWeight.Medium)
+          .fontColor([this.resolveTitleActionIconColor()])
       }
     }
     .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
     .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
     .borderRadius(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2)
+    .hitTestBehavior(HitTestMode.None)
+    .accessibilityText(resolveAppResourceText(localizeSettingsCopy('私密模式')))
   }
 
   private refreshTopSafeInset(): void {

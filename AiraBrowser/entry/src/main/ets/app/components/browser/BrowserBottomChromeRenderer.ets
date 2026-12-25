@@ -80,6 +80,7 @@ struct BrowserBottomToolbarSurface {
   @Prop surfaceWidth: number = 1;
   @Prop surfaceHeight: number = 1;
   @Prop surfaceRadius: number = 0;
+  @Prop interactiveContent: boolean = false;
   @Prop edgeHighlightColor: ResourceColor = BROWSER_BOTTOM_CHROME_LIGHT_EDGE_HIGHLIGHT_COLOR;
   @BuilderParam content: () => void = this.emptyBuilder;
 
@@ -90,6 +91,7 @@ struct BrowserBottomToolbarSurface {
         surfaceWidth: this.surfaceWidth,
         surfaceHeight: this.surfaceHeight,
         surfaceRadius: this.surfaceRadius,
+        interactiveContent: this.interactiveContent,
         insetControls: true
       }) {
         this.content()
@@ -333,11 +335,11 @@ export struct BrowserBottomChromeRenderer {
             if (this.tabSwipeActive) {
               this.buildTabSwipeText(this.compactFrame.centerViewportWidth, this.compactFrame.centerDisplayScale)
             }
-            this.buildCompactTapSurface()
           }
           .width('100%')
           .height('100%')
         }
+        this.buildCompactTapSurface()
       }
       .width(this.compactFrame.centerWidth)
       .height(this.compactFrame.centerHeight)
@@ -359,7 +361,8 @@ export struct BrowserBottomChromeRenderer {
       .height('100%')
       .type(ButtonType.Normal)
       .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
-      .stateEffect(this.toolbarStyle === undefined)
+      .borderRadius(this.compactFrame.centerRadius)
+      .stateEffect(true)
       .focusable(false)
       .focusOnTouch(false)
       .enabled(this.isPhysicalTargetInteractive('compact-body'))
@@ -409,11 +412,11 @@ export struct BrowserBottomChromeRenderer {
           })
             .opacity(this.resolveVisualIconOpacity(this.leadingOuterVisualEnabled))
             .hitTestBehavior(HitTestMode.None)
-          this.buildTapSurface('leading-outer')
         }
         .width('100%')
         .height('100%')
       }
+      this.buildTapSurface('leading-outer')
     }
     .width(this.animatedFrame.leadingOuterWidth)
     .height(this.resolveOuterVisualSize(this.animatedFrame.leadingOuterWidth))
@@ -452,11 +455,11 @@ export struct BrowserBottomChromeRenderer {
               .opacity(this.resolveVisualIconOpacity(this.trailingOuterVisualEnabled))
               .hitTestBehavior(HitTestMode.None)
           }
-          this.buildTapSurface('trailing-outer')
         }
         .width('100%')
         .height('100%')
       }
+      this.buildTapSurface('trailing-outer')
     }
     .width(this.animatedFrame.trailingOuterWidth)
     .height(this.resolveOuterVisualSize(this.animatedFrame.trailingOuterWidth))
@@ -473,6 +476,7 @@ export struct BrowserBottomChromeRenderer {
       Stack({ alignContent: Alignment.Center }) {
         BrowserBottomToolbarSurface({
           barStyle: this.toolbarStyle,
+          interactiveContent: true,
           surfaceWidth: this.animatedFrame.centerWidth,
           surfaceHeight: this.animatedFrame.centerHeight,
           surfaceRadius: this.animatedFrame.centerRadius,
@@ -992,7 +996,8 @@ export struct BrowserBottomChromeRenderer {
       .height('100%')
       .type(ButtonType.Normal)
       .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
-      .stateEffect(this.toolbarStyle === undefined)
+      .borderRadius(BROWSER_BOTTOM_CHROME_RENDER_HEIGHT / 2)
+      .stateEffect(this.toolbarStyle === undefined || targetKey === 'leading-outer' || targetKey === 'trailing-outer')
       .focusable(false)
       .focusOnTouch(false)
       .enabled(this.isPhysicalTargetInteractive(targetKey))
@@ -1028,7 +1033,8 @@ export struct BrowserBottomChromeRenderer {
       .height('100%')
       .type(ButtonType.Normal)
       .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
-      .stateEffect(this.toolbarStyle === undefined)
+      .borderRadius(BROWSER_BOTTOM_CHROME_RENDER_HEIGHT / 2)
+      .stateEffect(this.toolbarStyle === undefined || targetKey === 'leading-outer' || targetKey === 'trailing-outer')
       .focusable(false)
       .focusOnTouch(false)
       .enabled(this.isPhysicalTargetInteractive(targetKey))

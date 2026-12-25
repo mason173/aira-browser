@@ -678,11 +678,12 @@ export struct BrowserSheetIconButton {
         fallbackColor: resolveFloatingGlassSurfaceFallbackForMode(this.storedResolvedThemeMode),
         materialEnabled: this.immersiveMaterialEnabled
       }) {
-        if (typeof this.accessibilityLabel === 'string') {
-          this.buildIconAction(this.accessibilityLabel)
-        } else {
-          this.buildIconActionResource(this.accessibilityLabel)
-        }
+        this.buildIconGlyph()
+      }
+      if (typeof this.accessibilityLabel === 'string') {
+        this.buildIconAction(this.accessibilityLabel)
+      } else {
+        this.buildIconActionResource(this.accessibilityLabel)
       }
     }
     .width(this.buttonSize)
@@ -708,38 +709,34 @@ export struct BrowserSheetIconButton {
 
   @Builder
   private buildIconAction(label: string) {
-    Button() {
-      this.buildIconGlyph()
-    }
-    .width('100%')
-    .height('100%')
-    .type(ButtonType.Normal)
-    .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
-    .borderRadius(this.buttonSize / 2)
-    .stateEffect(this.actionEnabled)
-    .enabled(this.actionEnabled)
-    .accessibilityText(label)
-    .onClick(() => {
-      this.onAction();
-    })
+    Button()
+      .width('100%')
+      .height('100%')
+      .type(ButtonType.Normal)
+      .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
+      .borderRadius(this.buttonSize / 2)
+      .stateEffect(this.actionEnabled)
+      .enabled(this.actionEnabled)
+      .accessibilityText(label)
+      .onClick(() => {
+        this.onAction();
+      })
   }
 
   @Builder
   private buildIconActionResource(label: Resource) {
-    Button() {
-      this.buildIconGlyph()
-    }
-    .width('100%')
-    .height('100%')
-    .type(ButtonType.Normal)
-    .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
-    .borderRadius(this.buttonSize / 2)
-    .stateEffect(this.actionEnabled)
-    .enabled(this.actionEnabled)
-    .accessibilityText(label)
-    .onClick(() => {
-      this.onAction();
-    })
+    Button()
+      .width('100%')
+      .height('100%')
+      .type(ButtonType.Normal)
+      .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
+      .borderRadius(this.buttonSize / 2)
+      .stateEffect(this.actionEnabled)
+      .enabled(this.actionEnabled)
+      .accessibilityText(label)
+      .onClick(() => {
+        this.onAction();
+      })
   }
 
   private resolveIconColor(): ResourceColor {

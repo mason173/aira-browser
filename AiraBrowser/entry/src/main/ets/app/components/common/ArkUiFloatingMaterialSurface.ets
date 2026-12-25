@@ -1,6 +1,7 @@
 /**
  * API 26 applies the floating material to a horizontal, overlapping bottom TabBar.
- * Keep the controls in that bar for adaptive foreground, touch light and deformation.
+ * The native tab item clips touch dispatch to its inset content box, even for
+ * oversized children. Only controls laid out inside that box can handle taps here.
  * The concrete width prevents single-item bars from shrinking to their label.
  */
 @Component
@@ -11,6 +12,7 @@ export struct ArkUiFloatingMaterialSurface {
   @Prop surfaceHeight: number = 1;
   @Prop surfaceRadius: number = 0;
   @Prop insetControls: boolean = false;
+  @Prop interactiveContent: boolean = false;
   @BuilderParam content: () => void = this.emptyBuilder;
 
   build() {
@@ -31,7 +33,8 @@ export struct ArkUiFloatingMaterialSurface {
     .width(this.surfaceWidth)
     .height(this.surfaceHeight)
     .clip(false)
-    .accessibilityLevel('no')
+    .hitTestBehavior(this.interactiveContent ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
+    .accessibilityLevel(this.interactiveContent ? 'no' : 'no-hide-descendants')
     .onAreaChange((_oldArea: Area, area: Area) => {
       if (typeof this.surfaceWidth !== 'number') {
         const width = Number(area.width);
@@ -48,8 +51,8 @@ export struct ArkUiFloatingMaterialSurface {
 
   @Builder
   private buildControls() {
-    // The address row fits the system insets. Buttons and switchers already have
-    // their own padding, so center their complete frame in the inset slot.
+    // The address row fits the system insets. Decorative glyphs stay centered
+    // in the full frame, independent of the native tab item's hit area.
     Stack({ alignContent: Alignment.Center }) {
       Stack({ alignContent: Alignment.Center }) {
         this.content()

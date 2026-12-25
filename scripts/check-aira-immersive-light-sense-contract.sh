@@ -191,10 +191,25 @@ fi
 BAR_FILE="${COMPONENT_DIR}/common/ArkUiFloatingMaterialSurface.ets"
 require_text "$SURFACE_FILE" 'this.materialEnabled &&' 'native material needs an explicit opt-in.'
 require_text "$SURFACE_FILE" 'createInteractiveFloatingBarStyle()' 'floating controls must check API 26 support.'
-require_text "$SURFACE_FILE" 'ArkUiFloatingMaterialSurface({' 'floating controls must host content in the native bar.'
+require_text "$SURFACE_FILE" 'ArkUiFloatingMaterialSurface({' 'floating controls must use the native bar.'
 require_text "$BROWSER_SURFACE_FILE" 'materialEnabled: this.materialEnabled' 'browser controls must forward the opt-in.'
 require_text "$BAR_FILE" '.barFloatingStyle(this.barStyle)' 'native bar must install the shared API 26 style.'
-require_text "$BAR_FILE" '.tabBar(this.buildControls)' 'native bar must host the controls for contrast and touch.'
+require_text "$BAR_FILE" '.tabBar(this.buildControls)' 'native bar must host adaptive foregrounds.'
+require_text "$BAR_FILE" 'this.interactiveContent ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS' \
+  'decorative tab bars must leave hit testing to the full-size controls.'
+require_text "$SURFACE_FILE" 'if (this.controlsAboveGlass)' 'interactive groups need the full surface outside the inset TabBar.'
+require_text "$COMPONENT_DIR/browser/NovelReaderSurfaceHost.ets" '.hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)' \
+  'reader glass must let its parent handle taps and drags.'
+# A full-size Button inside a native tab item still loses its edges to the system insets.
+if rg -Un 'FloatingGlassMaterialSurface\(\{\n([^{}\n]*\n)* +materialEnabled: (true|this\.immersiveMaterialEnabled),?\n([^{}\n]*\n)* +\}\) \{\n +(Button\(|this\.buildIconAction|if \(typeof this\.accessibilityLabel)' \
+    "$COMPONENT_DIR" -g '*.ets'; then
+  fail 'place the icon inside the glass and the full-size action outside it.'
+fi
+for file in bookmarks/BookmarkRootTabs history/HistoryManagerHeader history/HistoryLargeScreenHeader \
+  browser/BrowserMediaResourcesSheet browser/BrowserDownloadManagementScreen browser/HomeShortcutSelectionSheet \
+  browser/BrowserTabsOverviewBottomChrome novel/NovelBookshelfScreen common/FloatingSelectionToolbar; do
+  require_text "${COMPONENT_DIR}/${file}.ets" 'controlsAboveGlass: true' "inset hit targets in ${file}"
+done
 require_text "$BAR_FILE" "this.insetControls ? '100%' : this.resolveBarWidth()" \
   'small buttons must keep their full width in the inset tab slot.'
 require_text "$BAR_FILE" "this.insetControls ? '100%' : this.surfaceHeight" \

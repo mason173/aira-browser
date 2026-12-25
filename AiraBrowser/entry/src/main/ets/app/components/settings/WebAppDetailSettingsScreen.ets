@@ -134,21 +134,21 @@ export struct WebAppDetailSettingsScreen {
           materialEnabled: true,
           fallbackColor: this.storedPressedBackgroundColor
         }) {
-          Button() {
-            SymbolGlyph($r('sys.symbol.chevron_left'))
-              .fontSize(18)
-              .fontWeight(FontWeight.Bold)
-              .fontColor([this.storedSecondaryTextColor])
-          }
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor([this.storedSecondaryTextColor])
+        }
+        Button()
           .width(36)
           .height(36)
           .type(ButtonType.Circle)
           .backgroundColor(Color.Transparent)
           .stateEffect(true)
+          .accessibilityText($r('app.string.settings_back_to_previous'))
           .onClick(() => {
             this.onBack?.();
           })
-        }
       }
       .width(36)
       .height(36)

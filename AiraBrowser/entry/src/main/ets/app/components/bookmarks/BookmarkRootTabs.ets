@@ -57,6 +57,7 @@ export struct BookmarkRootTabs {
       surfaceRadius: BOOKMARK_ROOT_TAB_BAR_HEIGHT / 2,
       tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode),
       fallbackColor: this.storedControlBackgroundColor,
+      controlsAboveGlass: true,
       materialEnabled: true
     }) {
       SegmentedTabs({

@@ -259,6 +259,7 @@ export struct HomeShortcutSelectionContent {
       surfaceRadius: 18,
       tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode),
       fallbackColor: this.storedControlBackgroundColor,
+      controlsAboveGlass: true,
       materialEnabled: true
     }) {
       SegmentedTabs({

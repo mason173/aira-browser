@@ -401,21 +401,21 @@ export struct SettingsWebAppsDetailPanel {
           materialEnabled: true,
           fallbackColor: this.headerButtonBackground
         }) {
-          Button() {
-            SymbolGlyph($r('sys.symbol.chevron_left'))
-              .fontSize(18)
-              .fontWeight(FontWeight.Bold)
-              .fontColor([this.secondaryTextColor])
-          }
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor([this.secondaryTextColor])
+        }
+        Button()
           .width(36)
           .height(36)
           .type(ButtonType.Circle)
           .backgroundColor(Color.Transparent)
           .stateEffect(true)
+          .accessibilityText($r('app.string.settings_back_to_previous'))
           .onClick(() => {
             this.onBack?.();
           })
-        }
       }
       .width(36)
       .height(36)

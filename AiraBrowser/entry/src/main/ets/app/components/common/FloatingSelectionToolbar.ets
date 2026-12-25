@@ -46,6 +46,7 @@ export struct FloatingSelectionToolbar {
   build() {
     Stack({ alignContent: Alignment.Center }) {
       FloatingGlassMaterialSurface({
+        controlsAboveGlass: true,
         materialEnabled: true,
         surfaceWidth: this.resolveToolbarWidth(),
         surfaceHeight: FLOATING_SELECTION_TOOLBAR_HEIGHT,

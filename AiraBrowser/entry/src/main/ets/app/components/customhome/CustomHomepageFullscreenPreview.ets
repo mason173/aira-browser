@@ -290,6 +290,7 @@ export struct CustomHomepageFullscreenPreview {
       }
     }
     .width(HOMEPAGE_FULLSCREEN_PREVIEW_PAGE_COUNT_WIDTH)
+    .accessibilityText(`${this.currentIndex + 1}/${this.choices.length}`)
     .height(HOMEPAGE_FULLSCREEN_PREVIEW_PAGE_COUNT_HEIGHT)
     .borderRadius(HOMEPAGE_FULLSCREEN_PREVIEW_PAGE_COUNT_HEIGHT / 2)
     .hitTestBehavior(HitTestMode.None)

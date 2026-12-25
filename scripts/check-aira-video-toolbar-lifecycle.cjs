@@ -87,6 +87,15 @@ assert.match(component, /priorityGesture/);
 // Static ArkUI hit-test contract, not a substitute for native gesture/device validation.
 // Both modes below exclude descendants, leaving the host draggable but all three buttons inert.
 const toolbarHost = component.slice(component.indexOf('export struct BrowserArkWebMediaTakeoverFloatingButtonHost'));
+const videoButton = component.slice(0, component.indexOf('export struct BrowserArkWebMediaTakeoverFloatingButtonHost'));
+const buttonStart = videoButton.indexOf('Button({ type: ButtonType.Circle }) {');
+const glassStart = videoButton.indexOf('BrowserFloatingGlassMaterialSurface({');
+const glassShield = videoButton.indexOf('.hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)');
+assert.ok(buttonStart >= 0 && glassStart > buttonStart && glassShield > glassStart &&
+  /\}\s*\.width\(VIDEO_ACTION_BUTTON_SIZE\)\s*\.height\(VIDEO_ACTION_BUTTON_SIZE\)/.test(videoButton.slice(glassShield)),
+  'the full-size action button must own taps, including the edge outside the inset TabBar item');
+assert.match(toolbarHost, /\.hitTestBehavior\(HitTestMode\.BLOCK_HIERARCHY\)\s*\.priorityGesture\(\s*PanGesture\(/,
+  'dragging the toolbar must take priority over tapping a video action');
 const hostHitTestModes = [...toolbarHost.matchAll(/\.hitTestBehavior\(HitTestMode\.(\w+)\)/g)].map(match => match[1]);
 assert.ok(hostHitTestModes.every(mode => !['Block', 'BLOCK_DESCENDANTS'].includes(mode)),
   'the toolbar host must allow touch hit-testing to reach its child buttons');

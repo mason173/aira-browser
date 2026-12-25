@@ -42,13 +42,13 @@ export struct SettingsDesktopWorkspaceHeader {
             materialEnabled: true,
             fallbackColor: this.buttonBackgroundColor
           }) {
-            Button() {
-              AiraIcon({
-                airaIconId: 'browser.toolbar.back',
-                iconSize: 17,
-                iconColor: this.iconColor
-              })
-            }
+            AiraIcon({
+              airaIconId: 'browser.toolbar.back',
+              iconSize: 17,
+              iconColor: this.iconColor
+            })
+          }
+          Button()
             .width(SETTINGS_DESKTOP_WORKSPACE_HEADER_BUTTON_SIZE)
             .height(SETTINGS_DESKTOP_WORKSPACE_HEADER_BUTTON_SIZE)
             .type(ButtonType.Circle)
@@ -60,7 +60,6 @@ export struct SettingsDesktopWorkspaceHeader {
             .onClick(() => {
               this.onBack?.();
             })
-          }
         }
         .width(SETTINGS_DESKTOP_WORKSPACE_HEADER_BUTTON_SIZE)
         .height(SETTINGS_DESKTOP_WORKSPACE_HEADER_BUTTON_SIZE)

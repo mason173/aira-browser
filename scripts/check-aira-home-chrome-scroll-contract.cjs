@@ -350,6 +350,29 @@ function checkHiddenFloatingHeaderHitTesting() {
   );
 }
 
+function checkHomeSettingsButton() {
+  const row = fs.readFileSync(path.join(path.dirname(classicHomeFramePath), 'HomeSettingsActionRow.ets'), 'utf8');
+  const frame = fs.readFileSync(classicHomeFramePath, 'utf8');
+  const button = row.indexOf('Button() {');
+  const glass = row.indexOf('BrowserFloatingGlassMaterialSurface({');
+  const shield = row.indexOf('.hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)');
+  const click = row.indexOf('.onClick(');
+  assert(button >= 0 && glass > button && shield > glass && click > shield &&
+    row.slice(shield, click).includes('}') && row.slice(click).includes('this.onOpenSettings()'),
+    'the decorative glass TabBar must leave taps to the Home settings button and scrolling to its parent');
+  const settingsRow = frame.slice(frame.indexOf('HomeSettingsActionRow({'));
+  assert(/onOpenSettings:\s*\(\) => \{\s*this\.onAction\(\{ type: 'open_home_settings' \}\)/.test(settingsRow),
+    'the Home settings button must request the homepage settings sheet');
+
+  const { BrowserTabHomeCoordinator } = evaluateCommonJs(tabHomePath, () => ({}));
+  const coordinator = Object.create(BrowserTabHomeCoordinator.prototype);
+  const events = [];
+  coordinator.shell = { applyState: state => { if (state.endSearchInvocation) events.push('endSearch'); } };
+  coordinator.dependencies = { transientSurfaceCoordinator: { openSystemSheet: type => events.push(type) } };
+  coordinator.handleContentAction({ type: 'open_home_settings' });
+  assert(events.join(',') === 'endSearch,homeSettings', 'one settings tap must end search and open Home settings once');
+}
+
 function checkFloatingToolbarMaterial() {
   const accessPath = path.resolve(path.dirname(addressPanelPath), '../common/ArkUiMaterialAccess.ets');
   const uiMaterial = {
@@ -383,7 +406,18 @@ function checkFloatingToolbarMaterial() {
     bar.includes('.tabBar(this.buildControls)') && bar.includes('.barWidth(this.resolveBarWidth())') &&
     renderer.includes('ArkUiFloatingMaterialSurface({') && renderer.includes('insetControls: true') &&
     (renderer.match(/BrowserBottomToolbarSurface\(\{/g) || []).length === 4,
-    'all three segments and the compact capsule must host controls in native floating tab bars');
+    'all three segments and the compact capsule must use native floating tab bars');
+  const plates = [...renderer.matchAll(/^( +)BrowserBottomToolbarSurface\(\{([\s\S]*?)^\1\}\) \{([\s\S]*?)^\1\}\n(.*)$/gm)];
+  assert(plates.length === 4, 'expected three full-size glass plates and one compact capsule');
+  for (const [, , props, content, next] of plates) {
+    if (props.includes('this.animatedFrame.centerWidth')) {
+      assert(props.includes('interactiveContent: true') && content.includes('this.buildCenterViewport()'),
+        'the inset address row must keep its interactive native controls');
+    } else {
+      assert(!props.includes('interactiveContent: true') && /this\.build(Compact)?TapSurface\(/.test(next),
+        'outer and compact tap targets must cover the glass beyond the native TabBar insets');
+    }
+  }
   assert(!/HdsImmersiveMaterialSurface|resolvePressedBackground|pressedTargetScale|centerBodyPressedProgress/.test(renderer),
     'the native toolbar must not stack a second backplate or a custom press effect');
 }
@@ -1092,6 +1126,7 @@ const checks = [
   checkRawAdapterAndOwnerSeam,
   checkCollapsedOverlayPanOwnership,
   checkHiddenFloatingHeaderHitTesting,
+  checkHomeSettingsButton,
   checkFloatingToolbarMaterial,
   checkFloatingToolbarButtonAlignment,
   checkHomeHeightAfterFullscreenRotation,

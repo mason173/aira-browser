@@ -15,6 +15,8 @@ export struct FloatingGlassMaterialSurface {
   // Keep a visible glass-like surface when API 26 material is unavailable or opt-out.
   @Prop fallbackColor: ResourceColor = $r('app.color.surface_glass_background');
   @Prop materialEnabled: boolean = false;
+  // Keep adaptive glyphs in the bar. Full-width interactive content needs the entire surface.
+  @Prop controlsAboveGlass: boolean = false;
   @Prop fallbackShadow: ShadowStyle | undefined = undefined;
   private barStyle: FloatingTabBarStyle | undefined = undefined;
   private checkedMaterial: boolean = false;
@@ -27,14 +29,23 @@ export struct FloatingGlassMaterialSurface {
 
   build() {
     if (this.materialEnabled && typeof this.surfaceHeight === 'number' && this.hasFloatingBar()) {
-      ArkUiFloatingMaterialSurface({
-        barStyle: this.barStyle,
-        surfaceWidth: this.surfaceWidth,
-        surfaceHeight: this.surfaceHeight as number,
-        surfaceRadius: this.resolveSurfaceRadius()
-      }) {
-        this.content()
+      Stack({ alignContent: Alignment.Center }) {
+        ArkUiFloatingMaterialSurface({
+          barStyle: this.barStyle,
+          surfaceWidth: this.surfaceWidth,
+          surfaceHeight: this.surfaceHeight as number,
+          surfaceRadius: this.resolveSurfaceRadius()
+        }) {
+          if (!this.controlsAboveGlass) {
+            this.content()
+          }
+        }
+        if (this.controlsAboveGlass) {
+          this.content()
+        }
       }
+      .width(this.surfaceWidth)
+      .height(this.surfaceHeight)
     } else {
       this.buildFallback()
     }

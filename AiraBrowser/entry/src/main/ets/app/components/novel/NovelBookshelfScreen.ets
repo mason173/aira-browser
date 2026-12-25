@@ -312,6 +312,7 @@ export struct NovelBookshelfScreen {
       surfaceRadius: NOVEL_BOOKSHELF_TABS_HEIGHT / 2,
       tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode),
       fallbackColor: this.storedControlBackgroundColor,
+      controlsAboveGlass: true,
       materialEnabled: true
     }) {
       SegmentedTabs({

@@ -97,7 +97,7 @@ export struct BrowserTabsOverviewBottomChrome {
       y: this.resolveChromeTop()
     })
     .opacity(this.resolveSurfaceOpacity())
-    .hitTestBehavior(this.chromeInteractionEnabled ? HitTestMode.Transparent : HitTestMode.None)
+    .hitTestBehavior(this.chromeInteractionEnabled ? HitTestMode.Transparent : HitTestMode.BLOCK_DESCENDANTS)
   }
 
   @Builder
@@ -112,14 +112,14 @@ export struct BrowserTabsOverviewBottomChrome {
         fallbackColor: $r('app.color.browser_bottom_toolbar_glass_background'),
         fallbackShadow: ShadowStyle.OUTER_DEFAULT_SM
       }) {
-        Button({ type: ButtonType.Circle }) {
-          AiraIcon({
-            airaIconId: iconId,
-            iconSize: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_ICON_SIZE,
-            iconColor: this.resolvePrimaryColor()
-          })
-            .hitTestBehavior(HitTestMode.None)
-        }
+        AiraIcon({
+          airaIconId: iconId,
+          iconSize: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_ICON_SIZE,
+          iconColor: this.resolvePrimaryColor()
+        })
+          .hitTestBehavior(HitTestMode.None)
+      }
+      Button({ type: ButtonType.Circle })
         .width('100%')
         .height('100%')
         .padding(0)
@@ -129,7 +129,6 @@ export struct BrowserTabsOverviewBottomChrome {
         .onClick(() => {
           this.dispatchOuterAction(target);
         })
-      }
     }
     .width(BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_OUTER_SIZE)
     .height(BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT)
@@ -142,6 +141,7 @@ export struct BrowserTabsOverviewBottomChrome {
         surfaceWidth: this.resolveSectionSwitcherWidth(),
         surfaceHeight: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT,
         surfaceRadius: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT / 2,
+        controlsAboveGlass: true,
         materialEnabled: true,
         backgroundBlurEnabled: true,
         fallbackColor: $r('app.color.browser_bottom_toolbar_glass_background'),
@@ -325,26 +325,26 @@ export struct BrowserTabsOverviewBottomChrome {
         fallbackColor: $r('app.color.browser_bottom_toolbar_glass_background'),
         fallbackShadow: ShadowStyle.OUTER_DEFAULT_SM
       }) {
-        Button() {
-          Row({ space: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_CONTENT_GAP }) {
-            AiraIcon({
-              airaIconId: 'browser.tabs.overviewClose',
-              iconSize: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_ICON_SIZE,
-              iconColor: this.resolvePrimaryColor()
-            })
-              .hitTestBehavior(HitTestMode.None)
-            Text(resolveAppResourceText($r('app.string.tabs_overview_close_all')))
-              .fontSize(BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_TEXT_SIZE)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.resolvePrimaryColor())
-              .minFontScale(1)
-              .maxFontScale(1)
-              .maxLines(1)
-              .hitTestBehavior(HitTestMode.None)
-          }
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
+        Row({ space: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_CONTENT_GAP }) {
+          AiraIcon({
+            airaIconId: 'browser.tabs.overviewClose',
+            iconSize: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_ICON_SIZE,
+            iconColor: this.resolvePrimaryColor()
+          })
+            .hitTestBehavior(HitTestMode.None)
+          Text(resolveAppResourceText($r('app.string.tabs_overview_close_all')))
+            .fontSize(BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_TEXT_SIZE)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.resolvePrimaryColor())
+            .minFontScale(1)
+            .maxFontScale(1)
+            .maxLines(1)
+            .hitTestBehavior(HitTestMode.None)
         }
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+      }
+      Button()
         .width('100%')
         .height('100%')
         .type(ButtonType.Normal)
@@ -355,7 +355,6 @@ export struct BrowserTabsOverviewBottomChrome {
         .onClick(() => {
           this.confirmCloseAllFromMenu();
         })
-      }
     }
     .width('100%')
     .height(BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_HEIGHT)

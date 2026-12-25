@@ -302,20 +302,20 @@ export struct ManagementHdsScaffold {
         materialEnabled: true,
         fallbackShadow: this.elevateTitleActions ? ShadowStyle.OUTER_DEFAULT_SM : undefined
       }) {
-        Button() {
-          if (this.backIconKind === 'close') {
-            SymbolGlyph($r('sys.symbol.xmark'))
-              .fontSize(MANAGEMENT_TITLE_ACTION_ICON_SIZE)
-              .fontWeight(FontWeight.Medium)
-              .fontColor([this.primaryTextColor])
-          } else {
-            AiraIcon({
-              airaIconId: 'browser.toolbar.back',
-              iconSize: MANAGEMENT_TITLE_ACTION_ICON_SIZE,
-              iconColor: this.primaryTextColor
-            })
-          }
+        if (this.backIconKind === 'close') {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(MANAGEMENT_TITLE_ACTION_ICON_SIZE)
+            .fontWeight(FontWeight.Medium)
+            .fontColor([this.primaryTextColor])
+        } else {
+          AiraIcon({
+            airaIconId: 'browser.toolbar.back',
+            iconSize: MANAGEMENT_TITLE_ACTION_ICON_SIZE,
+            iconColor: this.primaryTextColor
+          })
         }
+      }
+      Button()
         .width('100%')
         .height('100%')
         .type(ButtonType.Normal)
@@ -326,7 +326,6 @@ export struct ManagementHdsScaffold {
         .onClick(() => {
           this.onBack();
         })
-      }
     }
     .width(MANAGEMENT_TITLE_ACTION_SIZE)
     .height(MANAGEMENT_TITLE_ACTION_SIZE)
@@ -370,12 +369,12 @@ export struct ManagementHdsScaffold {
         materialEnabled: true,
         fallbackShadow: this.elevateTitleActions ? ShadowStyle.OUTER_DEFAULT_SM : undefined
       }) {
-        Button() {
-          SymbolGlyph(this.resolveMenuActionIcon(menuAction))
-            .fontSize(MANAGEMENT_TITLE_ACTION_ICON_SIZE)
-            .fontWeight(FontWeight.Medium)
-            .fontColor([this.primaryTextColor])
-        }
+        SymbolGlyph(this.resolveMenuActionIcon(menuAction))
+          .fontSize(MANAGEMENT_TITLE_ACTION_ICON_SIZE)
+          .fontWeight(FontWeight.Medium)
+          .fontColor([this.primaryTextColor])
+      }
+      Button()
         .width('100%')
         .height('100%')
         .type(ButtonType.Normal)
@@ -389,7 +388,6 @@ export struct ManagementHdsScaffold {
             menuAction.action();
           }
         })
-      }
     }
     .width(MANAGEMENT_TITLE_ACTION_SIZE)
     .height(MANAGEMENT_TITLE_ACTION_SIZE)
@@ -406,13 +404,13 @@ export struct ManagementHdsScaffold {
         materialEnabled: true,
         fallbackShadow: this.elevateTitleActions ? ShadowStyle.OUTER_DEFAULT_SM : undefined
       }) {
-        Button() {
-          AiraIcon({
-            airaIconId: 'browser.toolbar.more',
-            iconSize: MANAGEMENT_TITLE_ACTION_ICON_SIZE,
-            iconColor: this.primaryTextColor
-          })
-        }
+        AiraIcon({
+          airaIconId: 'browser.toolbar.more',
+          iconSize: MANAGEMENT_TITLE_ACTION_ICON_SIZE,
+          iconColor: this.primaryTextColor
+        })
+      }
+      Button()
         .width('100%')
         .height('100%')
         .type(ButtonType.Normal)
@@ -421,7 +419,6 @@ export struct ManagementHdsScaffold {
         .stateEffect(true)
         .accessibilityText($r('app.string.settings_more_actions'))
         .bindMenu(this.buildOverflowMenu())
-      }
     }
     .width(MANAGEMENT_TITLE_ACTION_SIZE)
     .height(MANAGEMENT_TITLE_ACTION_SIZE)

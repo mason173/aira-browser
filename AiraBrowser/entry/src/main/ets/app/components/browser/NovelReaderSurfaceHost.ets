@@ -79,6 +79,9 @@ export struct NovelReaderSurfaceHost {
         }
         .width(NOVEL_REENTRY_BUTTON_SIZE)
         .height(NOVEL_REENTRY_BUTTON_SIZE)
+        // The outer button handles both the tap and the drag-to-snap gesture.
+        .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
+        .accessibilityLevel('no-hide-descendants')
       }
       .width(NOVEL_REENTRY_BUTTON_SIZE)
       .height(NOVEL_REENTRY_BUTTON_SIZE)
@@ -128,7 +131,6 @@ export struct NovelReaderSurfaceHost {
     return this.state.reentryAvailable && this.webPageVisible && this.state.scope.tabId.length > 0 &&
       this.state.scope.tabId === this.activeTabId && this.state.reentryPageUrl.length > 0;
   }
-
 
   private resolveButtonX(): number {
     if (this.buttonX >= 0) {

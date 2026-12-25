@@ -32,30 +32,33 @@ export struct BookmarkManagerSearchHeader {
 
   build() {
     Row({ space: 8 }) {
-      FloatingGlassMaterialSurface({
-        materialEnabled: true,
-        surfaceWidth: 40,
-        surfaceHeight: 40,
-        surfaceRadius: 20,
-        tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode)
-      }) {
-        Button() {
+      Stack({ alignContent: Alignment.Center }) {
+        FloatingGlassMaterialSurface({
+          materialEnabled: true,
+          surfaceWidth: 40,
+          surfaceHeight: 40,
+          surfaceRadius: 20,
+          tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode)
+        }) {
           SymbolGlyph($r('sys.symbol.chevron_left'))
             .fontSize(20)
             .fontWeight(FontWeight.Bold)
             .fontColor([$r('sys.color.icon_primary')])
         }
-        .width('100%')
-        .height('100%')
-        .type(ButtonType.Normal)
-        .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
-        .borderRadius(20)
-        .accessibilityText($r('app.string.bookmark_exit_search'))
-        .stateEffect(true)
-        .onClick(() => {
-          this.onClose();
-        })
+        Button()
+          .width('100%')
+          .height('100%')
+          .type(ButtonType.Normal)
+          .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
+          .borderRadius(20)
+          .accessibilityText($r('app.string.bookmark_exit_search'))
+          .stateEffect(true)
+          .onClick(() => {
+            this.onClose();
+          })
       }
+      .width(40)
+      .height(40)
 
       Stack({ alignContent: Alignment.Center }) {
         FloatingGlassMaterialSurface({

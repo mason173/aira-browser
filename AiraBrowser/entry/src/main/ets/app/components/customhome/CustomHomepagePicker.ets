@@ -267,13 +267,13 @@ export struct CustomHomepagePicker {
         materialEnabled: true,
         fallbackColor: this.storedControlBackgroundColor
       }) {
-        Button() {
-          AiraIcon({
-            airaIconId: 'browser.home.settings',
-            iconSize: 18,
-            iconColor: $r('sys.color.icon_primary')
-          })
-        }
+        AiraIcon({
+          airaIconId: 'browser.home.settings',
+          iconSize: 18,
+          iconColor: $r('sys.color.icon_primary')
+        })
+      }
+      Button()
         .width(36)
         .height(36)
         .type(ButtonType.Normal)
@@ -293,7 +293,6 @@ export struct CustomHomepagePicker {
             }),
           GestureMask.Normal
         )
-      }
     }
     .width(36)
     .height(36)
