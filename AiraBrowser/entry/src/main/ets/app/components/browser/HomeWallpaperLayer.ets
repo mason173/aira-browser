@@ -54,9 +54,9 @@ export struct HomeWallpaperLayer {
       if (this.hasPlayableVideo() && (this.playbackEnabled || this.videoMountLatched)) {
         this.buildPlayingVideo()
       } else if (this.state.kind === 'video' && this.state.imagePath.length > 0) {
-        this.buildStillImage(this.state.imagePath)
+        this.buildStillImage()
       } else if (this.state.kind === 'image' && this.state.imagePath.length > 0) {
-        this.buildStillImage(this.state.imagePath)
+        this.buildStillImage()
       } else if (this.state.kind === 'solid' && this.state.solidColor.length > 0) {
         Row()
           .width('100%')
@@ -90,7 +90,7 @@ export struct HomeWallpaperLayer {
     // Poster stays under the surface. Video is not removed when playback pauses:
     // tearing the surface down on a page transition is what flashes.
     if (this.state.imagePath.length > 0) {
-      this.buildStillImage(this.state.imagePath)
+      this.buildStillImage()
     } else {
       Row()
         .width('100%')
@@ -133,13 +133,15 @@ export struct HomeWallpaperLayer {
       .hitTestBehavior(HitTestMode.None)
 
     if (this.state.imagePath.length > 0 && !this.videoFrameReady) {
-      this.buildStillImage(this.state.imagePath)
+      this.buildStillImage()
     }
   }
 
   @Builder
-  private buildStillImage(path: string) {
-    Image(path)
+  private buildStillImage() {
+    // Bing and custom photos reuse this Image. Read the live prop here so its update
+    // callback follows a new selection even when the enclosing branch stays mounted.
+    Image(this.state.imagePath)
       .width('100%')
       .height('100%')
       .objectFit(ImageFit.Cover)

@@ -2190,6 +2190,7 @@ if [ "${BUILD_VARIANT}" = "release" ]; then
   BOOKMARK_LAYOUT_BUILD_MODE="release"
 fi
 "${NODE_BIN}" "${REPO_ROOT}/scripts/check-aira-bookmark-layout-reactivity.cjs" "${BOOKMARK_LAYOUT_BUILD_MODE}"
+"${NODE_BIN}" "${REPO_ROOT}/scripts/check-aira-home-wallpaper-reactivity.cjs" "${BOOKMARK_LAYOUT_BUILD_MODE}"
 "${NODE_BIN}" "${REPO_ROOT}/scripts/check-aira-vertical-tabs-input-route.cjs" "${BOOKMARK_LAYOUT_BUILD_MODE}"
 "${NODE_BIN}" "${RENDERER_RECOVERY_GUARD_SCRIPT}" "${BOOKMARK_LAYOUT_BUILD_MODE}"
 
