@@ -15350,7 +15350,7 @@
     },
     {
       "name": "settings_privacy_protection_https_first_footer",
-      "value": "Public sites use HTTPS first. Turn this on to ask before falling back to HTTP for a site. Local network addresses keep their original protocol."
+      "value": "When off, HTTP links open as written. When on, Aira tries HTTPS first for public sites and asks before the first fallback to HTTP. Local network addresses always keep their original protocol."
     },
     {
       "name": "settings_privacy_protection_safe_browsing",

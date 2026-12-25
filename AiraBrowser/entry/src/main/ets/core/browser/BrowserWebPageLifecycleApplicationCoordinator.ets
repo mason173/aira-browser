@@ -1184,8 +1184,13 @@ export class BrowserWebPageLifecycleApplicationCoordinator implements
         if (prepared !== undefined) {
           // Finish the ArkWeb callback before issuing HTTP. A certificate event or a new navigation can cancel it.
           setTimeout((): void => {
-            if (sharedBrowserHttpsFirstNavigationService.isAttemptCurrent(tabId, prepared.attemptId) &&
-              !sharedBrowserHttpsFirstNavigationService.executePreparedFallback(prepared)) {
+            if (!sharedBrowserHttpsFirstNavigationService.isAttemptCurrent(tabId, prepared.attemptId)) {
+              return;
+            }
+            const issued = sharedBrowserHttpsFirstNavigationService.executePreparedFallback(prepared, confirmation => {
+              this.dependencies.httpsFirstPromptCoordinator.handleHttpsFirstFallbackDecision(tabId, confirmation);
+            });
+            if (!issued) {
               this.handleMainFrameLoadError(tabId, failedUrl, errorMessage);
             }
           }, 0);

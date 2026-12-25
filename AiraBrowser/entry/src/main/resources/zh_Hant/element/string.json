@@ -15350,7 +15350,7 @@
     },
     {
       "name": "settings_privacy_protection_https_first_footer",
-      "value": "公用網站預設優先使用 HTTPS。開啟後，首次改用 HTTP 前會先詢問。區域網路位址依原通訊協定開啟。"
+      "value": "關閉時，HTTP 連結依原通訊協定開啟。開啟後，公用網站優先使用 HTTPS，首次改用 HTTP 前會先詢問。區域網路位址一律依原通訊協定開啟。"
     },
     {
       "name": "settings_privacy_protection_safe_browsing",

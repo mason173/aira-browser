@@ -20,7 +20,22 @@ function load(name, modules = {}) {
 
 const address = load('browser/AddressDisplayFormatter');
 const { WebEventRouter } = load('web/WebEventRouter', {
-  '../../app/debug/BrowserNewWindowTestPage': { isBrowserNewWindowTestUrl: () => false }
+  '../../app/debug/BrowserNewWindowTestPage': { isBrowserNewWindowTestUrl: () => false },
+  '../../common/utils/HttpRequestUrl': load('../common/utils/HttpRequestUrl', {
+    '@ohos.url': { default: { URL: { parseURL: value => new URL(value) } } }
+  })
+});
+
+test('a serialized HTTPS error keeps its navigation id even without an earlier request callback', () => {
+  const router = new WebEventRouter();
+  const input = 'https://example.invalid:443/文章?q=中文#section';
+  const serialized = new URL(input).href.split('#')[0];
+  const id = router.beginNavigation('tab', input, true, true);
+  assert.equal(router.resolveMainFrameEventDecision('tab', serialized + '2', 'error_receive').accepted, false);
+  const error = router.resolveMainFrameEventDecision('tab', serialized, 'error_receive');
+  assert.equal(error.accepted, true);
+  assert.equal(error.navigationId, id);
+  assert.notEqual(router.beginNavigation('tab', input, true, true), id);
 });
 const { WebSessionStateStore } = load('web/WebSessionStateStore');
 const { BrowserHistoryApiBridgePolicy } = load('web/BrowserHistoryApiBridge');

@@ -5,6 +5,7 @@ import {
   normalizeBrowserWebSecuritySettings
 } from '../main/ets/common/models/BrowserWebSecurityModels';
 import { resolveAddressInput } from '../main/ets/common/utils/UrlUtils';
+import { WebEventRouter } from '../main/ets/core/web/WebEventRouter';
 import {
   BrowserHttpsFirstHttpSessionGrantCodec,
   BrowserWebSecuritySettingsRepository
@@ -257,7 +258,7 @@ export default function browserHttpsFirstNavigationServiceTest(): void {
       }
     });
 
-    it('uses the same HTTPS port for typed addresses and page links and retains the original fallback', 0, () => {
+    it('infers HTTPS for bare domains and only upgrades explicit HTTP ports in strict mode', 0, () => {
       const request = new HttpsFirstGetRequest() as ESObject as WebResourceRequest;
       const boundary: BrowserDataBoundaryInput = { profileId: 'profile-main' };
       const suffix = '/admin:80?q=port:80#status';
@@ -275,8 +276,12 @@ export default function browserHttpsFirstNavigationServiceTest(): void {
               expect(service.prepareProgrammaticNavigation(tab, address.navigationUrl, address.httpFallbackUrl,
                 boundary, () => true)).assertTrue();
             } else {
-              expect(service.resolveNavigationDecision(tab, address.httpFallbackUrl, request, boundary)?.targetUrl)
-                .assertEqual(httpsUrl);
+              const link = service.resolveNavigationDecision(tab, address.httpFallbackUrl, request, boundary);
+              if (!strict) {
+                expect(link).assertEqual(undefined);
+                continue;
+              }
+              expect(link?.targetUrl).assertEqual(httpsUrl);
               service.attachFallbackExecutor(tab, () => true);
             }
             service.bindNavigationAttempt(tab, httpsUrl, 1);
@@ -293,20 +298,150 @@ export default function browserHttpsFirstNavigationServiceTest(): void {
       expect(explicit.httpFallbackUrl).assertEqual('');
     });
 
-    it('honors explicitly typed HTTP for one ordinary navigation and upgrades page links', 0, () => {
+    it('uses the current mode for typed HTTP, repeated page links and other tabs', 0, () => {
       const request = new HttpsFirstGetRequest() as ESObject as WebResourceRequest;
       const boundary: BrowserDataBoundaryInput = { profileId: 'profile-main' };
       const http = 'http://legacy.example/';
       const https = 'https://legacy.example/';
+      const repository = new InMemoryBrowserWebSecuritySettingsRepository(false);
+      const service = new BrowserHttpsFirstNavigationService(repository);
+      for (const strict of [false, true, false]) {
+        repository.setHttpsFirstEnabled(strict);
+        service.prepareProgrammaticNavigation('typed', http, '', boundary, () => true);
+        service.beginMainFrameNavigation('typed', http, boundary);
+        for (const tabId of ['typed', 'typed', 'other']) {
+          const rewrite = service.resolveNavigationDecision(tabId, http, request, boundary);
+          expect(rewrite?.targetUrl ?? http).assertEqual(strict ? https : http);
+          service.finishNavigation(tabId, rewrite?.targetUrl ?? http);
+        }
+      }
+    });
+
+    it('keeps the upgrade bound when the Web request serializes the address', 0, () => {
+      const boundary: BrowserDataBoundaryInput = { profileId: 'profile-main' };
+      const inputs = ['legacy.example?x=1', 'legacy.example/新闻?q=今日 热点#top', 'legacy.example:443/a%2Fb'];
+      const requests = ['legacy.example/?x=1', 'legacy.example/%E6%96%B0%E9%97%BB?q=%E4%BB%8A%E6%97%A5%20%E7%83%AD%E7%82%B9',
+        'legacy.example/a%2Fb'];
       for (const strict of [false, true]) {
         const service = new BrowserHttpsFirstNavigationService(new InMemoryBrowserWebSecuritySettingsRepository(strict));
-        service.prepareProgrammaticNavigation('typed', http, '', boundary, () => true, true);
-        service.beginMainFrameNavigation('typed', http, boundary);
-        expect(service.resolveNavigationDecision('other', http, request, boundary)?.targetUrl).assertEqual(https);
-        const first = service.resolveNavigationDecision('typed', http, request, boundary);
-        expect(first?.targetUrl ?? http).assertEqual(strict ? https : http);
-        service.finishNavigation('typed', http);
-        expect(service.resolveNavigationDecision('typed', http, request, boundary)?.targetUrl).assertEqual(https);
+        const router = new WebEventRouter();
+        for (let index = 0; index < inputs.length; index += 1) {
+          const original = 'http://' + inputs[index];
+          const upgraded = 'https://' + inputs[index];
+          const serialized = 'https://' + requests[index];
+          const id = router.beginNavigation('tab', upgraded, true, true);
+          service.registerBrowserGeneratedUpgrade('tab', upgraded, original, boundary, () => true);
+          service.bindNavigationAttempt('tab', upgraded, id);
+          service.beginMainFrameNavigation('tab', serialized, boundary);
+          router.observeMainFrameRequest('tab', serialized);
+          const failure = router.resolveMainFrameEventDecision('tab', serialized, 'error_receive');
+          expect(failure.accepted).assertTrue();
+          expect(failure.navigationId).assertEqual(id);
+          const decision = service.resolveResourceFailureDecision('tab', {
+            requestUrl: serialized, isMainFrame: true, errorCode: -107, navigationId: failure.navigationId
+          });
+          expect(decision.action).assertEqual(strict ? 'require_http_confirmation' : 'automatic_http_fallback');
+          expect(decision.fallbackUrl).assertEqual(original);
+        }
+      }
+    });
+
+    it('does not merge different paths, queries, ports or origins into an upgrade', 0, () => {
+      const original = 'http://legacy.example/A%2FB?q=x';
+      const upgraded = 'https://legacy.example/A%2FB?q=x';
+      const service = new BrowserHttpsFirstNavigationService(new InMemoryBrowserWebSecuritySettingsRepository(false));
+      service.registerBrowserGeneratedUpgrade('tab', upgraded, original, { profileId: 'profile-main' }, () => true);
+      service.bindNavigationAttempt('tab', upgraded, 1);
+      for (const other of ['legacy.example/A/B?q=x', 'legacy.example/a%2FB?q=x', 'legacy.example/A%2FB?q=X',
+        'legacy.example:8443/A%2FB?q=x', 'other.example/A%2FB?q=x']) {
+        expect(service.resolveResourceFailureDecision('tab', {
+          requestUrl: 'https://' + other, isMainFrame: true, errorCode: -107, navigationId: 1
+        }).action).assertEqual('normal_failure');
+      }
+    });
+
+    it('checks the current mode when an outstanding upgrade fails or redirects back', 0, () => {
+      const http = 'http://legacy.example/';
+      const https = 'https://legacy.example/';
+      const boundary: BrowserDataBoundaryInput = { profileId: 'profile-main' };
+      for (const strict of [false, true]) {
+        for (const redirect of [false, true]) {
+          const repository = new InMemoryBrowserWebSecuritySettingsRepository(!strict);
+          const service = new BrowserHttpsFirstNavigationService(repository);
+          service.registerBrowserGeneratedUpgrade('tab', https, http, boundary, () => true);
+          service.bindNavigationAttempt('tab', https, 1);
+          repository.setHttpsFirstEnabled(strict);
+          const decision = redirect ? service.resolveServerRedirect('tab', http, boundary) :
+            service.resolveResourceFailureDecision('tab', {
+              requestUrl: https, isMainFrame: true, errorCode: -107, navigationId: 1
+            });
+          expect(decision?.action).assertEqual(strict ? 'require_http_confirmation' : 'automatic_http_fallback');
+          expect(service.beginMainFrameNavigation('tab', http, boundary)).assertEqual(redirect && !strict);
+        }
+      }
+    });
+
+    it('asks once if strict mode is enabled before a queued automatic fallback runs', 0, () => {
+      const repository = new InMemoryBrowserWebSecuritySettingsRepository(false);
+      const service = new BrowserHttpsFirstNavigationService(repository);
+      const http = 'http://legacy.example/';
+      const https = 'https://legacy.example/';
+      let loads = 0;
+      let prompts = 0;
+      let confirmationId = 0;
+      service.registerBrowserGeneratedUpgrade('tab', https, http, { profileId: 'profile-main' }, () => {
+        loads += 1;
+        return true;
+      });
+      service.bindNavigationAttempt('tab', https, 1);
+      const failure = service.resolveResourceFailureDecision('tab', {
+        requestUrl: https, isMainFrame: true, errorCode: -107, navigationId: 1
+      });
+      const queued = service.prepareFallback('tab', failure.attemptId);
+      expect(queued !== undefined).assertTrue();
+      repository.setHttpsFirstEnabled(true);
+      if (queued !== undefined) {
+        expect(service.executePreparedFallback(queued, decision => {
+          expect(decision.action).assertEqual('require_http_confirmation');
+          confirmationId = decision.attemptId;
+          prompts += 1;
+        })).assertFalse();
+        expect(service.executePreparedFallback(queued)).assertFalse();
+      }
+      expect(prompts).assertEqual(1);
+      expect(loads).assertEqual(0);
+      expect(repository.rememberedSiteKey).assertEqual('');
+      const confirmed = service.prepareFallback('tab', confirmationId, true);
+      expect(confirmed !== undefined).assertTrue();
+      if (confirmed !== undefined) {
+        expect(service.executePreparedFallback(confirmed)).assertTrue();
+      }
+      expect(loads).assertEqual(1);
+    });
+
+    it('keeps a late server redirect behind the newly enabled strict prompt', 0, () => {
+      const repository = new InMemoryBrowserWebSecuritySettingsRepository(false);
+      const service = new BrowserHttpsFirstNavigationService(repository);
+      const http = 'http://legacy.example/';
+      const https = 'https://legacy.example/';
+      const boundary: BrowserDataBoundaryInput = { profileId: 'profile-main' };
+      service.registerBrowserGeneratedUpgrade('tab', https, http, boundary, () => true);
+      service.bindNavigationAttempt('tab', https, 1);
+      const failure = service.resolveResourceFailureDecision('tab', {
+        requestUrl: https, isMainFrame: true, errorCode: -107, navigationId: 1
+      });
+      const queued = service.prepareFallback('tab', failure.attemptId);
+      repository.setHttpsFirstEnabled(true);
+      const redirect = service.resolveServerRedirect('tab', http, boundary);
+      expect(redirect?.action).assertEqual('require_http_confirmation');
+      expect(redirect?.delivery).assertEqual('apply');
+      expect(service.resolveServerRedirect('tab', http, boundary)?.delivery).assertEqual('suppress_duplicate');
+      const confirmed = service.prepareFallback('tab', redirect?.attemptId ?? 0, true);
+      expect(queued !== undefined && confirmed !== undefined).assertTrue();
+      if (queued !== undefined && confirmed !== undefined) {
+        expect(service.executePreparedFallback(queued)).assertFalse();
+        expect(service.executePreparedFallback(confirmed)).assertTrue();
+        expect(repository.rememberedSiteKey).assertEqual('legacy.example|80');
       }
     });
 

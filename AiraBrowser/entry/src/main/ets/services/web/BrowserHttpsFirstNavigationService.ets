@@ -13,6 +13,7 @@ import {
 } from '../../common/models/BrowserModels';
 import { BrowserPrivacyEffectPolicyService } from '../privacy/BrowserPrivacyEffectPolicyService';
 import { isLikelyLocalUrlHost, upgradeHttpUrlToHttps } from '../../common/utils/UrlUtils';
+import { isSameHttpRequestUrl } from '../../common/utils/HttpRequestUrl';
 import { SiteIdentityService } from './SiteIdentityService';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
@@ -115,7 +116,6 @@ export class BrowserHttpsFirstNavigationService {
   private readonly privacyEffectPolicy: BrowserPrivacyEffectPolicyService;
   private readonly siteIdentityService: SiteIdentityService = new SiteIdentityService();
   private attemptsByTabId: Record<string, BrowserHttpsFirstUpgradeAttempt | undefined> = {};
-  private readonly explicitlyTypedHttpByTabId: Map<string, string> = new Map<string, string>();
   private declinedRetryByTabId: Record<string, BrowserHttpsFirstDeclinedRetry | undefined> = {};
   private httpSessionGrantByTabId: Record<string, BrowserHttpsFirstHttpSessionGrant | undefined> = {};
   private privateHttpFallbackExceptionsByKey: Record<string, boolean | undefined> = {};
@@ -143,7 +143,6 @@ export class BrowserHttpsFirstNavigationService {
       !this.urlsMatch(this.buildUpgradeUrl(normalizedFallbackUrl), normalizedUpgradedUrl)) {
       return false;
     }
-    this.explicitlyTypedHttpByTabId.delete(normalizedTabId);
     this.clearDeclinedRetry(normalizedTabId);
     this.clearHttpSessionGrant(normalizedTabId);
     this.attemptsByTabId[normalizedTabId] = {
@@ -175,8 +174,7 @@ export class BrowserHttpsFirstNavigationService {
     targetUrl: string,
     browserGeneratedHttpFallbackUrl: string,
     boundary: BrowserDataBoundaryInput,
-    fallbackExecutor: BrowserHttpsFirstFallbackExecutor,
-    explicitlyTypedHttp: boolean = false
+    fallbackExecutor: BrowserHttpsFirstFallbackExecutor
   ): boolean {
     const normalizedTabId = tabId.trim();
     if (normalizedTabId.length === 0) {
@@ -193,10 +191,6 @@ export class BrowserHttpsFirstNavigationService {
       );
     }
     this.cancelAttempt(normalizedTabId);
-    if (explicitlyTypedHttp && !this.settingsRepository.getSettings().httpsFirstEnabled &&
-      /^http:\/\//i.test(targetUrl)) {
-      this.explicitlyTypedHttpByTabId.set(normalizedTabId, targetUrl);
-    }
     return this.beginMainFrameNavigation(normalizedTabId, targetUrl, boundary);
   }
 
@@ -206,10 +200,6 @@ export class BrowserHttpsFirstNavigationService {
     boundary: BrowserDataBoundaryInput
   ): boolean {
     const normalizedUrl = targetUrl.trim();
-    const typedUrl = this.explicitlyTypedHttpByTabId.get(tabId);
-    if (typedUrl !== undefined && !this.urlsMatch(normalizedUrl, typedUrl)) {
-      this.explicitlyTypedHttpByTabId.delete(tabId);
-    }
     if (!this.isHttpOrHttpsUrl(normalizedUrl)) {
       return false;
     }
@@ -288,11 +278,9 @@ export class BrowserHttpsFirstNavigationService {
     boundary: BrowserDataBoundaryInput
   ): BrowserHttpsFirstUpgradeDecision | undefined {
     const normalizedUrl = targetUrl.trim();
-    const strictMode = this.settingsRepository.getSettings().httpsFirstEnabled;
-    const typedUrl = this.explicitlyTypedHttpByTabId.get(tabId);
-    this.explicitlyTypedHttpByTabId.delete(tabId);
-    if (request === undefined || !this.isGetRequest(request) ||
-      (!strictMode && typedUrl !== undefined && this.urlsMatch(normalizedUrl, typedUrl))) {
+    // Bare domains get their initial scheme during address resolution. Only strict mode rewrites HTTP links.
+    if (!/^http:\/\//i.test(normalizedUrl) || request === undefined ||
+      !this.settingsRepository.getSettings().httpsFirstEnabled || !this.isGetRequest(request)) {
       return undefined;
     }
     const upgradedUrl = this.buildUpgradeUrl(normalizedUrl);
@@ -304,7 +292,7 @@ export class BrowserHttpsFirstNavigationService {
       attemptId: this.allocateAttemptId(),
       originalUrl: normalizedUrl,
       upgradedUrl: upgradedUrl,
-      strictMode: strictMode,
+      strictMode: true,
       boundary: buildBrowserDataBoundary(boundary),
       source: 'intercepted_http',
       phase: 'upgrading',
@@ -454,9 +442,17 @@ export class BrowserHttpsFirstNavigationService {
     };
   }
 
-  executePreparedFallback(prepared: BrowserHttpsFirstPreparedFallback): boolean {
+  executePreparedFallback(
+    prepared: BrowserHttpsFirstPreparedFallback,
+    onConfirmationRequired?: (decision: BrowserHttpsFirstFailureDecision) => void
+  ): boolean {
     const attempt = this.attemptsByTabId[prepared.tabId];
     if (attempt === undefined || attempt.attemptId !== prepared.attemptId || attempt.phase !== 'fallback_prepared') {
+      return false;
+    }
+    const confirmation = this.recheckAutomaticFallback(prepared.tabId, attempt);
+    if (confirmation !== undefined) {
+      onConfirmationRequired?.(confirmation);
       return false;
     }
     const expiresAt = prepared.rememberSiteException ? Date.now() + HTTP_FALLBACK_EXCEPTION_LIFETIME_MS : 0;
@@ -490,7 +486,6 @@ export class BrowserHttpsFirstNavigationService {
 
   cancelAttempt(tabId: string, attemptId: number = 0): void {
     if (attemptId <= 0) {
-      this.explicitlyTypedHttpByTabId.delete(tabId);
       this.clearDeclinedRetry(tabId);
     }
     const attempt = this.attemptsByTabId[tabId];
@@ -508,10 +503,6 @@ export class BrowserHttpsFirstNavigationService {
   }
 
   finishNavigation(tabId: string, url: string): void {
-    const typedUrl = this.explicitlyTypedHttpByTabId.get(tabId);
-    if (typedUrl !== undefined && this.urlsMatch(typedUrl, url)) {
-      this.explicitlyTypedHttpByTabId.delete(tabId);
-    }
     const normalizedUrl = url.trim();
     const attempt = this.attemptsByTabId[tabId];
     if (attempt === undefined) {
@@ -530,7 +521,6 @@ export class BrowserHttpsFirstNavigationService {
   }
 
   clearTab(tabId: string): void {
-    this.explicitlyTypedHttpByTabId.delete(tabId);
     this.attemptsByTabId[tabId] = undefined;
     this.clearDeclinedRetry(tabId);
     this.clearHttpSessionGrant(tabId);
@@ -881,19 +871,40 @@ export class BrowserHttpsFirstNavigationService {
       this.cancelAttempt(tabId, attempt.attemptId);
       return this.buildNormalFailureDecision(requestUrl, reason);
     }
+    if (attempt.phase !== 'upgrading') {
+      return this.recheckAutomaticFallback(tabId, attempt) ??
+        this.buildFallbackDecision(tabId, attempt, 'suppress_duplicate', reason);
+    }
+    // Apply the policy at failure time, even if the request began before the setting changed.
+    attempt.strictMode = this.settingsRepository.getSettings().httpsFirstEnabled;
+    attempt.phase = attempt.strictMode ? 'awaiting_http_confirmation' : 'automatic_http_fallback_pending';
+    attempt.failedUrl = requestUrl.trim();
+    return this.buildFallbackDecision(tabId, attempt, 'apply', reason);
+  }
+
+  private recheckAutomaticFallback(
+    tabId: string,
+    attempt: BrowserHttpsFirstUpgradeAttempt
+  ): BrowserHttpsFirstFailureDecision | undefined {
+    if (attempt.strictMode || !this.settingsRepository.getSettings().httpsFirstEnabled) {
+      return undefined;
+    }
+    // A late redirect and the deferred HTTP load can race. Retire the queued load's id before prompting.
+    attempt.attemptId = this.allocateAttemptId();
+    attempt.strictMode = true;
+    attempt.phase = 'awaiting_http_confirmation';
+    return this.buildFallbackDecision(tabId, attempt, 'apply', 'strict_mode_enabled');
+  }
+
+  private buildFallbackDecision(
+    tabId: string,
+    attempt: BrowserHttpsFirstUpgradeAttempt,
+    delivery: BrowserHttpsFirstFailureDelivery,
+    reason: string
+  ): BrowserHttpsFirstFailureDecision {
     const action: BrowserHttpsFirstFailureAction = attempt.strictMode
       ? 'require_http_confirmation'
       : 'automatic_http_fallback';
-    const delivery: BrowserHttpsFirstFailureDelivery =
-      attempt.phase === 'upgrading'
-      ? 'apply'
-      : 'suppress_duplicate';
-    if (delivery === 'apply') {
-      attempt.phase = action === 'require_http_confirmation'
-        ? 'awaiting_http_confirmation'
-        : 'automatic_http_fallback_pending';
-      attempt.failedUrl = requestUrl.trim();
-    }
     hilog.info(
       HTTPS_FIRST_LOG_DOMAIN,
       HTTPS_FIRST_LOG_TAG,
@@ -908,7 +919,7 @@ export class BrowserHttpsFirstNavigationService {
       action: action,
       delivery: delivery,
       attemptId: attempt.attemptId,
-      failedUrl: attempt.failedUrl.length > 0 ? attempt.failedUrl : requestUrl.trim(),
+      failedUrl: attempt.failedUrl,
       fallbackUrl: attempt.originalUrl,
       reason: reason
     };
@@ -926,32 +937,7 @@ export class BrowserHttpsFirstNavigationService {
   }
 
   private urlsMatch(left: string, right: string): boolean {
-    const normalizedLeft = this.normalizeUrlIdentity(left);
-    const normalizedRight = this.normalizeUrlIdentity(right);
-    return normalizedLeft.length > 0 && normalizedLeft === normalizedRight;
-  }
-
-  private normalizeUrlIdentity(url: string): string {
-    const trimmed = url.trim();
-    const target = this.siteIdentityService.resolveSiteSettingTarget(trimmed);
-    if (target === undefined) {
-      return trimmed;
-    }
-    const schemeEnd = trimmed.indexOf('://');
-    if (schemeEnd < 0) {
-      return trimmed;
-    }
-    const remainder = trimmed.substring(schemeEnd + 3);
-    const suffixStart = remainder.search(/[/?#]/);
-    let suffix = suffixStart >= 0 ? remainder.substring(suffixStart) : '/';
-    const fragmentStart = suffix.indexOf('#');
-    if (fragmentStart >= 0) {
-      suffix = suffix.substring(0, fragmentStart);
-    }
-    if (suffix.length === 0 || suffix.startsWith('?')) {
-      suffix = `/${suffix}`;
-    }
-    return `${target.canonicalOrigin}${suffix}`;
+    return isSameHttpRequestUrl(left, right);
   }
 
   private allocateAttemptId(): number {

@@ -15350,7 +15350,7 @@
     },
     {
       "name": "settings_privacy_protection_https_first_footer",
-      "value": "公网网站默认优先使用 HTTPS。开启后，首次回退到 HTTP 前会询问。局域网地址按原协议打开。"
+      "value": "关闭时，HTTP 链接按原协议打开。开启后，公网网站优先使用 HTTPS，首次回退到 HTTP 前会询问。局域网地址始终按原协议打开。"
     },
     {
       "name": "settings_privacy_protection_safe_browsing",

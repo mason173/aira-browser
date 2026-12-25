@@ -1,5 +1,5 @@
 export interface BrowserWebSecuritySettings {
-  // Persisted preference for strict HTTP fallback confirmation. Both modes try HTTPS.
+  // Strict mode upgrades public HTTP links and asks before falling back to HTTP.
   httpsFirstEnabled: boolean;
   safeBrowsingEnabled: boolean;
   javaScriptEnabled: boolean;

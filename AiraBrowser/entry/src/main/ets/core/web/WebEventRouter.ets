@@ -1,5 +1,6 @@
 import { BrowserTabState } from '../tabs/TabManager';
 import { isBrowserNewWindowTestUrl } from '../../app/debug/BrowserNewWindowTestPage';
+import { isSameHttpRequestUrl } from '../../common/utils/HttpRequestUrl';
 
 interface WebEventRouteContext {
   tabId: string;
@@ -144,6 +145,11 @@ export class WebEventRouter {
       return;
     }
     const context = this.resolveContext(tabId);
+    // A controller URL can be serialized before the first Web request. Keep its bound navigation id.
+    if (context?.phase === 'pending' && context.targetUrl !== normalizedUrl &&
+      isSameHttpRequestUrl(context.targetUrl, normalizedUrl)) {
+      context.targetUrl = normalizedUrl;
+    }
     if (context !== undefined &&
       this.normalizeNavigationTarget(context.targetUrl) === this.normalizeNavigationTarget(normalizedUrl)) {
       context.strict = strict;
@@ -184,7 +190,8 @@ export class WebEventRouter {
     const normalizedCommittedUrl = this.normalizeNavigationTarget(context.committedUrl);
     if (normalizedEventUrl === normalizedTargetUrl ||
       normalizedEventUrl === normalizedAcceptedUrl ||
-      normalizedEventUrl === normalizedCommittedUrl) {
+      normalizedEventUrl === normalizedCommittedUrl ||
+      (kind === 'error_receive' && isSameHttpRequestUrl(context.targetUrl, eventUrl))) {
       this.markAcceptedMainFrameUrl(tabId, eventUrl, kind);
       const updatedContext = this.resolveContext(tabId) ?? context;
       return this.buildMainFrameEventDecision(

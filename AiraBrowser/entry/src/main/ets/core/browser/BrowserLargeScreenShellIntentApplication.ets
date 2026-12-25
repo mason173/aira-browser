@@ -765,11 +765,12 @@ export class BrowserLargeScreenShellIntentApplication {
         return;
       }
       if (intent.openInNewTab === true) {
-        void this.dependencies.foregroundTabCreationCoordinator.createNewTab({
-          initialUrl: targetUrl,
-          initialTitle: intent.title?.trim().length ? intent.title as string : targetUrl,
-          options: this.dependencies.windowContextCoordinator.resolveCurrentTabSessionBoundary(),
-          runtimeOptions: {}
+        this.dependencies.appUrlOpenCoordinator.open({
+          url: targetUrl,
+          title: intent.title,
+          intent: 'new_tab',
+          source: 'bookmark',
+          createOptions: this.dependencies.windowContextCoordinator.resolveCurrentTabSessionBoundary()
         });
         return;
       }

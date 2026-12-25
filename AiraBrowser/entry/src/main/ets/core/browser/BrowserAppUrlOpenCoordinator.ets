@@ -84,7 +84,6 @@ export interface BrowserAppUrlOpenRequest {
   openerTabId?: string;
   requestId?: string;
   browserGeneratedHttpFallbackUrl?: string;
-  explicitlyTypedHttp?: boolean;
   redactDiagnostics?: boolean;
   prepareCreatedTab?: (tabId: string) => void;
 }
@@ -110,7 +109,6 @@ interface BrowserAppUrlOpenPlan {
   requestId: string;
   message: string;
   browserGeneratedHttpFallbackUrl: string;
-  explicitlyTypedHttp?: boolean;
   prepareCreatedTab?: (tabId: string) => void;
 }
 
@@ -208,8 +206,7 @@ export class BrowserAppUrlOpenCoordinator {
     helperMessage: string,
     createOptions: BrowserCreateTabOptions,
     title: string = resolveBrowserNewWindowTestTitle(url, url),
-    browserGeneratedHttpFallbackUrl: string = '',
-    explicitlyTypedHttp: boolean = false
+    browserGeneratedHttpFallbackUrl: string = ''
   ): void {
     this.open({
       url: url,
@@ -222,8 +219,7 @@ export class BrowserAppUrlOpenCoordinator {
       dataScope: createOptions.dataScope,
       createOptions: createOptions,
       openerTabId: createOptions.openerTabId,
-      browserGeneratedHttpFallbackUrl: browserGeneratedHttpFallbackUrl,
-      explicitlyTypedHttp: explicitlyTypedHttp
+      browserGeneratedHttpFallbackUrl: browserGeneratedHttpFallbackUrl
     });
   }
 
@@ -677,7 +673,6 @@ export class BrowserAppUrlOpenCoordinator {
       requestId: requestId,
       message: this.resolveMessage(intent, request.helperMessage),
       browserGeneratedHttpFallbackUrl: request.browserGeneratedHttpFallbackUrl?.trim() ?? '',
-      explicitlyTypedHttp: request.explicitlyTypedHttp,
       prepareCreatedTab: request.prepareCreatedTab
     };
   }
@@ -696,8 +691,7 @@ export class BrowserAppUrlOpenCoordinator {
         dataScope: plan.dataScope
       },
       (fallbackTabId: string, fallbackUrl: string): boolean =>
-        this.dependencies.webLoadRuntimeCoordinator.loadUrlForTab(fallbackTabId, fallbackUrl, true, false, true, 'AppUrlOpenHttpsFallback'),
-      plan.explicitlyTypedHttp === true
+        this.dependencies.webLoadRuntimeCoordinator.loadUrlForTab(fallbackTabId, fallbackUrl, true, false, true, 'AppUrlOpenHttpsFallback')
     );
   }
 

@@ -8,7 +8,7 @@ const { test } = require('node:test');
 const ts = require('./lib/deveco-typescript.cjs');
 const root = path.resolve(__dirname, '../AiraBrowser/entry/src/main/ets');
 
-function runtime() {
+function runtime(imports = {}) {
   const cache = new Map();
   const timers = new Map();
   let nextTimer = 0;
@@ -33,6 +33,7 @@ function runtime() {
       setTimeout: callback => { timers.set(++nextTimer, callback); return nextTimer; },
       clearTimeout: timer => timers.delete(timer),
       require(id) {
+        if (Object.hasOwn(imports, id)) return imports[id];
         if (id === '@ohos.router') return { default: router };
         if (id === '@ohos.url') return { default: { URL: { parseURL: value => new URL(value) } } };
         assert.ok(id.startsWith('.'), `Unexpected platform import: ${id}`);
@@ -67,7 +68,7 @@ function runtime() {
     buildFolderBookmarkCounts: () => ({ counts: new Map() })
   };
   return {
-    store, constants, nodes, find, feature, Coordinator, routes,
+    load, store, constants, nodes, find, feature, Coordinator, routes,
     PhoneCoordinator: load('core/bookmarks/BookmarkManagerBrowseSessionCoordinator').BookmarkManagerBrowseSessionCoordinator,
     flushTimers() { const callbacks = [...timers.values()]; timers.clear(); callbacks.forEach(callback => callback()); }
   };
@@ -386,6 +387,127 @@ test('phone bookmark opening remembers the active folder before exiting; denied 
   assert.equal(r.store.peek('regular').offset, 456);
   assert.equal(r.routes[0].params.openUrl, 'https://example.com');
   assert.equal(r.routes[0].params.openIntent, 'current_tab');
+});
+
+function bookmarkNavigation(strict, fromHome) {
+  const r = runtime({
+    '@kit.PerformanceAnalysisKit': { hilog: { info() {} } },
+    '@kit.NetworkKit': {},
+    '../../services/viewer/DocumentViewerHtmlFileTransport': {
+      documentViewerHtmlFileTransport: { isTransportUrl: () => false }
+    },
+    '../../data/preferences/BrowserWebSecuritySettingsRepository': {
+      sharedBrowserWebSecuritySettingsRepository: {
+        getSettings: () => ({ httpsFirstEnabled: strict }),
+        isHttpFallbackSiteAllowed: () => false, readHttpsFirstHttpSessionGrant: () => undefined,
+        clearHttpsFirstDeclinedRetry() {}, clearHttpsFirstHttpSessionGrant() {}
+      }
+    }
+  });
+  const { BrowserNativeNavigationConsumeCoordinator } = r.load('core/navigation/BrowserNativeNavigationConsumeCoordinator');
+  const { BrowserAppUrlOpenCoordinator } = r.load('core/browser/BrowserAppUrlOpenCoordinator');
+  const { BrowserWebNavigationInterceptionCoordinator } = r.load('core/browser/BrowserWebNavigationInterceptionCoordinator');
+  const boundary = { profileId: 'profile-main', privacyMode: 'regular', dataScope: 'profile_persistent' };
+  const contexts = { buildCreateOptions: () => boundary, resolveContext: () => boundary };
+  const state = fromHome ? { tabs: [], activeTabId: '' } : { tabs: [{ id: 'active', ...boundary }], activeTabId: 'active' };
+  const loads = [];
+  function createTab(request) {
+    request.prepareCreatedTab('created');
+    loads.push({ tabId: 'created', targetUrl: request.initialUrl });
+    return 'created';
+  }
+  const app = new BrowserAppUrlOpenCoordinator({
+    resolveForegroundTabCreationState: () => state, isHomeSurfaceVisible: () => fromHome,
+    applyAddressInput() {}, applyMessage() {}
+  }, {
+    tabScopedEventContextCoordinator: contexts, recentActionManager: { recordOperate() {} },
+    foregroundTabCreationCoordinator: { createNewTabNow: createTab, createNewTab: createTab },
+    addressDisplayCoordinator: { resolveCommittedDisplay: (_tabId, url) => url },
+    offlineFastFailureCoordinator: { applyIfNeeded: () => false }, searchSuggestionCoordinator: { reset() {} },
+    webLoadRuntimeCoordinator: {
+      buildOpenResolvedUrlApplicationResult: (tabId, targetUrl) => ({ tabId, targetUrl }),
+      executeOpenResolvedUrl(load) { loads.push(load); return { status: 'loaded' }; }
+    }
+  });
+  const consume = new BrowserNativeNavigationConsumeCoordinator({
+    getActiveTabId: () => state.activeTabId, getRouteParams: () => r.routes.at(-1).params,
+    getConsumedRouteToken: () => '', setConsumedRouteToken() {}, openBrowserRequest: request => app.open(request)
+  });
+  const interception = new BrowserWebNavigationInterceptionCoordinator({
+    tabScopedEventContextCoordinator: contexts, adBlockCoordinator: {
+      cleanNavigationUrl: () => ({ changed: false }), shouldBlockMainFrameNavigation: () => false
+    },
+    telegramWebCompatibilityService: { shouldRewriteMainFrameNavigation: () => false, resolveVisibleUrl: url => url }
+  });
+  const p = phone(r);
+  p.enter({ folderId: 'regular-deep' });
+  r.feature.authorizeNavigation = () => {};
+  return {
+    async open(url, intent = 'current_tab') {
+      p.coordinator.openBookmark({ ...r.find('regular-link'), url }, intent, 'regular', 'profile_persistent');
+      consume.consume();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(loads.length, 1);
+      assert.equal(loads[0].targetUrl, url);
+      return loads.shift();
+    },
+    intercept(load, { source = 'load_intercept', gesture = false, redirect = false } = {}) {
+      return interception.resolveMainFrameWebUrlDecision({
+        ...load, source,
+        request: { getRequestMethod: () => 'GET', isRedirect: () => redirect, isRequestGesture: () => gesture }
+      }, {
+        isAdBlockCapabilitySupported: () => false, isControllerAttached: () => true,
+        shouldStrengthenAdBlockingForSmoothScroll: () => false
+      });
+    }
+  };
+}
+
+for (const [scenario, fromHome, intent, http] of [
+  ['from home', true, 'current_tab', 'http://www.legacy.example/'],
+  ['in the active tab', false, 'current_tab', 'http://www.legacy.example:8080/path?q=one#section'],
+  ['in a new tab', false, 'new_tab', 'http://www.legacy.example/']
+]) {
+  test(`HTTP bookmarks open on the first tap ${scenario}`, async () => {
+    const https = http.replace('http:', 'https:');
+    const ordinary = bookmarkNavigation(false, fromHome);
+    const load = await ordinary.open(http, intent);
+    assert.equal(load.tabId, fromHome || intent === 'new_tab' ? 'created' : 'active');
+    const first = ordinary.intercept(load);
+    assert.equal(first.targetUrl, http);
+    assert.equal(first.action, 'allow_web');
+    assert.equal(ordinary.intercept(await ordinary.open(https, intent)).action, 'allow_web');
+    const strict = bookmarkNavigation(true, fromHome);
+    assert.equal(strict.intercept(await strict.open(http, intent)).targetUrl, https);
+  });
+}
+
+test('HTTP page links, new tabs and redirects keep their protocol unless strict HTTPS is enabled', async () => {
+  for (const strict of [false, true]) {
+    const navigation = bookmarkNavigation(strict, false);
+    const { tabId } = await navigation.open('https://start.example/');
+    const targetUrl = 'http://legacy.example:8080/a%2Fb?q=one#part';
+    for (const [id, flags] of [[tabId, { gesture: true }], ['new', {}], [tabId, { redirect: true }]]) {
+      const link = { tabId: id, targetUrl };
+      const first = navigation.intercept(link, { ...flags, source: 'override_url_loading' });
+      assert.equal(first.action, 'allow_web');
+      const decision = navigation.intercept(link, flags);
+      assert.equal(decision.targetUrl, strict ? targetUrl.replace('http:', 'https:') : targetUrl);
+      assert.equal(decision.action, strict ? 'rewrite_same_web_navigation' : 'allow_web');
+    }
+  }
+});
+
+test('an encoded HTTP bookmark still honors the current HTTPS setting on the first request', async () => {
+  const http = 'http://legacy.example/文章?q=中文#section';
+  const serialized = new URL(http).href.split('#')[0];
+  for (const strict of [false, true]) {
+    const navigation = bookmarkNavigation(strict, true);
+    const load = await navigation.open(http);
+    const first = navigation.intercept({ ...load, targetUrl: serialized });
+    assert.equal(first.targetUrl, strict ? serialized.replace('http:', 'https:') : serialized);
+    assert.equal(first.action, strict ? 'rewrite_same_web_navigation' : 'allow_web');
+  }
 });
 
 test('phone startup restoration never overrides a newer folder choice or schedules work after disposal', () => {
