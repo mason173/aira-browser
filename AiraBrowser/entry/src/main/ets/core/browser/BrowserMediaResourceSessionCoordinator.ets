@@ -12,6 +12,8 @@ import {
 import { DownloadRuntimeService, ManualDownloadRequestInput } from '../../services/download/DownloadRuntimeService';
 import {
   MediaResourceBatchAction,
+  MediaResourceSurfaceTab,
+  belongsToMediaResourceTab,
   selectedMediaResourcesForAction
 } from '../../features/mediaDiscovery/MediaResourceSelection';
 import { MediaManifestProcessingService } from '../../services/media/MediaManifestProcessingService';
@@ -48,6 +50,7 @@ export interface BrowserMediaResourcesOverlayAction {
   resourceAction?: MediaResourceAction;
   candidateIds?: string[];
   batchAction?: MediaResourceBatchAction;
+  batchTab?: MediaResourceSurfaceTab;
 }
 
 export type BrowserHlsTakeoverAction =
@@ -189,7 +192,7 @@ export class BrowserMediaResourceSessionCoordinator {
       return;
     }
     if (action.type === 'batch') {
-      void this.handleResourceBatchAction(action.candidateIds ?? [], action.batchAction);
+      void this.handleResourceBatchAction(action.candidateIds ?? [], action.batchAction, action.batchTab);
       return;
     }
     if (action.candidateId !== undefined && action.resourceAction !== undefined) {
@@ -369,11 +372,15 @@ export class BrowserMediaResourceSessionCoordinator {
     }
   }
 
-  private async handleResourceBatchAction(candidateIds: string[], action?: MediaResourceBatchAction): Promise<void> {
-    if (action === undefined || this.batchDownloadInFlight) {
+  private async handleResourceBatchAction(
+    candidateIds: string[], action?: MediaResourceBatchAction, tab?: MediaResourceSurfaceTab
+  ): Promise<void> {
+    if (action === undefined || tab === undefined || this.batchDownloadInFlight) {
       return;
     }
-    const selected = selectedMediaResourcesForAction(candidateIds, this.snapshot.resourceListItems, action);
+    const candidates = this.snapshot.resourceListItems.filter((item: MediaResourceListItem) =>
+      belongsToMediaResourceTab(item, tab));
+    const selected = selectedMediaResourcesForAction(candidateIds, candidates, action);
     const input: BrowserMediaDiscoverySurfaceInput = {
       tabId: this.mediaDiscoveryHost.resolveActiveTabId(),
       runtime: this.mediaDiscoveryHost.buildRuntimeContext(),

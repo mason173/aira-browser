@@ -1,4 +1,4 @@
-import { MediaResourceAction, MediaResourceListItem } from './MediaResourceProjectionModels';
+import { MediaResourceListItem } from './MediaResourceProjectionModels';
 
 export type MediaResourceSurfaceTab = 'video' | 'other';
 export type MediaResourceBatchAction = 'download' | 'copy';
@@ -18,7 +18,7 @@ export function belongsToMediaResourceTab(candidate: MediaResourceListItem, tab:
 }
 
 export function isSelectableMediaResource(candidate: MediaResourceListItem): boolean {
-  return belongsToMediaResourceTab(candidate, 'other') &&
+  return candidate.family !== 'segment' &&
     (candidate.actions.indexOf('download') >= 0 || candidate.actions.indexOf('copy') >= 0);
 }
 
@@ -28,9 +28,9 @@ export function reconcileMediaResourceSelection(ids: string[], candidates: Media
 }
 
 export function selectedMediaResourcesForAction(
-  ids: string[], candidates: MediaResourceListItem[], action: MediaResourceAction
+  ids: string[], candidates: MediaResourceListItem[], action: MediaResourceBatchAction
 ): MediaResourceListItem[] {
-  const selectedIds = reconcileMediaResourceSelection(ids, candidates);
+  const selectedIds = new Set<string>(ids);
   return candidates.filter((candidate: MediaResourceListItem) =>
-    selectedIds.indexOf(candidate.id) >= 0 && candidate.actions.indexOf(action) >= 0);
+    selectedIds.has(candidate.id) && isSelectableMediaResource(candidate) && candidate.actions.indexOf(action) >= 0);
 }

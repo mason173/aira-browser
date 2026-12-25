@@ -45,17 +45,33 @@ const item = (id, family = 'image', actions = ['download', 'copy']) => ({
 const boundary = () => ({ windowId: 'source-window', profileId: 'main',
   privacyMode: 'private', dataScope: 'session_ephemeral', sourcePageUrl: 'https://page.example.test/gallery' });
 
-test('selection excludes videos, segments, stale and unavailable IDs, and honors each action', () => {
+test('selection excludes segments, stale and unavailable IDs, and honors each action', () => {
   const candidates = [item('image'), item('copy-only', 'file', ['copy']), item('audio', 'audio'),
     item('video', 'video'), item('segment', 'segment'), item('unavailable', 'file', [])];
   const ids = ['image', 'image', 'copy-only', 'audio', 'video', 'segment', 'unavailable', 'gone'];
-  assert.equal(selection.reconcileMediaResourceSelection(ids, candidates).join(','), 'image,copy-only,audio');
-  assert.equal(selection.selectedMediaResourcesForAction(ids, candidates, 'download').map(x => x.id).join(','), 'image,audio');
-  assert.equal(selection.selectedMediaResourcesForAction(ids, candidates, 'copy').length, 3);
+  assert.equal(selection.reconcileMediaResourceSelection(ids, candidates).join(','), 'image,copy-only,audio,video');
+  assert.equal(selection.selectedMediaResourcesForAction(ids, candidates, 'download').map(x => x.id).join(','), 'image,audio,video');
+  assert.equal(selection.selectedMediaResourcesForAction(ids, candidates, 'copy').length, 4);
   assert.equal(selection.reconcileMediaResourceSelection(['image'], []).length, 0, 'removed images leave selection');
   assert.equal(selection.belongsToMediaResourceTab(item('audio-manifest', 'manifest'), 'video'), true);
   assert.equal(selection.belongsToMediaResourceTab({ ...item('audio-manifest', 'manifest'),
     acquisition: { primaryTrack: { role: 'audio' } } }, 'other'), true);
+});
+
+test('video selection follows visible candidates and per-action availability as discovery updates', () => {
+  const video = item('video', 'video');
+  const hls = { ...item('hls', 'manifest'), kind: 'hls' };
+  const dash = item('dash', 'manifest', ['parse_manifest', 'copy']);
+  const parseOnly = item('parse', 'manifest', ['parse_manifest']);
+  const unavailable = { ...item('expired', 'video', []), status: 'expired' };
+  const candidates = [video, hls, dash, parseOnly, unavailable, item('image'), item('segment', 'segment')];
+  const visible = candidates.filter(x => selection.belongsToMediaResourceTab(x, 'video'));
+  const ids = visible.filter(selection.isSelectableMediaResource).map(x => x.id);
+  assert.deepEqual(ids, ['video', 'hls', 'dash']);
+  assert.equal(selection.selectedMediaResourcesForAction(ids, visible, 'download').map(x => x.id).join(','), 'video,hls');
+  assert.equal(selection.selectedMediaResourcesForAction(ids, visible, 'copy').map(x => x.id).join(','), 'video,hls,dash');
+  const refreshed = [dash, parseOnly, { ...video, actions: [] }, item('new', 'video')];
+  assert.equal(selection.reconcileMediaResourceSelection(ids, refreshed).join(','), 'dash');
 });
 
 test('rapid captures have unique IDs and silent batch confirmation preserves another pending prompt', async () => {
@@ -162,8 +178,8 @@ test('batch actions resolve captured context once, deduplicate URLs, reject stal
     return { queued: requests.length, failed: 0 };
   } };
   const ids = ['first', 'duplicate', 'first', 'second', 'video', 'other-tab', 'gone'];
-  const running = f.session.handleResourceBatchAction(ids, 'download');
-  await f.session.handleResourceBatchAction(ids, 'download');
+  const running = f.session.handleResourceBatchAction(ids, 'download', 'other');
+  await f.session.handleResourceBatchAction(ids, 'download', 'other');
   assert.equal(queued.length, 1);
   assert.equal(queued[0].length, 2);
   assert.equal(queued[0][0].headers.Cookie, 'fixture');
@@ -173,9 +189,31 @@ test('batch actions resolve captured context once, deduplicate URLs, reject stal
   await running;
   assert.equal(f.session.batchDownloadInFlight, false);
   assert.ok(f.toasts.at(-1).includes('batch_added:2'));
-  await f.session.handleResourceBatchAction(ids, 'copy');
+  await f.session.handleResourceBatchAction(ids, 'copy', 'other');
   assert.equal(f.copies[0][0], `${first.url}\nhttps://cdn.example.test/second.png`);
   assert.equal(f.closed, 1, 'copy keeps the selection surface open');
-  await f.session.handleResourceBatchAction(['gone'], 'download');
+  await f.session.handleResourceBatchAction(['gone'], 'download', 'other');
   assert.ok(f.toasts.at(-1).includes('batch_unavailable'));
+});
+
+test('video batches stay in the originating resource tab for both copy and download', async () => {
+  const video = { ...item('video', 'video'), url: 'https://cdn.example.test/video.mp4' };
+  const hls = { ...item('hls', 'manifest'), kind: 'hls', url: 'https://cdn.example.test/stream.m3u8' };
+  const dash = { ...item('dash', 'manifest', ['parse_manifest', 'copy']), url: 'https://cdn.example.test/dash.mpd' };
+  const candidates = [item('image'), video, { ...video, id: 'duplicate' }, hls, dash,
+    { ...video, id: 'stale', tabId: 'another-tab' }, item('segment', 'segment')];
+  const f = sessionFixture(candidates);
+  const candidateIds = candidates.map(x => x.id);
+  f.session.handleResourcesOverlayAction({ type: 'batch', candidateIds, batchAction: 'copy', batchTab: 'video' });
+  assert.equal(f.copies[0][0], [video.url, hls.url, dash.url].join('\n'));
+  assert.equal(f.closed, 0);
+  const queued = [];
+  f.session.downloadService = { async requestConfirmedManualDownloads(requests) {
+    queued.push(...requests);
+    return { queued: requests.length, failed: 0 };
+  } };
+  await f.session.handleResourceBatchAction(candidateIds, 'download', 'video');
+  assert.deepEqual(queued.map(x => x.url), [video.url, hls.url]);
+  assert.equal(f.closed, 1);
+  assert.ok(f.resolutions.every(x => ['video', 'duplicate', 'hls', 'dash'].includes(x.id)));
 });

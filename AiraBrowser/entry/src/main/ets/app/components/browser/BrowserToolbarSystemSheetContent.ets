@@ -13,7 +13,7 @@ import {
 } from '../../../core/userscripts/BrowserUserScriptApplicationCoordinator';
 import { UserScriptPageActionsState } from '../../../features/userscripts/UserScriptRuntimeModels';
 import { MediaResourceAction } from '../../../features/mediaDiscovery/MediaResourceProjectionModels';
-import { MediaResourceBatchAction } from '../../../features/mediaDiscovery/MediaResourceSelection';
+import { MediaResourceBatchAction, MediaResourceSurfaceTab } from '../../../features/mediaDiscovery/MediaResourceSelection';
 import { AppProxyQuickSheetContent } from '../settings/AppProxyQuickSheetContent';
 import { UserScriptPageActionsSheet } from '../userscripts/UserScriptPageActionsSheet';
 import { BrowserMediaResourcesSheet } from './BrowserMediaResourcesSheet';
@@ -102,11 +102,12 @@ export struct BrowserToolbarSystemSheetContent {
             resourceAction: action
           });
         },
-        onBatchAction: (candidateIds: string[], action: MediaResourceBatchAction) => {
+        onBatchAction: (candidateIds: string[], action: MediaResourceBatchAction, tab: MediaResourceSurfaceTab) => {
           this.onMediaResourceAction({
             type: 'batch',
             candidateIds: candidateIds,
-            batchAction: action
+            batchAction: action,
+            batchTab: tab
           });
         }
       })
