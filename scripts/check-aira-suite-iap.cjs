@@ -16,7 +16,7 @@ function fixture(){
   createPurchase:(_ctx,input)=>{assert.equal(input.productId,'aira_suite_lifetime');assert.equal(input.productType,1);assert.equal(input.applicationUserName,'binding:u');assert.equal(input.developerPayload,checkoutReference);return step('purchase',{purchaseData:receipt(suite)});},
   queryPurchases:(_ctx,input)=>{
    const query='restore:'+input.productType+':'+input.queryType;
-   return step(query,{purchaseDataList:emptyQueries.has(query)?[]:[receipt(suite),receipt({productId:'aira_pro_lifetime',purchaseToken:'own',purchaseOrderId:'own',productType:1})]});
+   return step(query,{purchaseDataList:emptyQueries.has(query)?[]:[receipt({productId:'aira_pro_lifetime',purchaseToken:'own',purchaseOrderId:'own',productType:1}),receipt(suite)]});
   },
   finishPurchase:(_ctx,input)=>{assert.equal(input.productType,1);assert.equal(input.purchaseToken,'suite-token');assert.equal(input.purchaseOrderId,'suite-order');return step('finish');}
  };
@@ -108,4 +108,15 @@ test('cashier-induced inactivity does not discard a paid order from the same acc
 });
 test('rejected verification and an account change during verification never confirm delivery',async()=>{
  for(const mode of ['reject','stale']){const f=coordinatorFixture(mode),result=await f.owner.startProPurchase({},'suite_lifetime','u',()=>true,checkoutReference);assert.equal(result.ok,false);assert.deepEqual(f.calls,['purchase','verify']);}
+});
+
+test('one explicit restore checks subscriptions, unfinished and legacy orders, and prefers a suite receipt', async () => {
+ const f=fixture(),result=await f.service.restorePurchases({},false);
+ assert.deepEqual(f.calls,['restore:2:0','restore:1:2','restore:1:1']);
+ assert.equal(result.purchaseCount,2);
+ assert.equal(result.purchaseDataList[0],receipt(suite));
+ assert.equal(result.purchaseDataList[1],receipt({productId:'aira_pro_lifetime',purchaseToken:'own',purchaseOrderId:'own',productType:1}));
+ const partial=fixture();
+ partial.fail('restore:1:2');partial.emptyQuery('restore:1:1');partial.emptyQuery('restore:2:0');
+ assert.equal((await partial.service.restorePurchases({},false)).ok,false);
 });

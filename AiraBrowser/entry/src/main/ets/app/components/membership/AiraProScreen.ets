@@ -1,7 +1,12 @@
 import { ComponentActive, ComponentInactive } from '@kit.ArkUI';
-import { JuMembershipOffer, JuSettingItem } from 'design';
-import { KitappMembershipPage, KITAPP_CONTACT_EMAIL } from 'kitapp-membership';
-import { createAiraProMembershipOffer, createAiraProMembershipActions } from '../../../core/membership/AiraProMembershipCatalog';
+import { AiraProMembershipOffer, createAiraProMembershipOffer } from '../../../core/membership/AiraProMembershipCatalog';
+import { AiraKitappMembershipContent, AiraMembershipAction } from './AiraKitappMembershipContent';
+import { AiraKitappAppDetail } from './AiraKitappAppDetails';
+import { AiraKitappAppSheet } from './AiraKitappAppSheet';
+import { SystemSettingsLaunchService } from '../../../services/system/SystemSettingsLaunchService';
+import { AiraProSubscriptionSheet } from './AiraProSubscriptionSheet';
+import { BrowserSheetIconButton } from '../browser/BrowserModalBottomSheet';
+import { BrowserLargeScreenModalHeader } from '../browser/BrowserLargeScreenModalHeader';
 import { AIRA_SUITE_LIFETIME_PLAN_ID } from '../../../services/membership/HuaweiIapProductCatalog';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -58,11 +63,6 @@ import {
   AiraProPurchaseCoordinator,
   AiraProPurchaseFlowHostAdapter
 } from '../../../core/membership/AiraProPurchaseCoordinator';
-import { HuaweiIapProductView } from '../../../services/membership/HuaweiIapPurchaseService';
-import {
-  readCachedAiraProLifetimeStorePrice,
-  rememberAiraProLifetimeStorePrice
-} from '../../../services/membership/AiraProStorePricePolicy';
 import { SyncSettingsRefreshSignal } from '../../../core/sync/SyncSettingsRefreshSignal';
 import {
   sharedAiraSyncConfigStore,
@@ -78,13 +78,12 @@ import { AppServiceModeGateService } from '../../../services/settings/AppService
 import { MEMBERSHIP_REFRESH_ACCOUNT_VISIBLE_FRESH_MS } from '../../../services/membership/MembershipRefreshPolicyService';
 import { applyDesktopDialogSheetChrome } from '../common/DesktopDialogSheetChrome';
 
-type AiraProSheetKind = 'none' | 'login' | 'legalDocument' | 'selfHostingGuide' | 'donateIntro';
+type AiraProSheetKind = 'none' | 'login' | 'legalDocument' | 'selfHostingGuide' | 'donateIntro' | 'appDetail' | 'subscriptions';
 
-/** Temporary while the intro sheet is still being tuned. Turn off before release. */
 export type AiraProPresentationMode = 'page' | 'workspace';
 export type AiraProPageLayoutMode = 'phone' | 'large_screen';
 
-const AIRA_PRO_PAGE_CONTENT_MAX_WIDTH_VP: number = 760;
+const AIRA_PRO_PAGE_CONTENT_MAX_WIDTH_VP: number = 600;
 
 @Component
 export struct AiraProScreen {
@@ -96,6 +95,7 @@ export struct AiraProScreen {
   onRequestClose: () => void = () => {};
   private viewModel: AiraProOverviewViewModel = new AiraProOverviewViewModel();
   private purchaseCoordinator: AiraProPurchaseCoordinator = new AiraProPurchaseCoordinator(sharedMembershipFeature);
+  private systemSettingsLaunchService: SystemSettingsLaunchService = new SystemSettingsLaunchService();
   private navigationCoordinator: SettingsNavigationCoordinator = new SettingsNavigationCoordinator();
   private themeViewStateFactory: BrowserThemeViewStateFactory = new BrowserThemeViewStateFactory();
   private appServiceModeGateService: AppServiceModeGateService =
@@ -130,23 +130,17 @@ export struct AiraProScreen {
   private membershipMounted: boolean = false;
   @State private membershipActive: boolean = true;
   @State private membershipPaymentBusy: boolean = false;
-  @State private suiteOwned: boolean = false;
-  @State private membershipActions: JuSettingItem[] = [];
-  /** Set when this visit dismisses the intro, so a late membership refresh cannot reopen it. */
-  private donateIntroDismissedThisEntry: boolean = false;
+  private pendingSubscriptionId: string = '';
   private themePreferencesListenerKey: string = '';
   @State private dataScope: string = '';
   @State private privacyMode: string = '';
   @State private boundarySource: string = '';
-  private lifetimeStorePriceText: string = readCachedAiraProLifetimeStorePrice();
-  private lifetimeStorePriceRequest: number = 0;
   @State private state: AiraProOverviewViewState = this.viewModel.buildState(
     sharedMembershipFeature.getState(),
     this.dataScope,
-    this.privacyMode,
-    this.lifetimeStorePriceText
+    this.privacyMode
   );
-  @State private membershipOffer: JuMembershipOffer = createAiraProMembershipOffer(this.state);
+  @State private membershipOffer: AiraProMembershipOffer = createAiraProMembershipOffer(this.state, false);
   private complimentaryClaimInFlight: boolean = false;
   private membershipRedeemInFlight: boolean = false;
   private complimentaryClaimDialogController: CustomDialogController = new CustomDialogController({
@@ -208,6 +202,8 @@ export struct AiraProScreen {
   @State private activeSheetVisible: boolean = false;
   @State private activeSheetMounted: boolean = false;
   @State private activeSheetKind: AiraProSheetKind = 'none';
+  @State private selectedApp: AiraKitappAppDetail | undefined = undefined;
+  @State private openingMarket: boolean = false;
   @State private legalDocument: AiraLegalDocumentLink =
     resolveAiraLegalDocumentLink('user_service_agreement');
   @State private theme: BrowserThemeViewState =
@@ -219,16 +215,14 @@ export struct AiraProScreen {
   aboutToAppear(): void {
     this.membershipMounted = true;
     this.bindThemePreferencesUpdates();
-    this.donateIntroDismissedThisEntry = false;
     this.refreshState();
-    this.presentDonateIntro();
     this.purchaseCoordinator.handlePageShow(this.purchaseFlowHost, this.buildAiraProDataBoundaryInput());
   }
 
   aboutToDisappear(): void {
     this.membershipMounted = false;
+    this.pendingSubscriptionId = '';
     this.purchaseCoordinator.cancelPurchaseConsent();
-    this.lifetimeStorePriceRequest += 1;
     this.unbindThemePreferencesUpdates();
     try {
       this.complimentaryClaimDialogController.close();
@@ -248,17 +242,15 @@ export struct AiraProScreen {
   @ComponentActive
   private handleMembershipActive(): void {
     this.membershipActive = true;
-    this.donateIntroDismissedThisEntry = false;
     this.refreshState();
-    this.presentDonateIntro();
     this.purchaseCoordinator.handlePageShow(this.purchaseFlowHost, this.buildAiraProDataBoundaryInput());
   }
 
   @ComponentInactive
   private handleMembershipInactive(): void {
+    this.pendingSubscriptionId = '';
     this.purchaseCoordinator.cancelPurchaseConsent();
     this.membershipActive = false;
-    this.lifetimeStorePriceRequest += 1;
   }
 
   build() {
@@ -272,33 +264,24 @@ export struct AiraProScreen {
   @Builder
   private buildPageSurface() {
     Column() {
-      if (AIRA_DISTRIBUTION_CAPABILITY_OWNER.isOfficial()) {
-        SettingsHdsScaffold({
-          showTitleBar: false,
-          useTopSafeInset: true,
-          contentKind: 'unframed',
-          pageBackground: this.theme.pageBackground
-        }) {
-          this.buildSharedMembership()
-        }
-      } else {
-        SettingsHdsScaffold({
-          title: this.state.title,
-          backIconKind: 'close',
-          pageBackground: this.theme.pageBackground,
-          headerButtonBackground: this.theme.controlBackground,
-          primaryTextColor: this.theme.textPrimary,
-          dividerColor: this.theme.divider,
-          menuActionText: this.resolveRestorePurchaseActionLabel(),
-          scrollers: [this.contentScroller],
-          contentKind: 'standard',
-          onBack: () => {
-            this.navigationCoordinator.back();
-          },
-          onMenuAction: () => {
-            this.restorePurchase();
-          }
-        }) {
+      SettingsHdsScaffold({
+        title: AIRA_DISTRIBUTION_CAPABILITY_OWNER.isOfficial() ? $r('app.string.aira_kitapp_title') : this.state.title,
+        backIconKind: AIRA_DISTRIBUTION_CAPABILITY_OWNER.isOfficial() ? 'back' : 'close',
+        pageBackground: this.theme.pageBackground,
+        headerButtonBackground: this.theme.controlBackground,
+        primaryTextColor: this.theme.textPrimary,
+        dividerColor: this.theme.divider,
+        useTopSafeInset: true,
+        menuActionText: this.resolveRestorePurchaseActionLabel(),
+        menuActionEnabled: this.canActOnPage(),
+        scrollers: [this.contentScroller],
+        contentKind: 'standard',
+        onBack: () => { this.navigationCoordinator.back(); },
+        onMenuAction: () => { this.restorePurchase(); }
+      }) {
+        if (AIRA_DISTRIBUTION_CAPABILITY_OWNER.isOfficial()) {
+          this.buildKitappMembership()
+        } else {
           this.buildAiraProContent()
         }
       }
@@ -309,7 +292,7 @@ export struct AiraProScreen {
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
     .bindSheet($$this.activeSheetVisible, this.buildActiveSheet(), applyDesktopDialogSheetChrome({
       preferType: this.pageLayoutMode === 'large_screen' ? SheetType.CENTER : SheetType.BOTTOM,
-      height: this.activeSheetKind === 'donateIntro' ? SheetSize.LARGE : this.resolveActiveSheetHeight(),
+      height: this.resolveActiveSheetHeight(),
       dragBar: this.pageLayoutMode !== 'large_screen',
       showClose: this.activeSheetKind === 'login',
       onWillDismiss: (action: DismissSheetAction): void => {
@@ -319,7 +302,7 @@ export struct AiraProScreen {
       onDisappear: () => {
         this.handleActiveSheetDisappear();
       }
-    }, 'l', this.pageLayoutMode === 'large_screen'))
+    }, this.resolveSheetTier(), this.pageLayoutMode === 'large_screen'))
   }
 
   @Builder
@@ -328,7 +311,30 @@ export struct AiraProScreen {
       Row() {
         Column() {
           if (AIRA_DISTRIBUTION_CAPABILITY_OWNER.isOfficial()) {
-            this.buildSharedMembership()
+            Row({ space: 10 }) {
+              BrowserSheetIconButton({
+                airaIconId: 'browser.toolbar.back',
+                accessibilityLabel: $r('app.string.settings_sync_back'),
+                buttonSize: 44,
+                onAction: () => { this.onRequestClose(); }
+              })
+              Text($r('app.string.aira_kitapp_title'))
+                .fontSize(20)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.theme.textPrimary)
+                .layoutWeight(1)
+              if (this.resolveRestorePurchaseActionLabel() !== '') {
+                Text(this.resolveRestorePurchaseActionLabel())
+                  .fontSize(15)
+                  .fontColor(this.theme.accent)
+                  .constraintSize({ minHeight: 44 })
+                  .enabled(this.canActOnPage())
+                  .onClick(() => { this.restorePurchase(); })
+              }
+            }
+            .width('100%')
+            .padding({ left: 20, right: 20 })
+            this.buildKitappMembership()
           } else {
             this.buildAiraProContent()
           }
@@ -347,10 +353,9 @@ export struct AiraProScreen {
           layoutMode: 'large_screen',
           title: this.resolveDesktopDialogTitle(),
           showDesktopHeader: this.shouldShowDesktopDialogHeader(),
-          tier: 'l',
-          onDismiss: () => {
-            this.handleActiveSheetDisappear();
-          }
+          tier: this.resolveSheetTier(),
+          onDismiss: () => { this.activeSheetVisible = false; },
+          onDidDismiss: () => { this.handleActiveSheetDisappear(); }
         }) {
           this.buildActiveSheet()
         }
@@ -362,44 +367,85 @@ export struct AiraProScreen {
   }
 
   @Builder
-  private buildSharedMembership() {
-    KitappMembershipPage({
-      app: this.membershipOffer,
-      asDestination: true,
-      appActions: this.membershipActions,
-      contactEmail: KITAPP_CONTACT_EMAIL,
-      active: this.membershipActive && !this.activeSheetVisible,
-      paymentBusy: this.membershipPaymentBusy,
-      suitePurchaseEnabled: true,
-      suiteOwned: this.suiteOwned,
-      onBack: (): void => {
-        if (this.isDesktopPresentation()) { this.onRequestClose(); }
-        else { this.navigationCoordinator.back(); }
+  private buildKitappMembership() {
+    AiraKitappMembershipContent({
+      offer: this.membershipOffer,
+      theme: this.theme,
+      scroller: this.contentScroller,
+      actionsEnabled: this.state.proActionsEnabled && this.canActOnPage(),
+      onOpenApp: (app: AiraKitappAppDetail): void => {
+        if (!this.canActOnPage() || !AIRA_DISTRIBUTION_CAPABILITY_OWNER.isOfficial()) { return; }
+        this.selectedApp = app;
+        this.openActiveSheet('appDetail');
       },
-      onPurchase: (): void => { this.openProPurchase('one_time'); },
-      onOpenSuite: (): void => { this.openProPurchase(AIRA_SUITE_LIFETIME_PLAN_ID); },
-      onRestore: (suite: boolean): void => {
-        if (suite) { this.restorePurchaseForPlan(AIRA_SUITE_LIFETIME_PLAN_ID); }
-        else { this.restorePurchase(); }
-      },
-      onAppAction: (key: string): void => { this.handleSharedMembershipAction(key); },
-      onUserAgreement: (): void => { this.openSharedLegalDocument('user_service_agreement'); },
-      onPrivacy: (): void => { this.openSharedLegalDocument('privacy_statement'); }
+      onAction: (key: AiraMembershipAction): void => { this.handleMembershipAction(key); }
     })
   }
 
-  private handleSharedMembershipAction(key: string): void {
-    if (!this.membershipMounted || !this.membershipActive || this.membershipPaymentBusy || !this.state.proActionsEnabled) { return; }
-    if (key.startsWith('plan:')) {
-      const plan = this.state.plans.find((item: AiraProOverviewPlanState): boolean => 'plan:' + item.id === key);
-      if (plan !== undefined && plan.action !== 'unavailable') { this.openProPurchase(plan.id); }
-    } else if (key === 'manage_subscription' && this.state.showManageSubscription) {
+  private canActOnPage(): boolean {
+    return this.membershipMounted && this.membershipActive && !this.membershipPaymentBusy && !this.activeSheetMounted;
+  }
+
+  private handleMembershipAction(key: AiraMembershipAction): void {
+    if (!this.canActOnPage() || !AIRA_DISTRIBUTION_CAPABILITY_OWNER.isOfficial()) { return; }
+    if (key === 'user_terms' || key === 'privacy') {
+      this.openSharedLegalDocument(key === 'privacy' ? 'privacy_statement' : 'user_service_agreement');
+      return;
+    }
+    if (!this.state.proActionsEnabled) { return; }
+    if (key === 'lifetime' && this.membershipOffer.canPurchase) {
+      this.openProPurchase(AIRA_SUITE_LIFETIME_PLAN_ID);
+    } else if (key === 'subscriptions' && this.membershipOffer.subscriptions.length > 0) {
+      this.openActiveSheet('subscriptions');
+    } else if (key === 'manage_subscription' && this.membershipOffer.showManageSubscription) {
       this.openSubscriptionManagement();
-    } else if (key === 'redeem') { this.openMembershipRedeem(); }
-    else if (key === 'claim') { this.openComplimentaryClaim(); }
+    } else if (key === 'redeem' && this.membershipOffer.showRedeem) { this.openMembershipRedeem(); }
+    else if (key === 'claim' && this.membershipOffer.showClaim) { this.openComplimentaryClaim(); }
+    else if (key === 'suite_terms') { this.openSharedLegalDocument('suite_membership_service_agreement'); }
+    else if (key === 'donation_info') { this.openActiveSheet('donateIntro'); }
     else if (key === 'self_hosting') { this.openSelfHostingGuide(); }
     else if (key === 'membership_terms') { this.openMembershipTerms(); }
     else if (key === 'auto_renewal_terms') { this.openAutoRenewalNotice(); }
+  }
+
+  private async openSelectedAppMarket(appId: string): Promise<void> {
+    const app = this.selectedApp;
+    if (!this.membershipMounted || !this.membershipActive || this.openingMarket ||
+      this.activeSheetKind !== 'appDetail' || !this.activeSheetVisible || app === undefined ||
+      app.id !== appId || app.storeId.length === 0) { return; }
+    this.openingMarket = true;
+    let opened = false;
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      if (context) {
+        const result = await this.systemSettingsLaunchService.openAppGalleryDetailPageForApp(context, app.storeId);
+        opened = result.success;
+      }
+    } catch (_error) {
+      opened = false;
+    } finally {
+      if (this.membershipMounted) { this.openingMarket = false; }
+    }
+    if (!this.membershipMounted || !this.activeSheetVisible || this.selectedApp !== app) { return; }
+    if (opened) {
+      this.activeSheetVisible = false;
+    } else if (this.membershipActive) {
+      this.showToast($r('app.string.settings_launch_market_unavailable'));
+    }
+  }
+
+  private isAvailableSubscription(planId: string): boolean {
+    return this.state.proActionsEnabled && this.membershipOffer.subscriptions.some(
+      (plan: AiraProOverviewPlanState): boolean => plan.id === planId
+    );
+  }
+
+  private continueSubscription(planId: string): void {
+    if (this.activeSheetKind !== 'subscriptions' || !this.activeSheetVisible || !this.isAvailableSubscription(planId) ||
+      !this.membershipMounted || !this.membershipActive || this.membershipPaymentBusy) { return; }
+    // The consent dialog must wait for the system sheet (or desktop cover) to leave.
+    this.pendingSubscriptionId = planId;
+    this.activeSheetVisible = false;
   }
 
   private openSharedLegalDocument(documentId: AiraLegalDocumentId): void {
@@ -461,17 +507,54 @@ export struct AiraProScreen {
   }
 
   private restorePurchase(): void {
-    const selectedPlan = this.state.plans.length > 0 ? this.state.plans[0].id : 'monthly';
-    this.restorePurchaseForPlan(selectedPlan);
+    if (this.state.proActionsEnabled && this.canActOnPage()) {
+      this.restorePurchaseForPlan(AIRA_SUITE_LIFETIME_PLAN_ID);
+    }
   }
 
   private resolveDesktopContentMaxWidth(): Length {
-    return this.presentationMode === 'workspace' ? '100%' : AIRA_PRO_PAGE_CONTENT_MAX_WIDTH_VP;
+    return AIRA_DISTRIBUTION_CAPABILITY_OWNER.isOfficial() ? AIRA_PRO_PAGE_CONTENT_MAX_WIDTH_VP : '100%';
   }
 
   @Builder
   private buildActiveSheet() {
-    if (this.activeSheetKind === 'legalDocument') {
+    if (this.activeSheetKind === 'subscriptions' || this.activeSheetKind === 'appDetail') {
+      Column() {
+        if (!this.isDesktopPresentation()) {
+          BrowserLargeScreenModalHeader({
+            title: this.resolveDesktopDialogTitle(),
+            dialogMode: true,
+            onClose: () => { this.activeSheetVisible = false; }
+          })
+        }
+        if (this.activeSheetKind === 'appDetail' && this.selectedApp !== undefined) {
+          AiraKitappAppSheet({
+            app: this.selectedApp,
+            theme: this.theme,
+            openingMarket: this.openingMarket,
+            onOpenMarket: (appId: string): void => { void this.openSelectedAppMarket(appId); }
+          })
+            .flexShrink(1)
+        } else if (this.activeSheetKind === 'subscriptions') {
+          Scroll() {
+            Column() {
+              AiraProSubscriptionSheet({
+                plans: this.membershipOffer.subscriptions,
+                theme: this.theme,
+                onContinue: (planId: string): void => { this.continueSubscription(planId); }
+              })
+            }
+            .width('100%')
+            .padding({ left: 20, right: 20, bottom: 24 })
+          }
+          .width('100%')
+          .scrollBar(BarState.Auto)
+          .align(Alignment.Top)
+          .flexShrink(1)
+        }
+      }
+      .width('100%')
+    } else if (this.activeSheetKind === 'legalDocument') {
       AiraLegalWebDocumentContent({
         documentUrl: this.legalDocument.url,
         styleId: 'aira-pro-legal-document-style'
@@ -651,80 +734,29 @@ export struct AiraProScreen {
     this.boundarySource = boundaryState.boundarySource;
     this.refreshThemeState();
     this.applyAiraProState();
-    this.refreshLifetimeStorePrice();
     sharedMembershipFeature.refreshStateForBoundary(this.buildAiraProDataBoundaryInput(), {
       minFreshMs: MEMBERSHIP_REFRESH_ACCOUNT_VISIBLE_FRESH_MS
     })
       .then(() => {
         this.applyAiraProState();
-        this.presentDonateIntro();
       })
       .catch((_error: Error) => {
         this.applyAiraProState();
-        this.presentDonateIntro();
       });
   }
 
   private applyAiraProState(): void {
     if (!this.membershipMounted) { return; }
-    const livePrice = this.lifetimeStorePriceText.length > 0
-      ? this.lifetimeStorePriceText
-      : readCachedAiraProLifetimeStorePrice();
     this.state = this.viewModel.buildState(
       sharedMembershipFeature.getState(),
       this.dataScope,
-      this.privacyMode,
-      livePrice
+      this.privacyMode
     );
-    this.suiteOwned = sharedMembershipFeature.getAppSuiteState().owned;
-    this.membershipOffer = createAiraProMembershipOffer(this.state);
-    this.membershipActions = createAiraProMembershipActions(this.state);
-  }
-
-  /**
-   * Reads the price Huawei is charging right now. A console price change,
-   * including one that ends on its own, replaces the card the next time this
-   * page is shown. A failed query keeps the last price instead of flashing
-   * the catalog price over an active discount.
-   */
-  private refreshLifetimeStorePrice(): void {
-    if (!AIRA_DISTRIBUTION_CAPABILITY_OWNER.isAvailable('huawei_iap')) {
-      return;
+    this.membershipOffer = createAiraProMembershipOffer(this.state, sharedMembershipFeature.getAppSuiteState().owned);
+    if (this.activeSheetKind === 'subscriptions' && this.membershipOffer.subscriptions.length === 0) {
+      this.pendingSubscriptionId = '';
+      this.activeSheetVisible = false;
     }
-    let context: common.UIAbilityContext;
-    try {
-      context = getContext(this) as common.UIAbilityContext;
-    } catch (_error) {
-      return;
-    }
-    const accountUid = this.getHuaweiUid();
-    const request = this.lifetimeStorePriceRequest + 1;
-    this.lifetimeStorePriceRequest = request;
-    this.purchaseCoordinator.queryProProducts(context)
-      .then((products: HuaweiIapProductView[]) => {
-        if (!this.membershipMounted || !this.membershipActive || accountUid !== this.getHuaweiUid() ||
-          request !== this.lifetimeStorePriceRequest) {
-          return;
-        }
-        const priceText = this.findLifetimeStorePriceText(products);
-        if (priceText.length === 0) {
-          return;
-        }
-        rememberAiraProLifetimeStorePrice(priceText);
-        this.lifetimeStorePriceText = priceText;
-        this.applyAiraProState();
-      })
-      .catch((_error: Error) => {
-      });
-  }
-
-  private findLifetimeStorePriceText(products: HuaweiIapProductView[]): string {
-    for (let index = 0; index < products.length; index++) {
-      if (products[index].period === 'one_time') {
-        return products[index].priceText;
-      }
-    }
-    return '';
   }
 
   private setHuaweiPaymentLaunchVisible(visible: boolean): void {
@@ -742,7 +774,7 @@ export struct AiraProScreen {
     }
   }
 
-  private openProPurchase(planId: string = 'monthly'): void {
+  private openProPurchase(planId: string): void {
     if (!this.membershipMounted || !this.membershipActive || this.membershipPaymentBusy) { return; }
     this.membershipPaymentBusy = true;
     this.purchaseCoordinator.startPurchaseFlow(
@@ -898,26 +930,6 @@ export struct AiraProScreen {
     this.signInHuaweiAccount();
   }
 
-  /**
-   * Official only. A non-member sees this every time they enter the page.
-   * A current member does not, including a member recognized after refresh.
-   */
-  private presentDonateIntro(): void {
-    if (AIRA_DISTRIBUTION_CAPABILITY_OWNER.isCommunity()) {
-      return;
-    }
-    if (this.state.showMembershipStatus) {
-      if (this.activeSheetKind === 'donateIntro') {
-        this.closeActiveSheet();
-      }
-      return;
-    }
-    if (this.activeSheetVisible || this.donateIntroDismissedThisEntry) {
-      return;
-    }
-    this.openActiveSheet('donateIntro');
-  }
-
   private openActiveSheet(kind: AiraProSheetKind): void {
     this.activeSheetKind = kind;
     this.activeSheetMounted = true;
@@ -925,25 +937,28 @@ export struct AiraProScreen {
   }
 
   private closeActiveSheet(): void {
-    if (this.activeSheetKind === 'donateIntro') {
-      this.donateIntroDismissedThisEntry = true;
-    }
     this.activeSheetVisible = false;
     this.activeSheetMounted = false;
     this.activeSheetKind = 'none';
+    this.selectedApp = undefined;
   }
 
   private handleActiveSheetDisappear(): void {
-    if (this.activeSheetKind === 'donateIntro') {
-      this.donateIntroDismissedThisEntry = true;
+    const id = this.activeSheetKind === 'subscriptions' ? this.pendingSubscriptionId : '';
+    this.pendingSubscriptionId = '';
+    this.closeActiveSheet();
+    if (id.length > 0 && this.canActOnPage() && this.isAvailableSubscription(id)) {
+      this.openProPurchase(id);
     }
-    this.activeSheetVisible = false;
-    this.activeSheetMounted = false;
-    this.activeSheetKind = 'none';
+  }
+
+  private resolveSheetTier(): 's' | 'm' | 'l' {
+    if (this.activeSheetKind === 'appDetail') { return 'm'; }
+    return this.activeSheetKind === 'subscriptions' ? 's' : 'l';
   }
 
   private resolveActiveSheetHeight(): SheetSize {
-    return SheetSize.FIT_CONTENT;
+    return this.activeSheetKind === 'donateIntro' ? SheetSize.LARGE : SheetSize.FIT_CONTENT;
   }
 
   private resolveActiveSheetBackgroundColor(): ResourceColor {
@@ -951,6 +966,12 @@ export struct AiraProScreen {
   }
 
   private resolveDesktopDialogTitle(): ResourceStr {
+    if (this.activeSheetKind === 'appDetail' && this.selectedApp !== undefined) {
+      return this.selectedApp.name;
+    }
+    if (this.activeSheetKind === 'subscriptions') {
+      return $r('app.string.aira_kitapp_subscribe');
+    }
     if (this.activeSheetKind === 'login') {
       return $r('app.string.settings_pro_sign_in_title');
     }
@@ -973,6 +994,9 @@ export struct AiraProScreen {
     if (documentId === 'privacy_statement') {
       return $r('app.string.settings_pro_legal_privacy');
     }
+    if (documentId === 'suite_membership_service_agreement') {
+      return $r('app.string.aira_kitapp_terms');
+    }
     if (documentId === 'pro_membership_service_agreement') {
       return $r('app.string.settings_pro_legal_membership_full');
     }
@@ -983,10 +1007,7 @@ export struct AiraProScreen {
   }
 
   private shouldShowDesktopDialogHeader(): boolean {
-    return this.activeSheetKind === 'login' ||
-      this.activeSheetKind === 'legalDocument' ||
-      this.activeSheetKind === 'selfHostingGuide' ||
-      this.activeSheetKind === 'donateIntro';
+    return this.activeSheetKind !== 'none';
   }
 
   private signInHuaweiAccount(): void {

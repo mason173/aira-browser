@@ -224,14 +224,19 @@ export class HuaweiIapPurchaseService {
         subscriptionError);
     }
     const unique = Array.from(new Set<string>(oneTimeDataList.concat(subscriptionDataList)));
-    const purchaseDataList = suiteOnly ? unique.filter((data: string): boolean => {
-      try {
-        const purchase = this.parsePurchaseData(data);
-        const order = this.decodeJwsSubscriptionStatus(purchase.jwsPurchaseOrder);
-        return (order.productId ?? purchase.productId ?? '') === AIRA_SUITE_LIFETIME_PRODUCT_ID;
-      } catch (_) { return false; }
-    }) : unique;
-    if (suiteOnly && purchaseDataList.length === 0 && oneTimeError !== undefined) {
+    // Verification stops at the first valid receipt. Try Kitapp One before a
+    // legacy Aira order, even when Huawei returns the legacy purchase first.
+    const suiteOrders: string[] = [];
+    const otherOrders: string[] = [];
+    for (const data of unique) {
+      if (this.isSuiteReceipt(data)) {
+        suiteOrders.push(data);
+      } else if (!suiteOnly) {
+        otherOrders.push(data);
+      }
+    }
+    const purchaseDataList = suiteOrders.concat(otherOrders);
+    if (purchaseDataList.length === 0 && oneTimeError !== undefined) {
       return this.buildFailureResult('restore_purchase', $r('app.string.membership_iap_restore_failed_title'),
         oneTimeError);
     }
@@ -248,6 +253,16 @@ export class HuaweiIapPurchaseService {
       purchaseData: purchaseDataList[0] ?? '',
       purchaseDataList: purchaseDataList
     };
+  }
+
+  private isSuiteReceipt(data: string): boolean {
+    try {
+      const purchase = this.parsePurchaseData(data);
+      const order = this.decodeJwsSubscriptionStatus(purchase.jwsPurchaseOrder);
+      return (order.productId ?? purchase.productId ?? '') === AIRA_SUITE_LIFETIME_PRODUCT_ID;
+    } catch (_) {
+      return false;
+    }
   }
 
   async openSubscriptionManagement(context: common.UIAbilityContext): Promise<HuaweiIapOperationResult> {

@@ -271,13 +271,18 @@ export class AiraProPurchaseCoordinator {
         host.onLoginRequired();
         return;
       }
-      this.showOperationResult(host, result);
       if (result.ok || period === AIRA_SUITE_LIFETIME_PLAN_ID) {
         await this.refreshMembershipAfterPurchaseResult(
           result.verifiedProductId,
           result.verifiedExpiresAt,
           host
         );
+      }
+      if (!current()) { return; }
+      if (result.ok && result.purchaseCount === 0 && this.membershipFeature?.getAppSuiteState().owned) {
+        host.showMessage($r('app.string.membership_suite_restored'));
+      } else {
+        this.showOperationResult(host, result);
       }
     } catch (_error) {
       host.showMessage($r('app.string.settings_pro_restore_unavailable'));
@@ -435,7 +440,9 @@ export class AiraProPurchaseCoordinator {
     }
     const current = this.membershipFeature?.capturePurchaseSessionGuard(uid) ?? ((): boolean => false);
     if (!current()) { return this.buildLoginRequiredResult('restore_purchase'); }
-    const result = await this.iapService.restorePurchases(context, period === AIRA_SUITE_LIFETIME_PLAN_ID);
+    // Explicit restore covers legacy Aira orders, subscriptions and Kitapp One.
+    // Only an already-owned cashier retry is restricted to the requested suite SKU.
+    const result = await this.iapService.restorePurchases(context, false);
     return this.submitPurchaseDataIfNeeded(context, result, uid, 'restore', current);
   }
 
@@ -511,6 +518,10 @@ export class AiraProPurchaseCoordinator {
         host.showMessage($r('app.string.settings_pro_status_check_failed')); return false;
       }
       if (suite.owned) { host.showMessage($r('app.string.membership_suite_already_owned')); return false; }
+      if (this.purchasePolicyService.resolveOneTimePlanAction(state) !== 'purchase') {
+        host.showMessage($r('app.string.settings_pro_already_lifetime'));
+        return false;
+      }
       return true;
     }
     const oneTimeSelected = period.trim().toLowerCase() === AIRA_PRO_ONE_TIME_PLAN_ID;

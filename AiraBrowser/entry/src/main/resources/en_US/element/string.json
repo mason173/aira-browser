@@ -1802,7 +1802,7 @@
     },
     {
       "name": "settings_pro_donate_title",
-      "value": "Donate Pro"
+      "value": "Kitapp One"
     },
     {
       "name": "settings_pro_donate_intro_title",
@@ -16338,7 +16338,7 @@
     },
     {
       "name": "settings_catalog_aira_pro",
-      "value": "Donate Pro"
+      "value": "Kitapp One"
     },
     {
       "name": "settings_catalog_baidu",
@@ -24865,12 +24865,152 @@
       "value": "Bookmark saved. Sync preparation could not finish."
     },
     {
-      "name": "settings_pro_shared_lifetime_period",
-      "value": "One purchase · Lifetime access"
+      "name": "aira_kitapp_title",
+      "value": "Membership"
     },
     {
-      "name": "settings_pro_shared_purchase_note",
-      "value": "One purchase, lifetime access, no automatic renewal. A purchased Aira lifetime membership currently also includes the app suite. Restore using the original HUAWEI ID."
+      "name": "aira_kitapp_summary",
+      "value": "%1$d apps included"
+    },
+    {
+      "name": "aira_kitapp_individual",
+      "value": "Individual price"
+    },
+    {
+      "name": "aira_kitapp_saved",
+      "value": "Save %1$s"
+    },
+    {
+      "name": "aira_kitapp_limited_free",
+      "value": "Free for now"
+    },
+    {
+      "name": "aira_kitapp_about_aira",
+      "value": "Browse across devices and sync bookmarks"
+    },
+    {
+      "name": "aira_kitapp_about_pinecone",
+      "value": "Track tasks and habits"
+    },
+    {
+      "name": "aira_kitapp_about_shengxi",
+      "value": "Ambient sounds for sleep and focus"
+    },
+    {
+      "name": "aira_kitapp_about_subdock",
+      "value": "Track costs and upcoming renewals"
+    },
+    {
+      "name": "aira_kitapp_about_glimmerclock",
+      "value": "Desk clock and focus timer"
+    },
+    {
+      "name": "aira_kitapp_about_weiguangmusic",
+      "value": "Play local and NAS music"
+    },
+    {
+      "name": "aira_kitapp_about_toki",
+      "value": "Generate two-factor codes"
+    },
+    {
+      "name": "aira_kitapp_app_details",
+      "value": "View app details"
+    },
+    {
+      "name": "aira_kitapp_browser",
+      "value": "Aira Pro benefits"
+    },
+    {
+      "name": "aira_kitapp_bookmarks",
+      "value": "Bookmark sync"
+    },
+    {
+      "name": "aira_kitapp_handoff",
+      "value": "Page handoff"
+    },
+    {
+      "name": "aira_kitapp_tabs",
+      "value": "Tabs across devices"
+    },
+    {
+      "name": "aira_kitapp_history",
+      "value": "History sync"
+    },
+    {
+      "name": "aira_kitapp_once",
+      "value": "No renewals"
+    },
+    {
+      "name": "aira_kitapp_purchase",
+      "value": "Get Kitapp One · %1$s"
+    },
+    {
+      "name": "aira_kitapp_subscribe",
+      "value": "Subscribe to Aira Pro only"
+    },
+    {
+      "name": "aira_kitapp_periods",
+      "value": "Monthly or yearly"
+    },
+    {
+      "name": "aira_kitapp_subscription_only",
+      "value": "Includes cloud features in Aira only. Other apps are sold separately."
+    },
+    {
+      "name": "aira_kitapp_renew",
+      "value": "Renews automatically each month or year. Cancel anytime in your HUAWEI ID settings."
+    },
+    {
+      "name": "aira_kitapp_choose",
+      "value": "Choose a billing period"
+    },
+    {
+      "name": "aira_kitapp_unselected",
+      "value": "Not selected"
+    },
+    {
+      "name": "aira_kitapp_selected",
+      "value": "Selected"
+    },
+    {
+      "name": "aira_kitapp_continue_month",
+      "value": "Continue · %1$s/month"
+    },
+    {
+      "name": "aira_kitapp_continue_year",
+      "value": "Continue · %1$s/year"
+    },
+    {
+      "name": "aira_kitapp_donation",
+      "value": "About donations"
+    },
+    {
+      "name": "aira_kitapp_legal",
+      "value": "Terms and privacy"
+    },
+    {
+      "name": "aira_kitapp_owned",
+      "value": "Kitapp One unlocked"
+    },
+    {
+      "name": "aira_kitapp_same_account",
+      "value": "Use the same HUAWEI ID in each app."
+    },
+    {
+      "name": "aira_kitapp_lifetime",
+      "value": "Lifetime membership"
+    },
+    {
+      "name": "aira_kitapp_separate_total",
+      "value": "%1$s if purchased separately"
+    },
+    {
+      "name": "aira_kitapp_terms",
+      "value": "Kitapp One Membership Agreement"
+    },
+    {
+      "name": "aira_kitapp_gate_agreement",
+      "value": "Review the Kitapp One Membership Agreement before purchase."
     },
     {
       "name": "settings_pro_review_title",

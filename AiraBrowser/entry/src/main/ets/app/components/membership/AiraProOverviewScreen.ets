@@ -60,6 +60,7 @@ export struct AiraProOverviewScreen {
     benefits: [],
     reachableDevices: [],
     plans: [],
+    isLongTermMember: false,
     showMembershipStatus: false,
     membershipStatusTitle: '',
     membershipStatusDetail: '',

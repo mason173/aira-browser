@@ -1,6 +1,6 @@
 import { AiraMembershipState } from '../../common/models/MembershipModels';
 import {
-  AIRA_PRO_ONE_TIME_PLAN,
+  AIRA_SUITE_LIFETIME_PLAN_ID,
   isAiraProLifetimeProductId,
   AIRA_PRO_SELLABLE_IAP_PLANS,
   HuaweiIapProductPlan,
@@ -33,7 +33,7 @@ import {
   AiraProComplimentaryClaimDecision,
   resolveAiraProComplimentaryClaimDecision
 } from './AiraProComplimentaryClaimPolicy';
-import { resolveAiraProLifetimePricePresentation } from '../../services/membership/AiraProStorePricePolicy';
+import { KITAPP_PRICE, KITAPP_SEPARATE_TOTAL } from './AiraKitappOffer.generated';
 
 export type AiraProOverviewPlanAction = AiraProPlanPurchaseAction;
 
@@ -62,6 +62,7 @@ export interface AiraProOverviewViewState {
   reachableDevices: AiraProOverviewReachableDeviceState[];
   plans: AiraProOverviewPlanState[];
   /** A current Pro holder sees this instead of, or above, the storefront. */
+  isLongTermMember: boolean;
   showMembershipStatus: boolean;
   membershipStatusTitle: ResourceStr;
   membershipStatusDetail: ResourceStr;
@@ -144,8 +145,7 @@ export class AiraProOverviewViewModel {
   buildState(
     membershipState: AiraMembershipState,
     dataScope: string,
-    privacyMode: string,
-    lifetimeStorePriceText: string = ''
+    privacyMode: string
   ): AiraProOverviewViewState {
     if (AIRA_DISTRIBUTION_CAPABILITY_OWNER.isCommunity()) {
       return this.buildCommunityState();
@@ -159,8 +159,7 @@ export class AiraProOverviewViewModel {
     );
     const plans: AiraProOverviewPlanState[] = this.buildVisiblePlans(
       membershipState,
-      purchaseAllowed,
-      lifetimeStorePriceText
+      purchaseAllowed
     );
     const presentation = this.resolveMembershipPresentation(membershipState, plans, purchaseAllowed);
     const actionsEnabled = purchaseAllowed && restoreAllowed && subscriptionManagementAllowed;
@@ -170,6 +169,7 @@ export class AiraProOverviewViewModel {
       benefits: this.buildBenefitStates(),
       reachableDevices: this.buildReachableDeviceStates(),
       plans: plans,
+      isLongTermMember: this.membershipPresentationService.isLongTermMember(membershipState),
       showMembershipStatus: presentation.showMembershipStatus,
       membershipStatusTitle: presentation.membershipStatusTitle,
       membershipStatusDetail: presentation.membershipStatusDetail,
@@ -219,6 +219,7 @@ export class AiraProOverviewViewModel {
       ],
       plans: [],
       reachableDevices: this.buildReachableDeviceStates(),
+      isLongTermMember: false,
       showMembershipStatus: false,
       membershipStatusTitle: '',
       membershipStatusDetail: '',
@@ -303,13 +304,12 @@ export class AiraProOverviewViewModel {
 
   private buildVisiblePlans(
     state: AiraMembershipState,
-    purchaseAllowed: boolean,
-    lifetimeStorePriceText: string
+    purchaseAllowed: boolean
   ): AiraProOverviewPlanState[] {
     if (this.membershipPresentationService.isLongTermMember(state)) {
       return [];
     }
-    const lifetimePlan = this.buildOneTimePlanState(state, purchaseAllowed, lifetimeStorePriceText);
+    const lifetimePlan = this.buildOneTimePlanState(state, purchaseAllowed);
     if (this.isCurrentSubscriptionMember(state)) {
       return [lifetimePlan];
     }
@@ -392,7 +392,8 @@ export class AiraProOverviewViewModel {
   }
 
   private isCurrentSubscriptionMember(state: AiraMembershipState): boolean {
-    if (state.plan !== 'pro' || this.membershipPresentationService.isLongTermMember(state)) {
+    if (state.plan !== 'pro' || (this.membershipPresentationService.isLongTermMember(state) &&
+      findAiraProIapPlanByProductId(state.subscriptionProductId) === undefined)) {
       return false;
     }
     return state.subscriptionStatus === 'active' ||
@@ -403,34 +404,23 @@ export class AiraProOverviewViewModel {
 
   private buildOneTimePlanState(
     state: AiraMembershipState,
-    purchaseAllowed: boolean,
-    lifetimeStorePriceText: string
+    purchaseAllowed: boolean
   ): AiraProOverviewPlanState {
     const action = this.resolveOneTimePlanAction(state, this.resolvePurchaseAvailability(purchaseAllowed));
-    const price = resolveAiraProLifetimePricePresentation(
-      lifetimeStorePriceText,
-      AIRA_PRO_ONE_TIME_PLAN.amountText,
-      AIRA_PRO_ONE_TIME_PLAN.periodText,
-      AIRA_PRO_ONE_TIME_PLAN.displayPrice,
-      AIRA_PRO_ONE_TIME_PLAN.originalPriceText,
-      Date.now()
-    );
     return {
-      id: AIRA_PRO_ONE_TIME_PLAN.planId,
+      id: AIRA_SUITE_LIFETIME_PLAN_ID,
       purchaseKind: 'one_time',
-      title: $r('app.string.settings_pro_status_lifetime'),
-      priceText: resolveAppResourceText($r('app.string.membership_plan_lifetime_price', price.amountText)),
-      amountText: price.amountText,
+      title: $r('app.string.aira_kitapp_lifetime'),
+      priceText: resolveAppResourceText($r('app.string.membership_plan_lifetime_price', KITAPP_PRICE)),
+      amountText: KITAPP_PRICE,
       periodText: $r('app.string.settings_pro_period_lifetime'),
-      discountBadgeText: this.resolveDiscountBadge(price.discountBadgeText),
-      originalPriceText: this.localizeListPrice(price.originalPriceText),
-      description: price.descriptionText.length > 0
-        ? this.localizePriceDescription(price.descriptionText)
-        : this.buildOneTimePlanDescription(state),
+      discountBadgeText: '',
+      originalPriceText: $r('app.string.aira_kitapp_separate_total', KITAPP_SEPARATE_TOTAL),
+      description: this.buildOneTimePlanDescription(state),
       badgeText: '',
       actionText: action === 'manage_subscription'
         ? $r('app.string.settings_pro_manage_renewal')
-        : $r('app.string.settings_pro_buy_now', price.amountText),
+        : $r('app.string.settings_pro_buy_now', KITAPP_PRICE),
       consentActionText: action === 'manage_subscription'
         ? $r('app.string.settings_pro_manage_renewal')
         : $r('app.string.settings_pro_buy_consent'),
@@ -548,28 +538,6 @@ export class AiraProOverviewViewModel {
       return $r('app.string.settings_pro_lifetime_footer_cancelled');
     }
     return $r('app.string.settings_pro_lifetime_footer');
-  }
-
-  private resolveDiscountBadge(text: string): ResourceStr {
-    if (text === '7折') {
-      return $r('app.string.settings_pro_discount_national');
-    }
-    return text;
-  }
-
-  private localizeListPrice(text: string): ResourceStr {
-    if (text.length === 0) {
-      return '';
-    }
-    const amount = text.indexOf('原价') === 0 ? text.substring(2) : text;
-    return $r('app.string.settings_pro_list_price', amount);
-  }
-
-  private localizePriceDescription(text: string): ResourceStr {
-    if (text === '国庆特惠，10月7日前') {
-      return $r('app.string.settings_pro_national_desc');
-    }
-    return $r('app.string.settings_pro_plan_lifetime_desc');
   }
 
   private buildComplimentaryClaimState(

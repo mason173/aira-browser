@@ -1802,7 +1802,7 @@
     },
     {
       "name": "settings_pro_donate_title",
-      "value": "捐赠Pro"
+      "value": "Kitapp One"
     },
     {
       "name": "settings_pro_donate_intro_title",
@@ -16338,7 +16338,7 @@
     },
     {
       "name": "settings_catalog_aira_pro",
-      "value": "捐赠Pro"
+      "value": "Kitapp One"
     },
     {
       "name": "settings_catalog_baidu",
@@ -24865,12 +24865,152 @@
       "value": "书签已保存，同步准备暂未完成。"
     },
     {
-      "name": "settings_pro_shared_lifetime_period",
-      "value": "一次购买 · 长期有效"
+      "name": "aira_kitapp_title",
+      "value": "会员"
     },
     {
-      "name": "settings_pro_shared_purchase_note",
-      "value": "一次购买，长期有效，不自动续费。当前购买 Aira 永久会员仍包含全家桶权益。已购买请使用原华为账号恢复购买。"
+      "name": "aira_kitapp_summary",
+      "value": "包含 %1$d 款应用"
+    },
+    {
+      "name": "aira_kitapp_individual",
+      "value": "单独买断价"
+    },
+    {
+      "name": "aira_kitapp_saved",
+      "value": "比单买省 %1$s"
+    },
+    {
+      "name": "aira_kitapp_limited_free",
+      "value": "限时免费"
+    },
+    {
+      "name": "aira_kitapp_about_aira",
+      "value": "跨设备浏览与书签同步"
+    },
+    {
+      "name": "aira_kitapp_about_pinecone",
+      "value": "待办清单与习惯打卡"
+    },
+    {
+      "name": "aira_kitapp_about_shengxi",
+      "value": "用环境音助眠、专注"
+    },
+    {
+      "name": "aira_kitapp_about_subdock",
+      "value": "订阅支出与续费提醒"
+    },
+    {
+      "name": "aira_kitapp_about_glimmerclock",
+      "value": "桌面时钟与番茄计时"
+    },
+    {
+      "name": "aira_kitapp_about_weiguangmusic",
+      "value": "播放本地和 NAS 音乐"
+    },
+    {
+      "name": "aira_kitapp_about_toki",
+      "value": "生成两步验证码"
+    },
+    {
+      "name": "aira_kitapp_app_details",
+      "value": "查看应用详情"
+    },
+    {
+      "name": "aira_kitapp_browser",
+      "value": "Aira Pro 权益"
+    },
+    {
+      "name": "aira_kitapp_bookmarks",
+      "value": "云书签同步"
+    },
+    {
+      "name": "aira_kitapp_handoff",
+      "value": "网页接力"
+    },
+    {
+      "name": "aira_kitapp_tabs",
+      "value": "跨设备标签页"
+    },
+    {
+      "name": "aira_kitapp_history",
+      "value": "历史记录同步"
+    },
+    {
+      "name": "aira_kitapp_once",
+      "value": "无需续费"
+    },
+    {
+      "name": "aira_kitapp_purchase",
+      "value": "%1$s  购买全家桶"
+    },
+    {
+      "name": "aira_kitapp_subscribe",
+      "value": "仅订阅 Aira Pro"
+    },
+    {
+      "name": "aira_kitapp_periods",
+      "value": "月付 / 年付"
+    },
+    {
+      "name": "aira_kitapp_subscription_only",
+      "value": "解锁 Aira 浏览器的云端权益，不含其他应用。"
+    },
+    {
+      "name": "aira_kitapp_renew",
+      "value": "订阅将按所选周期自动续费，可随时在华为账号中取消。"
+    },
+    {
+      "name": "aira_kitapp_choose",
+      "value": "请选择订阅周期"
+    },
+    {
+      "name": "aira_kitapp_unselected",
+      "value": "未选中"
+    },
+    {
+      "name": "aira_kitapp_selected",
+      "value": "已选中"
+    },
+    {
+      "name": "aira_kitapp_continue_month",
+      "value": "继续 · %1$s/月"
+    },
+    {
+      "name": "aira_kitapp_continue_year",
+      "value": "继续 · %1$s/年"
+    },
+    {
+      "name": "aira_kitapp_donation",
+      "value": "捐赠说明"
+    },
+    {
+      "name": "aira_kitapp_legal",
+      "value": "服务与隐私"
+    },
+    {
+      "name": "aira_kitapp_owned",
+      "value": "已解锁 Kitapp One 全家桶"
+    },
+    {
+      "name": "aira_kitapp_same_account",
+      "value": "在各应用中登录同一华为账号即可使用"
+    },
+    {
+      "name": "aira_kitapp_lifetime",
+      "value": "全家桶终身会员"
+    },
+    {
+      "name": "aira_kitapp_separate_total",
+      "value": "单独购买合计 %1$s"
+    },
+    {
+      "name": "aira_kitapp_terms",
+      "value": "Kitapp One 会员服务协议"
+    },
+    {
+      "name": "aira_kitapp_gate_agreement",
+      "value": "购买前请阅读《Kitapp One 会员服务协议》"
     },
     {
       "name": "settings_pro_review_title",

@@ -1802,7 +1802,7 @@
     },
     {
       "name": "settings_pro_donate_title",
-      "value": "捐贈Pro"
+      "value": "Kitapp One"
     },
     {
       "name": "settings_pro_donate_intro_title",
@@ -16338,7 +16338,7 @@
     },
     {
       "name": "settings_catalog_aira_pro",
-      "value": "捐贈Pro"
+      "value": "Kitapp One"
     },
     {
       "name": "settings_catalog_baidu",
@@ -24865,12 +24865,152 @@
       "value": "書籤已儲存，同步準備暫未完成。"
     },
     {
-      "name": "settings_pro_shared_lifetime_period",
-      "value": "一次購買 · 長期有效"
+      "name": "aira_kitapp_title",
+      "value": "會員"
     },
     {
-      "name": "settings_pro_shared_purchase_note",
-      "value": "一次購買，長期有效，不自動續費。目前購買 Aira 永久會員仍包含全家桶權益。已購買請使用原華為帳號恢復購買。"
+      "name": "aira_kitapp_summary",
+      "value": "包含 %1$d 款應用程式"
+    },
+    {
+      "name": "aira_kitapp_individual",
+      "value": "單獨買斷價"
+    },
+    {
+      "name": "aira_kitapp_saved",
+      "value": "比單買省 %1$s"
+    },
+    {
+      "name": "aira_kitapp_limited_free",
+      "value": "限時免費"
+    },
+    {
+      "name": "aira_kitapp_about_aira",
+      "value": "跨裝置瀏覽與書籤同步"
+    },
+    {
+      "name": "aira_kitapp_about_pinecone",
+      "value": "待辦清單與習慣追蹤"
+    },
+    {
+      "name": "aira_kitapp_about_shengxi",
+      "value": "用環境音助眠、專注"
+    },
+    {
+      "name": "aira_kitapp_about_subdock",
+      "value": "訂閱支出與續費提醒"
+    },
+    {
+      "name": "aira_kitapp_about_glimmerclock",
+      "value": "桌面時鐘與番茄計時"
+    },
+    {
+      "name": "aira_kitapp_about_weiguangmusic",
+      "value": "播放本機和 NAS 音樂"
+    },
+    {
+      "name": "aira_kitapp_about_toki",
+      "value": "產生兩步驗證碼"
+    },
+    {
+      "name": "aira_kitapp_app_details",
+      "value": "查看應用程式詳情"
+    },
+    {
+      "name": "aira_kitapp_browser",
+      "value": "Aira Pro 權益"
+    },
+    {
+      "name": "aira_kitapp_bookmarks",
+      "value": "雲端書籤同步"
+    },
+    {
+      "name": "aira_kitapp_handoff",
+      "value": "網頁接力"
+    },
+    {
+      "name": "aira_kitapp_tabs",
+      "value": "跨裝置分頁"
+    },
+    {
+      "name": "aira_kitapp_history",
+      "value": "歷史記錄同步"
+    },
+    {
+      "name": "aira_kitapp_once",
+      "value": "無需續費"
+    },
+    {
+      "name": "aira_kitapp_purchase",
+      "value": "%1$s  購買全家桶"
+    },
+    {
+      "name": "aira_kitapp_subscribe",
+      "value": "僅訂閱 Aira Pro"
+    },
+    {
+      "name": "aira_kitapp_periods",
+      "value": "月付 / 年付"
+    },
+    {
+      "name": "aira_kitapp_subscription_only",
+      "value": "解鎖 Aira 瀏覽器的雲端權益，不含其他應用程式。"
+    },
+    {
+      "name": "aira_kitapp_renew",
+      "value": "訂閱將按所選週期自動續費，可隨時在華為帳號中取消。"
+    },
+    {
+      "name": "aira_kitapp_choose",
+      "value": "請選擇訂閱週期"
+    },
+    {
+      "name": "aira_kitapp_unselected",
+      "value": "未選取"
+    },
+    {
+      "name": "aira_kitapp_selected",
+      "value": "已選取"
+    },
+    {
+      "name": "aira_kitapp_continue_month",
+      "value": "繼續 · %1$s/月"
+    },
+    {
+      "name": "aira_kitapp_continue_year",
+      "value": "繼續 · %1$s/年"
+    },
+    {
+      "name": "aira_kitapp_donation",
+      "value": "捐贈說明"
+    },
+    {
+      "name": "aira_kitapp_legal",
+      "value": "服務與隱私"
+    },
+    {
+      "name": "aira_kitapp_owned",
+      "value": "已解鎖 Kitapp One 全家桶"
+    },
+    {
+      "name": "aira_kitapp_same_account",
+      "value": "在各應用程式中登入同一華為帳號即可使用"
+    },
+    {
+      "name": "aira_kitapp_lifetime",
+      "value": "全家桶終身會員"
+    },
+    {
+      "name": "aira_kitapp_separate_total",
+      "value": "單獨購買合計 %1$s"
+    },
+    {
+      "name": "aira_kitapp_terms",
+      "value": "Kitapp One 會員服務協議"
+    },
+    {
+      "name": "aira_kitapp_gate_agreement",
+      "value": "購買前請閱讀《Kitapp One 會員服務協議》"
     },
     {
       "name": "settings_pro_review_title",

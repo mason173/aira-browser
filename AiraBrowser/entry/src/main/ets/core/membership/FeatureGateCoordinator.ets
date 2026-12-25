@@ -7,7 +7,7 @@ import {
 import { MembershipFeature } from '../../features/membership/MembershipFeature';
 import { EntitlementContext } from '../../services/membership/EntitlementService';
 import {
-  AIRA_PRO_ONE_TIME_PLAN,
+  AIRA_SUITE_LIFETIME_PLAN_ID,
   AIRA_PRO_SELLABLE_IAP_PLANS,
   HuaweiIapProductPlan
 } from '../../services/membership/HuaweiIapProductCatalog';
@@ -16,19 +16,10 @@ import { BrowserTransientSurfaceCoordinator } from '../browser/BrowserTransientS
 import { AIRA_DISTRIBUTION_CAPABILITY_OWNER } from '../../common/config/AiraDistributionCapabilityOwner';
 import { AiraRenderableIconId } from '../resources/GeneratedAiraIconCatalog';
 import { AIRA_PRO_BENEFITS, AiraProBenefitDefinition } from './AiraProBenefitCatalog';
-import {
-  readCachedAiraProLifetimeStorePrice,
-  rememberAiraProLifetimeStorePrice,
-  resolveAiraProLifetimePricePresentation
-} from '../../services/membership/AiraProStorePricePolicy';
+import { KITAPP_NAME, KITAPP_PRICE } from './AiraKitappOffer.generated';
 
 export type FeatureGateAction = EntitlementPrimaryAction | 'dismiss' | 'purchase_plan';
 
-/**
- * One purchasable option inside the renewal sheet. The catalog is the fallback.
- * A live store price replaces the lifetime amount, so a console price change
- * shows up here without another release. The id is the plan the purchase flow expects.
- */
 export interface FeatureGateRenewalBenefitState {
   id: string;
   title: ResourceStr;
@@ -92,9 +83,6 @@ export class FeatureGateCoordinator {
   private readonly dismissDurationMs: number;
   private snapshot: FeatureGateSnapshot = createHiddenFeatureGateSnapshot();
   private presentationGeneration: number = 0;
-  private lifetimeStorePriceText: string = '';
-  private requestStorePriceRefresh: () => void = (): void => {
-  };
 
   constructor(
     membershipFeature: MembershipFeature,
@@ -137,64 +125,11 @@ export class FeatureGateCoordinator {
     const generation = this.presentationGeneration + 1;
     this.presentationGeneration = generation;
     this.publishSnapshot(this.buildSnapshot(decision));
-    this.requestStorePriceRefresh();
     this.transientSurfaceCoordinator.present({
       id: 'feature_gate',
       revealDelayMs: this.revealDelayMs,
       dismissDurationMs: this.dismissDurationMs,
       shouldReveal: (): boolean => generation === this.presentationGeneration && this.snapshot.visible
-    });
-  }
-
-  /** The shell binds this so a visible gate can replace the catalog price with the live store price. */
-  bindStorePriceRefresh(refresh: () => void): void {
-    this.requestStorePriceRefresh = refresh;
-  }
-
-  /**
-   * Applies the price Huawei currently charges for long-term membership.
-   * A matching price is a no-op. A different price rebuilds a visible sheet
-   * in place, so the activity price appears and disappears with the store.
-   */
-  applyLifetimeStorePrice(priceText: string): void {
-    const normalized = priceText.trim();
-    if (normalized.length === 0) {
-      return;
-    }
-    const current = this.resolveLifetimeStorePriceText();
-    rememberAiraProLifetimeStorePrice(normalized);
-    this.lifetimeStorePriceText = normalized;
-    if (normalized === current) {
-      return;
-    }
-    const renewal = this.snapshot.renewal;
-    if (!this.snapshot.visible || renewal === undefined) {
-      return;
-    }
-    const plans = this.buildRenewalPlans();
-    if (plans.length === 0) {
-      return;
-    }
-    const selectedStillPresent = plans.some((plan: FeatureGateRenewalPlanState): boolean => {
-      return plan.id === renewal.selectedPlanId;
-    });
-    const selectedPlanId = selectedStillPresent ? renewal.selectedPlanId : plans[0].id;
-    this.publishSnapshot({
-      visible: this.snapshot.visible,
-      title: this.snapshot.title,
-      message: this.snapshot.message,
-      primaryActionTitle: this.snapshot.primaryActionTitle,
-      secondaryActionTitle: this.snapshot.secondaryActionTitle,
-      primaryAction: this.snapshot.primaryAction,
-      secondaryAction: this.snapshot.secondaryAction,
-      renewal: {
-        benefits: renewal.benefits,
-        plans: plans,
-        selectedPlanId: selectedPlanId,
-        expiredAt: renewal.expiredAt,
-        agreementText: this.resolveAgreementText(selectedPlanId, plans),
-        restoreLabel: renewal.restoreLabel
-      }
     });
   }
 
@@ -258,7 +193,7 @@ export class FeatureGateCoordinator {
     if (plans.length === 0) {
       return undefined;
     }
-    const selectedPlanId = AIRA_PRO_ONE_TIME_PLAN.planId;
+    const selectedPlanId = AIRA_SUITE_LIFETIME_PLAN_ID;
     return {
       benefits: AIRA_PRO_BENEFITS.map((benefit: AiraProBenefitDefinition): FeatureGateRenewalBenefitState => {
         return {
@@ -277,29 +212,14 @@ export class FeatureGateCoordinator {
     };
   }
 
-  private resolveLifetimeStorePriceText(): string {
-    if (this.lifetimeStorePriceText.length > 0) {
-      return this.lifetimeStorePriceText;
-    }
-    return readCachedAiraProLifetimeStorePrice();
-  }
-
   private buildRenewalPlans(): FeatureGateRenewalPlanState[] {
-    const price = resolveAiraProLifetimePricePresentation(
-      this.resolveLifetimeStorePriceText(),
-      AIRA_PRO_ONE_TIME_PLAN.amountText,
-      AIRA_PRO_ONE_TIME_PLAN.periodText,
-      AIRA_PRO_ONE_TIME_PLAN.displayPrice,
-      AIRA_PRO_ONE_TIME_PLAN.originalPriceText,
-      Date.now()
-    );
     const lifetime: FeatureGateRenewalPlanState = {
-      id: AIRA_PRO_ONE_TIME_PLAN.planId,
-      title: resolveAppResourceText($r('app.string.settings_pro_status_lifetime')),
-      amountText: price.amountText,
+      id: AIRA_SUITE_LIFETIME_PLAN_ID,
+      title: KITAPP_NAME,
+      amountText: KITAPP_PRICE,
       periodText: resolveAppResourceText($r('app.string.settings_pro_period_lifetime')).trim(),
-      discountBadgeText: this.resolveDiscountBadge(price.discountBadgeText),
-      originalPriceText: this.resolveListPrice(price.originalPriceText),
+      discountBadgeText: '',
+      originalPriceText: '',
       badgeText: '',
       autoRenews: false
     };
@@ -326,25 +246,10 @@ export class FeatureGateCoordinator {
     return [lifetime].concat(subscriptions);
   }
 
-  private resolveDiscountBadge(text: string): string {
-    if (text === '7折') {
-      return resolveAppResourceText($r('app.string.settings_pro_discount_national'));
-    }
-    return text;
-  }
-
-  private resolveListPrice(text: string): string {
-    if (text.length === 0) {
-      return '';
-    }
-    const amount = text.indexOf('原价') === 0 ? text.substring('原价'.length) : text;
-    return resolveAppResourceText($r('app.string.settings_pro_list_price', amount));
-  }
-
   private resolveAgreementText(planId: string, plans: FeatureGateRenewalPlanState[]): string {
     const selected = plans.find((plan: FeatureGateRenewalPlanState): boolean => plan.id === planId);
     if (selected !== undefined && !selected.autoRenews) {
-      return resolveAppResourceText($r('app.string.membership_gate_agree_membership'));
+      return resolveAppResourceText($r('app.string.aira_kitapp_gate_agreement'));
     }
     return resolveAppResourceText($r('app.string.membership_gate_agree_renewal'));
   }
@@ -414,7 +319,6 @@ export class FeatureGateCoordinator {
     const generation = this.presentationGeneration + 1;
     this.presentationGeneration = generation;
     this.publishSnapshot(this.buildSnapshot(decision));
-    this.requestStorePriceRefresh();
     this.transientSurfaceCoordinator.present({
       id: 'feature_gate',
       revealDelayMs: this.revealDelayMs,

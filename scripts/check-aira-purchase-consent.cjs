@@ -115,3 +115,17 @@ test('suite confirmation opens the actual Kitapp One agreement without initiatin
  const f=fixture(),pending=f.run('suite_lifetime');await tick();assert.equal(f.options.membershipTitle,'《Kitapp One 会员服务协议》');
  f.answer({accepted:false,link:'membership'});await pending;assert.deepEqual(f.documents,['suite_membership_service_agreement']);assert.equal(f.purchases,0);
 });
+
+test('an existing permanent Aira grant cannot be charged through the new suite entry',async()=>{
+ const f=fixture();f.owner.purchasePolicyService.resolveOneTimePlanAction=()=> 'unavailable';
+ await f.run('suite_lifetime');assert.equal(f.dialogs,0);assert.equal(f.checkouts,0);assert.equal(f.purchases,0);
+});
+test('the single restore action checks every SKU and recognizes cross-app ownership without native orders',async()=>{
+ const f=fixture(),messages=[];f.setOwned();f.host.showMessage=message=>messages.push(message);
+ delete f.owner.restorePurchase;
+ f.owner.iapService={async restorePurchases(_context,suiteOnly){
+  assert.equal(suiteOnly,false);return{ok:true,purchaseCount:0,purchaseDataList:[],action:'restore_purchase'};
+ }};
+ await f.owner.restorePurchaseFlow(f.context,'u','suite_lifetime',f.host,f.boundary);
+ assert.equal(f.links,1);assert.equal(f.dialogs,0);assert.deepEqual(messages,['app.string.membership_suite_restored']);
+});
