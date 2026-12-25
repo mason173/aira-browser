@@ -27,7 +27,7 @@ import {
   PendingSslErrorState
 } from './BrowserShellRuntimeContracts';
 import { BrowserWebDialogQueueKind } from './BrowserWebDialogQueue';
-import { WebRuntimeBridge, WebSslWarningModel } from '../web/WebRuntimeBridge';
+import { WebFileSelectorPlan, WebRuntimeBridge, WebSslWarningModel } from '../web/WebRuntimeBridge';
 import {
   BrowserHttpsFirstFailureDecision,
   BrowserHttpsFirstPreparedFallback,
@@ -411,12 +411,16 @@ export class BrowserWebCapabilityPromptApplicationCoordinator {
   }
 
   handleShowFileSelector(tabId: string, event: OnShowFileSelectorEvent): boolean {
+    const plan = this.dependencies.webRuntimeBridge.buildFileSelectorPlan(event.fileSelector);
+    if (plan === undefined) {
+      return false;
+    }
     this.emitMessage('helper', resolveAppResourceText($r('app.string.file_picker_opening')));
     this.dependencies.backgroundSessionSyncCoordinator.protect(
       tabId,
       '网页文件选择器打开中，暂不回收 runtime。'
     );
-    void this.openWebFileSelector(tabId, event);
+    void this.openWebFileSelector(tabId, event, plan);
     return true;
   }
 
@@ -778,11 +782,12 @@ export class BrowserWebCapabilityPromptApplicationCoordinator {
   }
 
 
-  private async openWebFileSelector(tabId: string, event: OnShowFileSelectorEvent): Promise<void> {
+  private async openWebFileSelector(tabId: string, event: OnShowFileSelectorEvent,
+    plan: WebFileSelectorPlan): Promise<void> {
     try {
       const selection = await this.fileSelectorPolicyService.pickUris(
         this.sink.resolveAbilityContext(),
-        this.dependencies.webRuntimeBridge.buildFileSelectorPlan(event.fileSelector)
+        plan
       );
       event.result.handleFileList(selection.uris);
       this.emitMessage('helper', selection.helperMessage);

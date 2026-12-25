@@ -9,22 +9,6 @@ export interface WebFileSelectionResult {
 
 export class WebFileSelectorPolicyService {
   async pickUris(context: common.UIAbilityContext, plan: WebFileSelectorPlan): Promise<WebFileSelectionResult> {
-    const documentPicker = new picker.DocumentViewPicker(context);
-    if (plan.type === 'save') {
-      const saveOptions = new picker.DocumentSaveOptions();
-      if (plan.suggestedName.length > 0) {
-        saveOptions.newFileNames = [plan.suggestedName];
-      }
-      if (plan.suffixFilters.length > 0) {
-        saveOptions.fileSuffixChoices = plan.suffixFilters;
-      }
-      const uris = await documentPicker.save(saveOptions);
-      return {
-        uris: uris,
-        helperMessage: uris.length === 0 ? '已取消选择文件' : '已选择文件'
-      };
-    }
-
     if (plan.type === 'folder_unsupported') {
       return {
         uris: [],
@@ -32,15 +16,18 @@ export class WebFileSelectorPolicyService {
       };
     }
 
-    const selectOptions = new picker.DocumentSelectOptions();
-    selectOptions.maxSelectNumber = plan.maxSelectNumber;
-    if (plan.suffixFilters.length > 0) {
-      selectOptions.fileSuffixFilters = plan.suffixFilters;
+    const documentPicker = new picker.DocumentViewPicker(context);
+    const saveOptions = new picker.DocumentSaveOptions();
+    if (plan.suggestedName.length > 0) {
+      saveOptions.newFileNames = [plan.suggestedName];
     }
-    const uris = await documentPicker.select(selectOptions);
+    if (plan.suffixFilters.length > 0) {
+      saveOptions.fileSuffixChoices = plan.suffixFilters;
+    }
+    const uris = await documentPicker.save(saveOptions);
     return {
       uris: uris,
-      helperMessage: uris.length === 0 ? '已取消选择文件' : (uris.length > 1 ? `已选择 ${uris.length} 个文件` : '已选择文件')
+      helperMessage: uris.length === 0 ? '已取消选择文件' : '已选择文件'
     };
   }
 }

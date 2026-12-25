@@ -60,6 +60,8 @@ jobs:
         run: node --test scripts/check-aira-web-app-link-block.cjs
       - name: Check web context menu
         run: node scripts/check-aira-web-context-menu.cjs
+      - name: Check web file selectors
+        run: node --test scripts/check-aira-web-file-selector.cjs
       - name: Check browser image cache retention
         run: node --test scripts/check-aira-browser-image-cache.cjs
       - name: Check web swipe navigation
