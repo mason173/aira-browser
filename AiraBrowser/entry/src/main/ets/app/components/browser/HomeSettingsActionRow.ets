@@ -21,6 +21,7 @@ export struct HomeSettingsActionRow {
     Row() {
       Button() {
         BrowserFloatingGlassMaterialSurface({
+          materialEnabled: true,
           surfaceWidth: HOME_SETTINGS_ACTION_BUTTON_WIDTH,
           surfaceHeight: HOME_SETTINGS_ACTION_BUTTON_HEIGHT,
           surfaceRadius: HOME_SETTINGS_ACTION_BUTTON_HEIGHT / 2,
@@ -29,7 +30,7 @@ export struct HomeSettingsActionRow {
           Text($r('app.string.bottom_panel_action_settings'))
             .fontSize(13)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.storedPrimaryTextColor)
+            .fontColor($r('sys.color.font_primary'))
         }
       }
         .width(HOME_SETTINGS_ACTION_BUTTON_WIDTH)

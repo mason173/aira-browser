@@ -350,6 +350,71 @@ function checkHiddenFloatingHeaderHitTesting() {
   );
 }
 
+function checkFloatingToolbarMaterial() {
+  const accessPath = path.resolve(path.dirname(addressPanelPath), '../common/ArkUiMaterialAccess.ets');
+  const uiMaterial = {
+    MaterialState: { DISABLE: 2 },
+    ImmersiveStyle: { THIN: 1 },
+    getMaterialInfo: () => ({ state: 0 }),
+    isImmersiveMaterialSupported: () => true,
+    ImmersiveMaterial: class { constructor(options) { this.options = options; } }
+  };
+  const { createInteractiveFloatingBarStyle } = evaluateCommonJs(accessPath, () => ({ uiMaterial }));
+  const style = createInteractiveFloatingBarStyle();
+  const options = style.systemMaterial.options;
+  assert(style.barSideMargin === 0 && style.barBottomMargin === 0 && style.maskHeight === 0,
+    'the floating tab bar must leave spacing and the backdrop to the toolbar frame');
+  assert(options.style === uiMaterial.ImmersiveStyle.THIN && options.colorInvert && options.materialColor === undefined,
+    'the toolbar must leave the backdrop untinted and enable adaptive foreground contrast');
+  assert(options.applyShadow && options.interactive && options.lightEffect && options.lightEffect.color === undefined,
+    'the toolbar must use the native shadow, deformation and touch light');
+  uiMaterial.getMaterialInfo = () => ({ state: uiMaterial.MaterialState.DISABLE });
+  assert(createInteractiveFloatingBarStyle() === undefined, 'disabled material must use the blur fallback');
+  uiMaterial.getMaterialInfo = () => ({ state: 1 });
+  uiMaterial.isImmersiveMaterialSupported = () => false;
+  assert(createInteractiveFloatingBarStyle() === undefined, 'unsupported devices must use the blur fallback');
+  uiMaterial.isImmersiveMaterialSupported = () => { throw new Error('capability unavailable'); };
+  assert(createInteractiveFloatingBarStyle() === undefined, 'a failed material query must not hide the toolbar');
+
+  const renderer = fs.readFileSync(path.join(path.dirname(addressPanelPath), 'BrowserBottomChromeRenderer.ets'), 'utf8');
+  const bar = fs.readFileSync(path.join(path.dirname(accessPath), 'ArkUiFloatingMaterialSurface.ets'), 'utf8');
+  assert(bar.includes('Tabs({ barPosition: BarPosition.End })') && bar.includes('.barOverlap(true)') &&
+    bar.includes('.vertical(false)') && bar.includes('.barFloatingStyle(this.barStyle)') &&
+    bar.includes('.tabBar(this.buildControls)') && bar.includes('.barWidth(this.resolveBarWidth())') &&
+    renderer.includes('ArkUiFloatingMaterialSurface({') && renderer.includes('insetControls: true') &&
+    (renderer.match(/BrowserBottomToolbarSurface\(\{/g) || []).length === 4,
+    'all three segments and the compact capsule must host controls in native floating tab bars');
+  assert(!/HdsImmersiveMaterialSurface|resolvePressedBackground|pressedTargetScale|centerBodyPressedProgress/.test(renderer),
+    'the native toolbar must not stack a second backplate or a custom press effect');
+}
+
+function checkFloatingToolbarButtonAlignment() {
+  const { BrowserBottomChromePresentationViewModel } = evaluateChromePresentationModule();
+  const model = new BrowserBottomChromePresentationViewModel();
+  const renderer = fs.readFileSync(path.join(path.dirname(addressPanelPath), 'BrowserBottomChromeRenderer.ets'), 'utf8');
+  const viewport = renderer.slice(renderer.indexOf('private buildCenterViewport()'),
+    renderer.indexOf('private buildWebProtectionConfirmation()'));
+  const flexible = viewport.includes('.layoutWeight(1)');
+  for (const scene of ['home', 'web']) {
+    for (const panelWidth of [320, 359, 360, 412, 600]) {
+      const { frame } = model.buildPresentation({ ...buildChromePresentationFacts('low'), scene, panelWidth });
+      assert(frame.centerLeadingWidth > 0 && frame.centerPrimaryWidth > 0, 'test requires menu and refresh slots');
+      // The native tab item can have a smaller content box than its floating glass.
+      for (const inset of [0, 8, 11.85, 16]) {
+        const left = inset + frame.centerHorizontalPadding;
+        const available = frame.centerWidth - 2 * left;
+        const address = flexible ? available - frame.centerLeadingWidth - frame.centerPrimaryWidth :
+          frame.centerViewportWidth;
+        const menuCenter = left + frame.centerLeadingWidth / 2;
+        const refreshCenter = left + frame.centerLeadingWidth + address + frame.centerPrimaryWidth / 2;
+        const right = frame.centerWidth - refreshCenter - frame.centerPrimaryWidth / 2;
+        assert(right >= 0 && Math.abs(frame.centerWidth - refreshCenter - menuCenter) < 0.01,
+          `${scene} ${panelWidth}vp, ${inset}vp tab inset: menu left ${left}vp, refresh right ${right}vp`);
+      }
+    }
+  }
+}
+
 function buildChromePresentationFacts(currentDetent) {
   return {
     scene: 'web',
@@ -1027,6 +1092,8 @@ const checks = [
   checkRawAdapterAndOwnerSeam,
   checkCollapsedOverlayPanOwnership,
   checkHiddenFloatingHeaderHitTesting,
+  checkFloatingToolbarMaterial,
+  checkFloatingToolbarButtonAlignment,
   checkHomeHeightAfterFullscreenRotation,
   checkFixedSearchAnchorAndStableGeometry,
   checkCollapseIsAnOpacityCrossFade,

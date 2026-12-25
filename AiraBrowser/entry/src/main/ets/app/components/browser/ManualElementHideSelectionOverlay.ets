@@ -155,6 +155,7 @@ export struct ManualElementHideSelectionOverlay {
   private buildSelectionCountBadge() {
     Stack({ alignContent: Alignment.Center }) {
       FloatingGlassMaterialSurface({
+        materialEnabled: true,
         surfaceWidth: MANUAL_ELEMENT_HIDE_COUNT_BADGE_SIZE,
         surfaceHeight: MANUAL_ELEMENT_HIDE_COUNT_BADGE_SIZE,
         surfaceRadius: MANUAL_ELEMENT_HIDE_COUNT_BADGE_SIZE / 2,

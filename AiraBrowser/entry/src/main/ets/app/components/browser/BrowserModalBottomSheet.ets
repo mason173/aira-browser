@@ -11,8 +11,6 @@ import { AiraRenderableIconId } from '../../../core/resources/GeneratedAiraIconC
 import { APP_STANDARD_HORIZONTAL_PADDING } from '../common/AppLayoutTokens';
 import { AiraIcon } from '../common/AiraIcon';
 import { FloatingGlassMaterialSurface } from '../common/FloatingGlassMaterialSurface';
-import { HdsImmersiveMaterialSurface } from '../common/HdsImmersiveMaterialSurface';
-import { isHdsMaterialAvailable } from '../common/HdsImmersiveMaterialTokens';
 import { resolveFloatingGlassMaterialTintForMode, resolveFloatingGlassSurfaceFallbackForMode } from '../common/FloatingGlassMaterialTokens';
 import { BrowserSheetResponsiveLayoutViewModel } from '../../../core/browser/BrowserSheetResponsiveLayoutViewModel';
 import {
@@ -672,20 +670,13 @@ export struct BrowserSheetIconButton {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.shouldUseHdsMaterial()) {
-        HdsImmersiveMaterialSurface({
-          plateWidth: this.buttonSize,
-          plateHeight: this.buttonSize,
-          plateRadius: this.buttonSize / 2
-        })
-      }
       FloatingGlassMaterialSurface({
         surfaceWidth: this.buttonSize,
         surfaceHeight: this.buttonSize,
         surfaceRadius: this.buttonSize / 2,
         tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode),
         fallbackColor: resolveFloatingGlassSurfaceFallbackForMode(this.storedResolvedThemeMode),
-        hostMaterialActive: this.shouldUseHdsMaterial()
+        materialEnabled: this.immersiveMaterialEnabled
       }) {
         if (typeof this.accessibilityLabel === 'string') {
           this.buildIconAction(this.accessibilityLabel)
@@ -755,11 +746,7 @@ export struct BrowserSheetIconButton {
     if (`${this.iconColor}`.trim().length > 0) {
       return this.iconColor;
     }
-    return this.storedPrimaryTextColor;
-  }
-
-  private shouldUseHdsMaterial(): boolean {
-    return this.immersiveMaterialEnabled && isHdsMaterialAvailable();
+    return this.immersiveMaterialEnabled ? $r('sys.color.icon_primary') : this.storedPrimaryTextColor;
   }
 }
 

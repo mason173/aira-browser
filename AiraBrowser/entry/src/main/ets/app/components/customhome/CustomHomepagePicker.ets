@@ -1,3 +1,4 @@
+import { FloatingGlassMaterialSurface } from '../common/FloatingGlassMaterialSurface';
 import { resolveAppResourceText } from '../../../core/resources/AppResourceText';
 import { ShortcutRecord } from '../../../common/models/BrowserModels';
 import {
@@ -19,8 +20,6 @@ import {
   BROWSER_THEME_STORAGE_TEXT_SECONDARY_KEY
 } from '../../../core/theme/BrowserThemeStorageKeys';
 import { AiraIcon } from '../common/AiraIcon';
-import { HdsImmersiveMaterialSurface } from '../common/HdsImmersiveMaterialSurface';
-import { isHdsMaterialAvailable } from '../common/HdsImmersiveMaterialTokens';
 import { SiteIconView } from '../common/SiteIconView';
 import { HomepagePreviewClosedItem, SystemHomepageLivePreview } from './SystemHomepageLivePreview';
 
@@ -261,54 +260,46 @@ export struct CustomHomepagePicker {
   @Builder
   private buildCardSettingsButton(card: CustomHomepageCarouselCard) {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.shouldUseHdsMaterial()) {
-        HdsImmersiveMaterialSurface({
-          plateWidth: 36,
-          plateHeight: 36,
-          plateRadius: 18
+      FloatingGlassMaterialSurface({
+        surfaceWidth: 36,
+        surfaceHeight: 36,
+        surfaceRadius: 18,
+        materialEnabled: true,
+        fallbackColor: this.storedControlBackgroundColor
+      }) {
+        Button() {
+          AiraIcon({
+            airaIconId: 'browser.home.settings',
+            iconSize: 18,
+            iconColor: $r('sys.color.icon_primary')
+          })
+        }
+        .width(36)
+        .height(36)
+        .type(ButtonType.Normal)
+        .stateEffect(true)
+        .backgroundColor(Color.Transparent)
+        .borderRadius(18)
+        .accessibilityText(resolveAppResourceText($r('app.string.settings_custom_home_title')))
+        .enabled(!this.busy)
+        .hitTestBehavior(HitTestMode.Default)
+        .onClick(() => {
+          this.openCardSettings(card);
         })
+        .priorityGesture(
+          TapGesture({ count: 1 })
+            .onAction(() => {
+              this.openCardSettings(card);
+            }),
+          GestureMask.Normal
+        )
       }
-      Button() {
-        AiraIcon({
-          airaIconId: 'browser.home.settings',
-          iconSize: 18,
-          iconColor: $r('sys.color.icon_primary')
-        })
-      }
-      .width(36)
-      .height(36)
-      .type(ButtonType.Normal)
-      .stateEffect(true)
-      .backgroundColor(this.resolveCardSettingsBackground())
-      .borderRadius(18)
-      .accessibilityText(resolveAppResourceText($r('app.string.settings_custom_home_title')))
-      .enabled(!this.busy)
-      .hitTestBehavior(HitTestMode.Default)
-      .onClick(() => {
-        this.openCardSettings(card);
-      })
-      .priorityGesture(
-        TapGesture({ count: 1 })
-          .onAction(() => {
-            this.openCardSettings(card);
-          }),
-        GestureMask.Normal
-      )
     }
     .width(36)
     .height(36)
     .margin({ top: 10, right: 10 })
     .borderRadius(18)
     .zIndex(2)
-  }
-
-  private shouldUseHdsMaterial(): boolean {
-    return isHdsMaterialAvailable();
-  }
-
-  private resolveCardSettingsBackground(): ResourceColor {
-    return this.shouldUseHdsMaterial() ?
-      $r('sys.color.ohos_id_color_background_transparent') : this.storedControlBackgroundColor;
   }
 
   private focusCardFromPointer(index: number): void {

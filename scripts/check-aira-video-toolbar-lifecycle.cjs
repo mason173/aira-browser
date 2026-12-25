@@ -74,8 +74,14 @@ assert.match(shell, /handleNativeActionToolbarAction/);
 assert.match(shell, /resolveVideoActionToolbarBottomInset\(this\.resolveEffectiveWebLayerRect\(\)/);
 const component = fs.readFileSync(path.join(root,
   'app/components/browser/BrowserArkWebMediaTakeoverFloatingButton.ets'), 'utf8');
-assert.match(component, /HdsImmersiveMaterialSurface\(\{/);
-assert.match(component, /hostMaterialActive: isHdsMaterialAvailable\(\)/);
+assert.match(component, /BrowserFloatingGlassMaterialSurface\(\{/);
+assert.match(component, /materialEnabled: true/);
+assert.match(component, /surfaceWidth: VIDEO_ACTION_BUTTON_SIZE/);
+assert.match(component, /surfaceHeight: VIDEO_ACTION_BUTTON_SIZE/);
+assert.match(component, /iconColor: \$r\('sys.color.icon_primary'\)/);
+assert.match(component, /\.enabled\(!this.busy\)/);
+assert.match(component, /\.onClick\(this.onPress\)/);
+assert.equal((component.match(/BrowserVideoActionGlassButton\(\{/g) || []).length, 3);
 assert.match(component, /backgroundBlurEnabled: true/);
 assert.match(component, /priorityGesture/);
 // Static ArkUI hit-test contract, not a substitute for native gesture/device validation.

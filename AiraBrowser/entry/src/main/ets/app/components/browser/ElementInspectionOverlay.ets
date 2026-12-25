@@ -19,7 +19,6 @@ import {
   BROWSER_THEME_STORAGE_TEXT_PRIMARY_KEY,
   BROWSER_THEME_STORAGE_TEXT_SECONDARY_KEY
 } from '../../../core/theme/BrowserThemeStorageKeys';
-import { resolveBrowserBottomFloatingMaterialShadowColor } from '../../../core/theme/BrowserBottomPanelNeutralTheme';
 import { APP_STANDARD_HORIZONTAL_PADDING } from '../common/AppLayoutTokens';
 import { AiraIcon } from '../common/AiraIcon';
 import {
@@ -63,12 +62,9 @@ const ELEMENT_INSPECTION_CODE_RADIUS: number = 20;
 const ELEMENT_INSPECTION_CODE_FLOATING_ACTION_SIZE: number = 36;
 const ELEMENT_INSPECTION_CODE_FLOATING_ACTION_ICON_SIZE: number = 20;
 const ELEMENT_INSPECTION_CODE_FLOATING_ACTION_MARGIN: number = 10;
-const ELEMENT_INSPECTION_CODE_FLOATING_ACTION_ICON_COLOR: ResourceColor = '#FFFFFFFF';
 const ELEMENT_INSPECTION_MONOCHROME_ICON_DARK_COLOR: ResourceColor = '#D9000000';
 const ELEMENT_INSPECTION_MONOCHROME_ICON_LIGHT_COLOR: ResourceColor = '#F2FFFFFF';
 const ELEMENT_INSPECTION_SELECTING_PROMPT_ICON_BACKGROUND_COLOR: ResourceColor = '#FFFFFFFF';
-const ELEMENT_INSPECTION_CODE_FLOATING_ACTION_SHADOW_RADIUS: number = 6;
-const ELEMENT_INSPECTION_CODE_FLOATING_ACTION_SHADOW_OFFSET_Y: number = 2;
 const ELEMENT_INSPECTION_FULLSCREEN_MIN_TOP_PADDING: number = 16;
 const ELEMENT_INSPECTION_FULLSCREEN_SAFE_TOP_GAP: number = 12;
 const ELEMENT_INSPECTION_MIN_BOTTOM_PADDING: number = 16;
@@ -475,9 +471,11 @@ export struct ElementInspectionOverlay {
   private buildFloatingFullscreenButton() {
     Stack({ alignContent: Alignment.Center }) {
       BrowserFloatingGlassMaterialSurface({
+        materialEnabled: true,
         surfaceWidth: ELEMENT_INSPECTION_CODE_FLOATING_ACTION_SIZE,
         surfaceHeight: ELEMENT_INSPECTION_CODE_FLOATING_ACTION_SIZE,
         surfaceRadius: ELEMENT_INSPECTION_CODE_FLOATING_ACTION_SIZE / 2,
+        fallbackShadow: ShadowStyle.OUTER_DEFAULT_SM,
         tintColor: BROWSER_FLOATING_GLASS_MATERIAL_DARK_TINT
       }) {
         AiraIcon({
@@ -485,7 +483,7 @@ export struct ElementInspectionOverlay {
             ? 'browser.elementInspection.exitFullscreen'
             : 'browser.elementInspection.fullscreen',
           iconSize: ELEMENT_INSPECTION_CODE_FLOATING_ACTION_ICON_SIZE,
-          iconColor: ELEMENT_INSPECTION_CODE_FLOATING_ACTION_ICON_COLOR
+          iconColor: $r('sys.color.icon_primary')
         })
         .hitTestBehavior(HitTestMode.None)
       }
@@ -506,7 +504,6 @@ export struct ElementInspectionOverlay {
       .width(ELEMENT_INSPECTION_CODE_FLOATING_ACTION_SIZE)
       .height(ELEMENT_INSPECTION_CODE_FLOATING_ACTION_SIZE)
       .borderRadius(ELEMENT_INSPECTION_CODE_FLOATING_ACTION_SIZE / 2)
-      .shadow(this.resolveFloatingActionShadow())
       .margin({
         top: ELEMENT_INSPECTION_CODE_FLOATING_ACTION_MARGIN,
         right: ELEMENT_INSPECTION_CODE_FLOATING_ACTION_MARGIN
@@ -518,6 +515,7 @@ export struct ElementInspectionOverlay {
   private buildMoreActionButton() {
     Stack({ alignContent: Alignment.Center }) {
       BrowserFloatingGlassMaterialSurface({
+        materialEnabled: true,
         surfaceWidth: 36,
         surfaceHeight: 36,
         surfaceRadius: 18,
@@ -796,14 +794,5 @@ export struct ElementInspectionOverlay {
       ELEMENT_INSPECTION_MIN_BOTTOM_PADDING,
       Math.ceil(this.storedBottomSafeInsetVp) + ELEMENT_INSPECTION_SAFE_BOTTOM_GAP
     );
-  }
-
-  private resolveFloatingActionShadow(): ShadowOptions {
-    return {
-      radius: ELEMENT_INSPECTION_CODE_FLOATING_ACTION_SHADOW_RADIUS,
-      color: resolveBrowserBottomFloatingMaterialShadowColor('dark'),
-      offsetX: 0,
-      offsetY: ELEMENT_INSPECTION_CODE_FLOATING_ACTION_SHADOW_OFFSET_Y
-    };
   }
 }

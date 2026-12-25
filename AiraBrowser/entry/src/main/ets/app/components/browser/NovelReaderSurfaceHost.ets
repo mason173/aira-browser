@@ -6,16 +6,10 @@ import {
 import { BROWSER_THEME_STORAGE_RESOLVED_MODE_KEY } from '../../../core/theme/BrowserThemeStorageKeys';
 import { resolveAppResourceText } from '../../../core/resources/AppResourceText';
 import {
-  resolveBrowserBottomFloatingMaterialShadowColor,
-  resolveBrowserBottomNeutralPrimaryColor
-} from '../../../core/theme/BrowserBottomPanelNeutralTheme';
-import {
   NovelReaderLayoutState,
   NovelReaderLayoutViewModel
 } from '../../../core/novel/NovelReaderLayoutViewModel';
 import { AiraIcon } from '../common/AiraIcon';
-import { HdsImmersiveMaterialSurface } from '../common/HdsImmersiveMaterialSurface';
-import { isHdsMaterialAvailable } from '../common/HdsImmersiveMaterialTokens';
 import { BrowserFloatingGlassMaterialSurface } from './BrowserFloatingGlassMaterialSurface';
 import { resolveBrowserBottomChromeMaterialTintForMode } from './BrowserFloatingGlassMaterialTokens';
 import { NovelReaderOverlay } from './NovelReaderOverlay';
@@ -68,24 +62,18 @@ export struct NovelReaderSurfaceHost {
     } else if (this.shouldShowReentryButton()) {
       Button({ type: ButtonType.Circle }) {
         Stack({ alignContent: Alignment.Center }) {
-          if (this.shouldUseHdsMaterialPlate()) {
-            HdsImmersiveMaterialSurface({
-              plateWidth: NOVEL_REENTRY_BUTTON_SIZE,
-              plateHeight: NOVEL_REENTRY_BUTTON_SIZE,
-              plateRadius: NOVEL_REENTRY_BUTTON_SIZE / 2
-            })
-          }
           BrowserFloatingGlassMaterialSurface({
             surfaceWidth: NOVEL_REENTRY_BUTTON_SIZE,
             surfaceHeight: NOVEL_REENTRY_BUTTON_SIZE,
             surfaceRadius: NOVEL_REENTRY_BUTTON_SIZE / 2,
             tintColor: resolveBrowserBottomChromeMaterialTintForMode(this.storedResolvedThemeMode),
-            hostMaterialActive: this.shouldUseHdsMaterialPlate()
+            materialEnabled: true,
+            fallbackShadow: ShadowStyle.OUTER_DEFAULT_SM
           }) {
             AiraIcon({
               airaIconId: 'browser.toolbar.reader',
               iconSize: NOVEL_REENTRY_ICON_SIZE,
-              iconColor: resolveBrowserBottomNeutralPrimaryColor(this.storedResolvedThemeMode)
+              iconColor: $r('sys.color.icon_primary')
             })
           }
         }
@@ -96,18 +84,12 @@ export struct NovelReaderSurfaceHost {
       .height(NOVEL_REENTRY_BUTTON_SIZE)
       .padding(0)
       .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
-      .stateEffect(false)
+      .stateEffect(true)
       .accessibilityText(resolveAppResourceText(
         $r('app.string.novel_reenter_mode', resolveNovelModeLabel(this.state.contentKind))
       ))
       .position({ x: this.resolveButtonX(), y: this.resolveButtonY() })
       .zIndex(NOVEL_REENTRY_BUTTON_Z_INDEX)
-      .shadow({
-        radius: 6,
-        color: resolveBrowserBottomFloatingMaterialShadowColor(this.storedResolvedThemeMode),
-        offsetX: 0,
-        offsetY: 0
-      })
       .gesture(
         GestureGroup(
           GestureMode.Exclusive,
@@ -147,9 +129,6 @@ export struct NovelReaderSurfaceHost {
       this.state.scope.tabId === this.activeTabId && this.state.reentryPageUrl.length > 0;
   }
 
-  private shouldUseHdsMaterialPlate(): boolean {
-    return isHdsMaterialAvailable();
-  }
 
   private resolveButtonX(): number {
     if (this.buttonX >= 0) {

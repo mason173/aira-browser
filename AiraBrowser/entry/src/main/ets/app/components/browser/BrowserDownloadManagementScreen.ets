@@ -558,7 +558,7 @@ export struct BrowserDownloadManagementScreen {
         surfaceRadius: 18,
         tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode),
         fallbackColor: this.storedControlBackgroundColor,
-        backgroundBlurEnabled: false
+        materialEnabled: true
       }) {
         SegmentedTabs({
           options: this.buildGroupTabOptions(),
@@ -567,8 +567,6 @@ export struct BrowserDownloadManagementScreen {
           itemHeight: 30,
           fontSize: 14,
           barPadding: 3,
-          fallbackColor: $r('sys.color.ohos_id_color_background_transparent'),
-          barMaterialEnabled: false,
           onSelect: (id: string) => {
             this.selectGroup(id as DownloadQueryGroup);
           }

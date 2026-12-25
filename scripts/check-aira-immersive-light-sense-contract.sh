@@ -63,7 +63,7 @@ if rg -q --fixed-strings 'uiMaterial.ImmersiveStyle.' \
   fail 'ImmersiveStyle enum access must remain encapsulated in ArkUiMaterialAccess.'
 fi
 if rg -q --fixed-strings 'isImmersiveMaterialSupported' "$TOKEN_FILE"; then
-  fail 'the client SDK used by this repository does not expose isImmersiveMaterialSupported; keep the API-version and MaterialState gate.'
+  fail 'keep the API 26 device support query in ArkUiMaterialAccess, separate from the shared MaterialState gate.'
 fi
 
 require_text "$SURFACE_FILE" '@Prop materialEnabled: boolean = false;' \
@@ -180,20 +180,35 @@ require_text "$SEGMENTED_TABS_FILE" 'HdsTabsController' \
   'shared segmented tabs must use the HDS Tabs controller for controlled selection.'
 require_text "$SEGMENTED_TABS_FILE" '.barMode(BarMode.Fixed)' \
   'shared segmented tabs must use the fixed HDS bar layout.'
-require_text "$SEGMENTED_TABS_FILE" '.barFloatingStyle(this.resolveBarFloatingStyle())' \
-  'shared segmented tabs must use the HDS floating bar style.'
-require_text "$SEGMENTED_TABS_FILE" 'systemMaterialEffect' \
-  'shared segmented tabs must configure the HDS system material effect.'
-require_text "$SEGMENTED_TABS_FILE" 'hdsMaterial.MaterialType.ADAPTIVE' \
-  'shared segmented tabs must use the device-adaptive HDS material type.'
-require_text "$SEGMENTED_TABS_FILE" 'hdsMaterial.MaterialLevel.ADAPTIVE' \
-  'shared segmented tabs must use the device-adaptive HDS material level.'
-require_text "$SEGMENTED_TABS_FILE" 'hdsMaterial.getSystemMaterialTypes()' \
-  'shared segmented tabs must query HDS material compatibility before enabling the effect.'
-if rg -q --fixed-strings 'FloatingGlassMaterialSurface' "$SEGMENTED_TABS_FILE" || \
-   rg -q --fixed-strings 'uiMaterial' "$SEGMENTED_TABS_FILE"; then
-  fail 'shared segmented tabs must not fall back to the old immersive-material surface API.'
+require_text "$SEGMENTED_TABS_FILE" '.barBackgroundColor(Color.Transparent)' \
+  'segmented tabs must leave the native floating material visible.'
+require_text "$SEGMENTED_TABS_FILE" '.barBackgroundBlurStyle(BlurStyle.NONE)' \
+  'segmented tabs must not blur the native floating material twice.'
+if rg -q 'systemMaterialEffect|barFloatingStyle|hdsMaterial' "$SEGMENTED_TABS_FILE" || \
+   rg -q 'HdsImmersiveMaterialSurface|HdsTabsFloatingStyle|isHdsMaterialAvailable' "$COMPONENT_DIR" -g '*.ets'; then
+  fail 'floating controls must use a single ArkUI floating bar instead of the legacy HDS plate.'
 fi
+BAR_FILE="${COMPONENT_DIR}/common/ArkUiFloatingMaterialSurface.ets"
+require_text "$SURFACE_FILE" 'this.materialEnabled &&' 'native material needs an explicit opt-in.'
+require_text "$SURFACE_FILE" 'createInteractiveFloatingBarStyle()' 'floating controls must check API 26 support.'
+require_text "$SURFACE_FILE" 'ArkUiFloatingMaterialSurface({' 'floating controls must host content in the native bar.'
+require_text "$BROWSER_SURFACE_FILE" 'materialEnabled: this.materialEnabled' 'browser controls must forward the opt-in.'
+require_text "$BAR_FILE" '.barFloatingStyle(this.barStyle)' 'native bar must install the shared API 26 style.'
+require_text "$BAR_FILE" '.tabBar(this.buildControls)' 'native bar must host the controls for contrast and touch.'
+require_text "$BAR_FILE" "this.insetControls ? '100%' : this.resolveBarWidth()" \
+  'small buttons must keep their full width in the inset tab slot.'
+require_text "$BAR_FILE" "this.insetControls ? '100%' : this.surfaceHeight" \
+  'small buttons must keep their full height in the inset tab slot.'
+OVERVIEW_FILE="${COMPONENT_DIR}/browser/BrowserTabsOverviewBottomChrome.ets"
+if [ "$(rg -c 'materialEnabled: true' "$OVERVIEW_FILE")" != 3 ] || \
+   rg -q 'pressedOuterScale|\.shadow\(|\.scale\(' "$OVERVIEW_FILE"; then
+  fail 'overview buttons, switcher and close-all menu must use native glass without a second press scale or shadow.'
+fi
+for file in bookmarks/BookmarkRootTabs history/HistoryManagerHeader browser/BrowserMediaResourcesSheet \
+  browser/BrowserDownloadManagementScreen browser/NovelReaderSurfaceHost novel/NovelBookshelfScreen \
+  common/FloatingSelectionToolbar settings/SettingsHdsScaffold; do
+  require_text "${COMPONENT_DIR}/${file}.ets" 'materialEnabled: true' "missing native material on ${file}"
+done
 
 while IFS= read -r file; do
   case "$file" in

@@ -46,11 +46,13 @@ export struct FloatingSelectionToolbar {
   build() {
     Stack({ alignContent: Alignment.Center }) {
       FloatingGlassMaterialSurface({
-        surfaceWidth: '100%',
+        materialEnabled: true,
+        surfaceWidth: this.resolveToolbarWidth(),
         surfaceHeight: FLOATING_SELECTION_TOOLBAR_HEIGHT,
         surfaceRadius: FLOATING_SELECTION_TOOLBAR_RADIUS,
         tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode),
         fallbackColor: $r('app.color.browser_bottom_toolbar_glass_background'),
+        fallbackShadow: ShadowStyle.OUTER_DEFAULT_MD,
         backgroundBlurEnabled: true,
         materialBorderWidth: 0.5,
         materialBorderColor: this.storedDividerColor
@@ -78,7 +80,6 @@ export struct FloatingSelectionToolbar {
     .width(this.resolveToolbarWidth())
     .height(FLOATING_SELECTION_TOOLBAR_HEIGHT)
     .borderRadius(FLOATING_SELECTION_TOOLBAR_RADIUS)
-    .shadow(ShadowStyle.OUTER_DEFAULT_MD)
     .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)
   }
 
@@ -89,7 +90,7 @@ export struct FloatingSelectionToolbar {
         AiraIcon({
           airaIconId: item.airaIconId,
           iconSize: FLOATING_SELECTION_TOOLBAR_ICON_SIZE,
-          iconColor: this.storedPrimaryTextColor
+          iconColor: $r('sys.color.icon_primary')
         })
       } else if (item.icon !== undefined) {
         Image(item.icon)
@@ -99,7 +100,7 @@ export struct FloatingSelectionToolbar {
       }
       Text(item.title)
         .fontSize(FLOATING_SELECTION_TOOLBAR_TEXT_SIZE)
-        .fontColor(this.storedPrimaryTextColor)
+        .fontColor($r('sys.color.font_primary'))
         .maxLines(1)
     }
     .alignItems(HorizontalAlign.Center)

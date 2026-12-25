@@ -2,11 +2,7 @@ import { resolveAppResourceText } from '../../../core/resources/AppResourceText'
 import {
   BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_BOTTOM_GAP,
   BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_HORIZONTAL_INSET,
-  BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_VERTICAL_PADDING,
-  BROWSER_FLOATING_CHROME_PRESSED_SCALE,
-  BROWSER_FLOATING_CHROME_PRESS_DURATION_MS,
-  BROWSER_FLOATING_CHROME_RELEASE_CURVE,
-  BROWSER_FLOATING_CHROME_RELEASE_DURATION_MS
+  BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_VERTICAL_PADDING
 } from '../../../core/browser/BrowserBottomAddressPanelMetrics';
 import { BrowserBottomPanelResponsiveViewModel } from '../../../core/browser/BrowserBottomPanelResponsiveViewModel';
 import { BrowserTabsOverviewSection } from '../../../core/browser/tabsOverview/BrowserTabsOverviewSectionPolicy';
@@ -15,16 +11,11 @@ import { BrowserTabsOverviewSwipeFeedbackService } from '../../../core/browser/t
 import { AppChromeIconTone } from '../../../core/resources/AppIconResources';
 import { AiraRenderableIconId } from '../../../core/resources/GeneratedAiraIconCatalog';
 import {
-  resolveBrowserTabsOverviewFloatingMaterialShadowColor,
-  resolveBrowserBottomNeutralPressedColor,
   resolveBrowserBottomNeutralPrimaryColor,
   resolveBrowserBottomNeutralSecondaryColor
 } from '../../../core/theme/BrowserBottomPanelNeutralTheme';
 import { AiraIcon } from '../common/AiraIcon';
-import { BrowserBottomChromeImmersiveMaterialSurface } from './BrowserBottomChromeImmersiveMaterialSurface';
-import { HdsImmersiveMaterialSurface } from '../common/HdsImmersiveMaterialSurface';
-import { isHdsMaterialAvailable } from '../common/HdsImmersiveMaterialTokens';
-import { resolveBrowserFloatingGlassMaterialTintForTone } from './BrowserFloatingGlassMaterialTokens';
+import { FloatingGlassMaterialSurface } from '../common/FloatingGlassMaterialSurface';
 
 export const BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT: number = 44;
 export const BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_CONTENT_GAP: number = 16;
@@ -35,17 +26,13 @@ export const BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_OUTER_SIZE: number = 44;
 export const BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_BLOCK_GAP: number = 8;
 const BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_ICON_SIZE: number = 22;
 export const BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_SEGMENT_INSET: number = 4;
-const BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_SHADOW_RADIUS: number = 40;
-const BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_SHADOW_OFFSET_Y: number = 0;
 // The ordinary-tabs segment draws its own icon: a framed tab count instead of a glyph.
 const BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_COUNT_FRAME_WIDTH: number = 24;
 const BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_COUNT_FRAME_HEIGHT: number = 20;
 const BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_COUNT_FRAME_RADIUS: number = 6;
 const BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_COUNT_FRAME_BORDER: number = 1.8;
 const BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_COUNT_OVERFLOW: number = 99;
-// The selected segment keeps the neutral family: a grey plate, never the accent colour.
-// It is lighter than the neighbouring pressed feedback so a selected segment still reads
-// as selected while the finger is down on another one.
+// Keep selection distinct from the transient system touch light.
 const BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_SEGMENT_SELECTED_LIGHT: string = '#E6FFFFFF';
 const BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_SEGMENT_SELECTED_DARK: string = '#47FFFFFF';
 const BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_LONG_PRESS_MS: number = 450;
@@ -76,11 +63,7 @@ export struct BrowserTabsOverviewBottomChrome {
   @Prop @Watch('handleCloseAllMenuContextChanged') chromeInteractionEnabled: boolean = true;
   @Prop regularChromeIconTone: AppChromeIconTone = 'light';
   @Prop adaptiveForeground: boolean = true;
-  @State private pressedOuterScaleTarget: string = '';
-  @State private pressedOuterScale: number = 1;
-  @State private pressedSegment: string = '';
   @State private closeAllMenuSection: string = '';
-  @State private closeAllMenuPressed: boolean = false;
   private suppressNextSegmentClick: boolean = false;
   private closeAllMenuFingerDown: boolean = false;
   private closeAllMenuIgnoreDismiss: boolean = false;
@@ -97,8 +80,6 @@ export struct BrowserTabsOverviewBottomChrome {
   private responsiveViewModel: BrowserBottomPanelResponsiveViewModel = new BrowserBottomPanelResponsiveViewModel();
 
   aboutToDisappear(): void {
-    this.resetOuterPressScale();
-    this.pressedSegment = '';
     this.dismissCloseAllMenu();
     this.clearCloseAllMenuLiftGuard();
   }
@@ -122,75 +103,49 @@ export struct BrowserTabsOverviewBottomChrome {
   @Builder
   private buildOuterButton(target: string, iconId: AiraRenderableIconId, accessibilityText: string) {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.shouldUseHdsMaterialPlate()) {
-        HdsImmersiveMaterialSurface({
-          plateWidth: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_OUTER_SIZE,
-          plateHeight: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT,
-          plateRadius: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT / 2
-        })
-      }
-      BrowserBottomChromeImmersiveMaterialSurface({
+      FloatingGlassMaterialSurface({
         surfaceWidth: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_OUTER_SIZE,
         surfaceHeight: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT,
         surfaceRadius: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT / 2,
-        materialTint: this.resolveMaterialTint(),
+        materialEnabled: true,
+        backgroundBlurEnabled: true,
         fallbackColor: $r('app.color.browser_bottom_toolbar_glass_background'),
-        hostMaterialActive: this.shouldUseHdsMaterialPlate()
+        fallbackShadow: ShadowStyle.OUTER_DEFAULT_SM
       }) {
-        Stack({ alignContent: Alignment.Center }) {
+        Button({ type: ButtonType.Circle }) {
           AiraIcon({
             airaIconId: iconId,
             iconSize: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_ICON_SIZE,
             iconColor: this.resolvePrimaryColor()
           })
             .hitTestBehavior(HitTestMode.None)
-
-          Button()
-            .width('100%')
-            .height('100%')
-            .type(ButtonType.Normal)
-            .backgroundColor(this.resolvePressedBackground(target))
-            .borderRadius(BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT / 2)
-            .stateEffect(false)
-            .accessibilityText(accessibilityText)
-            .onTouch((event: TouchEvent) => {
-              this.updatePressedOuterTarget(target, event.type);
-            })
-            .onClick(() => {
-              this.dispatchOuterAction(target);
-            })
         }
         .width('100%')
         .height('100%')
+        .padding(0)
+        .backgroundColor(Color.Transparent)
+        .stateEffect(true)
+        .accessibilityText(accessibilityText)
+        .onClick(() => {
+          this.dispatchOuterAction(target);
+        })
       }
     }
     .width(BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_OUTER_SIZE)
     .height(BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT)
-    .borderRadius(BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT / 2)
-    .shadow(this.resolveMaterialShadow())
-    .scale({
-      x: this.resolveOuterButtonScale(target),
-      y: this.resolveOuterButtonScale(target)
-    })
   }
 
   @Builder
   private buildSectionSwitcher() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.shouldUseHdsMaterialPlate()) {
-        HdsImmersiveMaterialSurface({
-          plateWidth: this.resolveSectionSwitcherWidth(),
-          plateHeight: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT,
-          plateRadius: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT / 2
-        })
-      }
-      BrowserBottomChromeImmersiveMaterialSurface({
-        surfaceWidth: '100%',
+      FloatingGlassMaterialSurface({
+        surfaceWidth: this.resolveSectionSwitcherWidth(),
         surfaceHeight: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT,
         surfaceRadius: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT / 2,
-        materialTint: this.resolveMaterialTint(),
+        materialEnabled: true,
+        backgroundBlurEnabled: true,
         fallbackColor: $r('app.color.browser_bottom_toolbar_glass_background'),
-        hostMaterialActive: this.shouldUseHdsMaterialPlate()
+        fallbackShadow: ShadowStyle.OUTER_DEFAULT_SM
       }) {
         Row() {
           // Privacy, then the ordinary-tab count, then cross-device: the same three
@@ -209,12 +164,11 @@ export struct BrowserTabsOverviewBottomChrome {
     .constraintSize({ minWidth: 1 })
     .height(BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT)
     .borderRadius(BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_HEIGHT / 2)
-    .shadow(this.resolveMaterialShadow())
   }
 
   /**
    * Both arguments are constants at every call site, so the builder's by-value parameters cannot
-   * go stale; everything that changes — selection, press state, colours, labels — is read from
+   * go stale; everything that changes — selection, colours, labels — is read from
    * `this` inside the builder.
    *
    * The segment is a `layoutWeight(1)` cell inside the capsule's padded row. Every segment
@@ -275,7 +229,7 @@ export struct BrowserTabsOverviewBottomChrome {
       targetSpace: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_TARGET_SPACE,
       width: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_WIDTH,
       radius: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_RADIUS,
-      shadow: this.resolveMaterialShadow(),
+      shadow: { radius: 0, color: Color.Transparent },
       backgroundBlurStyle: BlurStyle.NONE,
       focusable: false
     })
@@ -349,7 +303,7 @@ export struct BrowserTabsOverviewBottomChrome {
       targetSpace: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_TARGET_SPACE,
       width: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_WIDTH,
       radius: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_RADIUS,
-      shadow: this.resolveMaterialShadow(),
+      shadow: { radius: 0, color: Color.Transparent },
       backgroundBlurStyle: BlurStyle.NONE,
       focusable: false
     })
@@ -362,20 +316,14 @@ export struct BrowserTabsOverviewBottomChrome {
   @Builder
   private buildCloseAllMenu() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.shouldUseHdsMaterialPlate()) {
-        HdsImmersiveMaterialSurface({
-          plateWidth: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_WIDTH,
-          plateHeight: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_HEIGHT,
-          plateRadius: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_RADIUS
-        })
-      }
-      BrowserBottomChromeImmersiveMaterialSurface({
-        surfaceWidth: '100%',
+      FloatingGlassMaterialSurface({
+        surfaceWidth: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_WIDTH,
         surfaceHeight: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_HEIGHT,
         surfaceRadius: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_RADIUS,
-        materialTint: this.resolveMaterialTint(),
+        materialEnabled: true,
+        backgroundBlurEnabled: true,
         fallbackColor: $r('app.color.browser_bottom_toolbar_glass_background'),
-        hostMaterialActive: this.shouldUseHdsMaterialPlate()
+        fallbackShadow: ShadowStyle.OUTER_DEFAULT_SM
       }) {
         Button() {
           Row({ space: BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_CONTENT_GAP }) {
@@ -400,14 +348,10 @@ export struct BrowserTabsOverviewBottomChrome {
         .width('100%')
         .height('100%')
         .type(ButtonType.Normal)
-        .backgroundColor(this.closeAllMenuPressed ? this.resolveCloseAllMenuPressedColor() :
-          $r('sys.color.ohos_id_color_background_transparent'))
+        .backgroundColor(Color.Transparent)
         .borderRadius(BROWSER_TABS_OVERVIEW_CLOSE_ALL_MENU_RADIUS)
-        .stateEffect(false)
+        .stateEffect(true)
         .accessibilityText(this.resolveCloseAllMenuAccessibilityText())
-        .onTouch((event: TouchEvent) => {
-          this.updateCloseAllMenuPressed(event.type);
-        })
         .onClick(() => {
           this.confirmCloseAllFromMenu();
         })
@@ -429,7 +373,6 @@ export struct BrowserTabsOverviewBottomChrome {
       this.closeAllMenuFingerDown = false;
       this.armCloseAllMenuLiftGuard();
     }
-    this.updatePressedSegment(target, touchType);
   }
 
   private handleSegmentClick(target: string): void {
@@ -479,7 +422,6 @@ export struct BrowserTabsOverviewBottomChrome {
 
   private dismissCloseAllMenu(): void {
     this.closeAllMenuSection = '';
-    this.closeAllMenuPressed = false;
   }
 
   private armCloseAllMenuLiftGuard(): void {
@@ -506,24 +448,6 @@ export struct BrowserTabsOverviewBottomChrome {
     this.suppressNextSegmentClick = false;
   }
 
-  private updateCloseAllMenuPressed(touchType: TouchType): void {
-    if (!this.chromeInteractionEnabled) {
-      this.closeAllMenuPressed = false;
-      return;
-    }
-    if (touchType === TouchType.Down) {
-      this.closeAllMenuPressed = true;
-      return;
-    }
-    if (touchType === TouchType.Up || touchType === TouchType.Cancel) {
-      this.closeAllMenuPressed = false;
-    }
-  }
-
-  private resolveCloseAllMenuPressedColor(): ResourceColor {
-    return resolveBrowserBottomNeutralPressedColor(this.resolveMaterialMode());
-  }
-
   private resolveCloseAllMenuAccessibilityText(): string {
     return this.closeAllMenuSection === 'privacy'
       ? resolveAppResourceText($r('app.string.tabs_overview_close_all_private'))
@@ -547,22 +471,6 @@ export struct BrowserTabsOverviewBottomChrome {
     this.dispatchSectionAction(target as BrowserTabsOverviewSection);
   }
 
-  private updatePressedSegment(target: string, touchType: TouchType): void {
-    if (!this.chromeInteractionEnabled) {
-      this.pressedSegment = '';
-      return;
-    }
-    if (touchType === TouchType.Down) {
-      this.pressedSegment = target;
-      return;
-    }
-    if (touchType === TouchType.Up || touchType === TouchType.Cancel) {
-      if (this.pressedSegment === target) {
-        this.pressedSegment = '';
-      }
-    }
-  }
-
   private isSegmentSelected(target: string): boolean {
     if (target === 'tabs') {
       return this.selectedSection === 'tabs';
@@ -582,16 +490,9 @@ export struct BrowserTabsOverviewBottomChrome {
     if (this.isSegmentSelected(target)) {
       return this.resolveSelectedSegmentColor();
     }
-    if (this.pressedSegment === target) {
-      return resolveBrowserBottomNeutralPressedColor(this.resolveMaterialMode());
-    }
     return $r('sys.color.ohos_id_color_background_transparent');
   }
 
-  /**
-   * Selection is a grey plate on both the active and the pressed segment, so the label colour
-   * never has to change with the theme: the accent colour is not part of this cluster.
-   */
   private resolveSelectedSegmentColor(): ResourceColor {
     return this.resolveMaterialMode() === 'dark' ? BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_SEGMENT_SELECTED_DARK :
       BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_SEGMENT_SELECTED_LIGHT;
@@ -666,59 +567,6 @@ export struct BrowserTabsOverviewBottomChrome {
     this.onSwitchToTabs();
   }
 
-  private updatePressedOuterTarget(target: string, touchType: TouchType): void {
-    if (!this.chromeInteractionEnabled) {
-      this.resetOuterPressScale();
-      return;
-    }
-    if (touchType === TouchType.Down) {
-      this.pressedOuterScaleTarget = target;
-      animateTo({
-        duration: BROWSER_FLOATING_CHROME_PRESS_DURATION_MS,
-        curve: Curve.EaseOut
-      }, () => {
-        this.pressedOuterScale = BROWSER_FLOATING_CHROME_PRESSED_SCALE;
-      });
-      return;
-    }
-    if (touchType === TouchType.Up || touchType === TouchType.Cancel) {
-      if (this.pressedOuterScaleTarget !== target) {
-        return;
-      }
-      animateTo({
-        duration: BROWSER_FLOATING_CHROME_RELEASE_DURATION_MS,
-        curve: BROWSER_FLOATING_CHROME_RELEASE_CURVE
-      }, () => {
-        this.pressedOuterScale = 1;
-      });
-    }
-  }
-
-  private resetOuterPressScale(): void {
-    this.pressedOuterScaleTarget = '';
-    this.pressedOuterScale = 1;
-  }
-
-  private resolveOuterButtonScale(target: string): number {
-    return this.pressedOuterScaleTarget === target ? this.pressedOuterScale : 1;
-  }
-
-  private resolvePressedBackground(target: string): ResourceColor {
-    return $r('sys.color.ohos_id_color_background_transparent');
-  }
-
-  private resolveMaterialTint(): ResourceColor {
-    return resolveBrowserFloatingGlassMaterialTintForTone(this.resolveChromeTone());
-  }
-
-  private shouldUseHdsMaterialPlate(): boolean {
-    return isHdsMaterialAvailable();
-  }
-
-  /**
-   * The middle cluster spans whatever the two outer buttons and the gaps leave over, and
-   * the HDS floating bar needs that span as a concrete value rather than a percentage.
-   */
   private resolveSectionSwitcherWidth(): number {
     const reserved = (BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_OUTER_SIZE +
       BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_BLOCK_GAP) * 2;
@@ -728,15 +576,6 @@ export struct BrowserTabsOverviewBottomChrome {
   private resolvePrimaryColor(): ResourceColor {
     return this.adaptiveForeground ? $r('sys.color.icon_primary') :
       resolveBrowserBottomNeutralPrimaryColor(this.resolveMaterialMode());
-  }
-
-  private resolveMaterialShadow(): ShadowOptions {
-    return {
-      radius: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_SHADOW_RADIUS,
-      color: resolveBrowserTabsOverviewFloatingMaterialShadowColor(this.resolveMaterialMode()),
-      offsetX: 0,
-      offsetY: BROWSER_TABS_OVERVIEW_BOTTOM_CHROME_SHADOW_OFFSET_Y
-    };
   }
 
   private resolveChromeTone(): AppChromeIconTone {

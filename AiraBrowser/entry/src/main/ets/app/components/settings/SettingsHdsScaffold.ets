@@ -1,3 +1,4 @@
+import { FloatingGlassMaterialSurface } from '../common/FloatingGlassMaterialSurface';
 import { common } from '@kit.AbilityKit';
 import { BROWSER_THEME_STORAGE_RESOLVED_MODE_KEY } from '../../../core/theme/BrowserThemeStorageKeys';
 import {
@@ -21,8 +22,6 @@ import { SettingsContentKind } from '../../../core/settings/SettingsContentLayou
 import { DEFAULT_THEME_PALETTE } from '../../../features/theme/palettes/DefaultThemePalette';
 import { AiraRenderableIconId } from '../../../core/resources/GeneratedAiraIconCatalog';
 import { AiraIcon } from '../common/AiraIcon';
-import { HdsImmersiveMaterialSurface } from '../common/HdsImmersiveMaterialSurface';
-import { isHdsMaterialAvailable } from '../common/HdsImmersiveMaterialTokens';
 import { localizeSettingsCopy } from '../../../core/settings/SettingsCopy';
 import { hasAppResourceText, resolveAppResourceText } from '../../../core/resources/AppResourceText';
 
@@ -274,26 +273,31 @@ export struct SettingsHdsScaffold {
   @Builder
   private buildGlassBackButton() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.shouldUseHdsMaterial()) {
-        this.buildTitleActionMaterialPlate()
-      }
-      Button() {
-        AiraIcon({
-          airaIconId: 'browser.toolbar.back',
-          iconSize: SETTINGS_TITLE_BAR_ACTION_ICON_SIZE,
-          iconColor: this.resolveTitleActionIconColor()
+      FloatingGlassMaterialSurface({
+        surfaceWidth: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE,
+        surfaceHeight: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE,
+        surfaceRadius: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2,
+        materialEnabled: true,
+        fallbackColor: this.headerButtonBackground
+      }) {
+        Button() {
+          AiraIcon({
+            airaIconId: 'browser.toolbar.back',
+            iconSize: SETTINGS_TITLE_BAR_ACTION_ICON_SIZE,
+            iconColor: this.resolveTitleActionIconColor()
+          })
+        }
+        .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
+        .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
+        .type(ButtonType.Normal)
+        .stateEffect(true)
+        .backgroundColor(Color.Transparent)
+        .borderRadius(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2)
+        .accessibilityText(this.resolveBackLabel())
+        .onClick(() => {
+          this.onBack();
         })
       }
-      .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
-      .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
-      .type(ButtonType.Normal)
-      .stateEffect(true)
-      .backgroundColor(this.resolveTitleActionBackground())
-      .borderRadius(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2)
-      .accessibilityText(this.resolveBackLabel())
-      .onClick(() => {
-        this.onBack();
-      })
     }
     .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
     .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
@@ -352,8 +356,6 @@ export struct SettingsHdsScaffold {
 
   @Builder
   private buildGlassTextAction() {
-    // The pill sizes itself to its label, so the material plate wraps the button
-    // instead of guessing a width from the font.
     Stack({ alignContent: Alignment.Center }) {
       Button() {
         Text(this.menuActionText)
@@ -374,30 +376,35 @@ export struct SettingsHdsScaffold {
     }
     .height(SETTINGS_TITLE_BAR_TEXT_ACTION_HEIGHT)
     .borderRadius(SETTINGS_TITLE_BAR_TEXT_ACTION_HEIGHT / 2)
-    .backgroundColor(this.resolveTitleActionBackground())
+    .backgroundColor(this.headerButtonBackground)
   }
 
   @Builder
   private buildCollapsedMenuAction() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.shouldUseHdsMaterial()) {
-        this.buildTitleActionMaterialPlate()
+      FloatingGlassMaterialSurface({
+        surfaceWidth: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE,
+        surfaceHeight: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE,
+        surfaceRadius: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2,
+        materialEnabled: true,
+        fallbackColor: this.headerButtonBackground
+      }) {
+        Button() {
+          AiraIcon({
+            airaIconId: 'browser.toolbar.more',
+            iconSize: SETTINGS_TITLE_BAR_ACTION_ICON_SIZE,
+            iconColor: this.resolveTitleActionIconColor()
+          })
+        }
+        .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
+        .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
+        .type(ButtonType.Normal)
+        .stateEffect(true)
+        .backgroundColor(Color.Transparent)
+        .borderRadius(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2)
+        .accessibilityText(resolveAppResourceText(localizeSettingsCopy('更多操作')))
+        .bindMenu(this.buildCollapsedMenu())
       }
-      Button() {
-        AiraIcon({
-          airaIconId: 'browser.toolbar.more',
-          iconSize: SETTINGS_TITLE_BAR_ACTION_ICON_SIZE,
-          iconColor: this.resolveTitleActionIconColor()
-        })
-      }
-      .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
-      .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
-      .type(ButtonType.Normal)
-      .stateEffect(true)
-      .backgroundColor(this.resolveTitleActionBackground())
-      .borderRadius(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2)
-      .accessibilityText(resolveAppResourceText(localizeSettingsCopy('更多操作')))
-      .bindMenu(this.buildCollapsedMenu())
     }
     .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
     .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
@@ -422,36 +429,41 @@ export struct SettingsHdsScaffold {
   @Builder
   private buildGlassMenuAction(menuAction: SettingsHdsMenuAction) {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.shouldUseHdsMaterial()) {
-        this.buildTitleActionMaterialPlate()
-      }
-      Button() {
-        if (menuAction.airaIconId !== undefined) {
-          AiraIcon({
-            airaIconId: menuAction.airaIconId,
-            iconSize: SETTINGS_TITLE_BAR_ACTION_ICON_SIZE,
-            iconColor: this.resolveTitleActionIconColor()
-          })
-        } else {
-          SymbolGlyph(this.resolveMenuActionIcon(menuAction.icon))
-            .fontSize(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
-            .fontWeight(FontWeight.Medium)
-            .fontColor([this.resolveTitleActionIconColor()])
+      FloatingGlassMaterialSurface({
+        surfaceWidth: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE,
+        surfaceHeight: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE,
+        surfaceRadius: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2,
+        materialEnabled: true,
+        fallbackColor: this.headerButtonBackground
+      }) {
+        Button() {
+          if (menuAction.airaIconId !== undefined) {
+            AiraIcon({
+              airaIconId: menuAction.airaIconId,
+              iconSize: SETTINGS_TITLE_BAR_ACTION_ICON_SIZE,
+              iconColor: this.resolveTitleActionIconColor()
+            })
+          } else {
+            SymbolGlyph(this.resolveMenuActionIcon(menuAction.icon))
+              .fontSize(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
+              .fontWeight(FontWeight.Medium)
+              .fontColor([this.resolveTitleActionIconColor()])
+          }
         }
+        .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
+        .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
+        .type(ButtonType.Normal)
+        .stateEffect(true)
+        .backgroundColor(Color.Transparent)
+        .borderRadius(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2)
+        .enabled(menuAction.enabled !== false)
+        .accessibilityText(resolveAppResourceText(menuAction.label))
+        .onClick(() => {
+          if (menuAction.enabled !== false) {
+            menuAction.action();
+          }
+        })
       }
-      .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
-      .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
-      .type(ButtonType.Normal)
-      .stateEffect(true)
-      .backgroundColor(this.resolveTitleActionBackground())
-      .borderRadius(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2)
-      .enabled(menuAction.enabled !== false)
-      .accessibilityText(resolveAppResourceText(menuAction.label))
-      .onClick(() => {
-        if (menuAction.enabled !== false) {
-          menuAction.action();
-        }
-      })
     }
     .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
     .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
@@ -461,44 +473,49 @@ export struct SettingsHdsScaffold {
   @Builder
   private buildCustomMenuActionButtonControl() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.shouldUseHdsMaterial()) {
-        this.buildTitleActionMaterialPlate()
-      }
-      Button() {
-        if (this.menuActionAiraIconId !== undefined) {
-          AiraIcon({
-            airaIconId: this.menuActionAiraIconId,
-            iconSize: SETTINGS_TITLE_BAR_ACTION_ICON_SIZE,
-            iconColor: this.resolveTitleActionIconColor()
-          })
-        } else if (this.menuActionImageIcon !== undefined) {
-          Stack({ alignContent: Alignment.Center }) {
-            ForEach([this.resolveMenuActionImageRenderKey()], (_renderKey: string) => {
-              this.buildMenuActionImage()
-            }, (renderKey: string) => renderKey)
+      FloatingGlassMaterialSurface({
+        surfaceWidth: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE,
+        surfaceHeight: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE,
+        surfaceRadius: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2,
+        materialEnabled: true,
+        fallbackColor: this.headerButtonBackground
+      }) {
+        Button() {
+          if (this.menuActionAiraIconId !== undefined) {
+            AiraIcon({
+              airaIconId: this.menuActionAiraIconId,
+              iconSize: SETTINGS_TITLE_BAR_ACTION_ICON_SIZE,
+              iconColor: this.resolveTitleActionIconColor()
+            })
+          } else if (this.menuActionImageIcon !== undefined) {
+            Stack({ alignContent: Alignment.Center }) {
+              ForEach([this.resolveMenuActionImageRenderKey()], (_renderKey: string) => {
+                this.buildMenuActionImage()
+              }, (renderKey: string) => renderKey)
+            }
+              .width(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
+              .height(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
+          } else {
+            SymbolGlyph(this.resolveMenuActionIcon(this.menuActionIcon))
+              .fontSize(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
+              .fontWeight(FontWeight.Medium)
+              .fontColor([this.resolveTitleActionIconColor()])
           }
-            .width(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
-            .height(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
-        } else {
-          SymbolGlyph(this.resolveMenuActionIcon(this.menuActionIcon))
-            .fontSize(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
-            .fontWeight(FontWeight.Medium)
-            .fontColor([this.resolveTitleActionIconColor()])
         }
+        .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
+        .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
+        .type(ButtonType.Normal)
+        .backgroundColor(Color.Transparent)
+        .borderRadius(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2)
+        .enabled(this.menuActionEnabled)
+        .stateEffect(true)
+        .accessibilityText(this.menuActionLabel)
+        .onClick(() => {
+          if (this.menuActionEnabled) {
+            this.onMenuAction();
+          }
+        })
       }
-      .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
-      .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
-      .type(ButtonType.Normal)
-      .backgroundColor(this.resolveTitleActionBackground())
-      .borderRadius(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2)
-      .enabled(this.menuActionEnabled)
-      .stateEffect(true)
-      .accessibilityText(this.menuActionLabel)
-      .onClick(() => {
-        if (this.menuActionEnabled) {
-          this.onMenuAction();
-        }
-      })
     }
     .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
     .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
@@ -517,53 +534,32 @@ export struct SettingsHdsScaffold {
   @Builder
   private buildGlassPrivateIndicator() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.shouldUseHdsMaterial()) {
-        this.buildTitleActionMaterialPlate()
+      FloatingGlassMaterialSurface({
+        surfaceWidth: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE,
+        surfaceHeight: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE,
+        surfaceRadius: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2,
+        materialEnabled: true,
+        fallbackColor: this.headerButtonBackground
+      }) {
+        Button() {
+          SymbolGlyph($r('sys.symbol.lock_fill'))
+            .fontSize(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
+            .fontWeight(FontWeight.Medium)
+            .fontColor([this.resolveTitleActionIconColor()])
+        }
+        .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
+        .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
+        .type(ButtonType.Normal)
+        .stateEffect(false)
+        .backgroundColor(Color.Transparent)
+        .borderRadius(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2)
+        .hitTestBehavior(HitTestMode.None)
+        .accessibilityText(resolveAppResourceText(localizeSettingsCopy('私密模式')))
       }
-      Button() {
-        SymbolGlyph($r('sys.symbol.lock_fill'))
-          .fontSize(SETTINGS_TITLE_BAR_ACTION_ICON_SIZE)
-          .fontWeight(FontWeight.Medium)
-          .fontColor([this.resolveTitleActionIconColor()])
-      }
-      .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
-      .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
-      .type(ButtonType.Normal)
-      .stateEffect(false)
-      .backgroundColor(this.resolveTitleActionBackground())
-      .borderRadius(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2)
-      .hitTestBehavior(HitTestMode.None)
-      .accessibilityText(resolveAppResourceText(localizeSettingsCopy('私密模式')))
     }
     .width(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
     .height(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE)
     .borderRadius(SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2)
-  }
-
-  /**
-   * Immersive light-sense backplate for a title-bar action. The action keeps its own Button
-   * and gesture; the plate only supplies the material behind it.
-   */
-  @Builder
-  private buildTitleActionMaterialPlate() {
-    HdsImmersiveMaterialSurface({
-      plateWidth: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE,
-      plateHeight: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE,
-      plateRadius: SETTINGS_TITLE_BAR_CUSTOM_MENU_BUTTON_SIZE / 2
-    })
-  }
-
-  private shouldUseHdsMaterial(): boolean {
-    return isHdsMaterialAvailable();
-  }
-
-  /**
-   * The material paints the button surface itself, so the opaque HeaderButtonBackground has
-   * to step aside or it would hide the material (the same rule as the bottom chrome).
-   */
-  private resolveTitleActionBackground(): ResourceColor {
-    return this.shouldUseHdsMaterial() ?
-      $r('sys.color.ohos_id_color_background_transparent') : this.headerButtonBackground;
   }
 
   private refreshTopSafeInset(): void {

@@ -259,7 +259,7 @@ export struct HomeShortcutSelectionContent {
       surfaceRadius: 18,
       tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode),
       fallbackColor: this.storedControlBackgroundColor,
-      backgroundBlurEnabled: false
+      materialEnabled: true
     }) {
       SegmentedTabs({
         options: HOME_SHORTCUT_SELECTION_TABS,
@@ -268,8 +268,6 @@ export struct HomeShortcutSelectionContent {
         itemHeight: 30,
         fontSize: 14,
         barPadding: 3,
-        fallbackColor: $r('sys.color.ohos_id_color_background_transparent'),
-        barMaterialEnabled: false,
         onSelect: (id: string) => {
           this.selectNavigationTab(id);
         }

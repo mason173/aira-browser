@@ -27,8 +27,6 @@ import { AppEmptyState } from '../common/AppEmptyState';
 import { FloatingSelectionToolbar } from '../common/FloatingSelectionToolbar';
 import { SelectedCheckIndicator } from '../common/SelectedCheckIndicator';
 import { FloatingGlassMaterialSurface } from '../common/FloatingGlassMaterialSurface';
-import { HdsImmersiveMaterialSurface } from '../common/HdsImmersiveMaterialSurface';
-import { isHdsMaterialAvailable } from '../common/HdsImmersiveMaterialTokens';
 import {
   BROWSER_SHEET_IMMERSIVE_BOTTOM_PADDING,
   resolveBrowserSheetHeaderBlurRadius,
@@ -282,7 +280,6 @@ export struct BrowserMediaResourcesSheet {
   onDeepScan: () => void = () => {};
   @State private sheetHeaderBlurRadius: number = 0;
   @State private sheetScrollOffset: number = 0;
-  @State private tabBarWidth: number = 1;
   onAction: (candidateId: string, action: MediaResourceAction) => void = (_candidateId: string, _action: MediaResourceAction) => {};
 
   onBatchAction: (candidateIds: string[], action: MediaResourceBatchAction, tab: MediaResourceSurfaceTab) => void =
@@ -408,16 +405,12 @@ export struct BrowserMediaResourcesSheet {
   @Builder
   private buildTabs() {
     Column() {
-      this.buildTabBar(true)
+      this.buildTabBar()
     }
     .width('100%')
     .padding({
       left: RESOURCE_TAB_BAR_HORIZONTAL_PADDING,
       right: RESOURCE_TAB_BAR_HORIZONTAL_PADDING
-    })
-    .onAreaChange((_oldArea: Area, newArea: Area) => {
-      // The immersive plate needs the bar's concrete width. A zero measurement collapses it.
-      this.tabBarWidth = Math.max(1, Number(newArea.width) - RESOURCE_TAB_BAR_HORIZONTAL_PADDING * 2);
     })
   }
 
@@ -425,7 +418,7 @@ export struct BrowserMediaResourcesSheet {
   private buildLargeScreenTabs() {
     Row({ space: 12 }) {
       Column() {
-        this.buildTabBar(false)
+        this.buildTabBar()
       }
       .layoutWeight(1)
       if (!this.selectionMode) {
@@ -455,23 +448,15 @@ export struct BrowserMediaResourcesSheet {
   }
 
   @Builder
-  private buildTabBar(immersive: boolean) {
+  private buildTabBar() {
     FloatingGlassMaterialSurface({
       surfaceWidth: '100%',
       surfaceHeight: RESOURCE_TAB_BAR_HEIGHT,
       surfaceRadius: RESOURCE_TAB_BAR_HEIGHT / 2,
       tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode),
       fallbackColor: this.storedControlBackgroundColor,
-      hostMaterialActive: immersive && this.shouldUseHdsMaterial(),
-      backgroundBlurEnabled: false
+      materialEnabled: true
     }) {
-      if (immersive && this.shouldUseHdsMaterial()) {
-        HdsImmersiveMaterialSurface({
-          plateWidth: this.tabBarWidth,
-          plateHeight: RESOURCE_TAB_BAR_HEIGHT,
-          plateRadius: RESOURCE_TAB_BAR_HEIGHT / 2
-        })
-      }
       SegmentedTabs({
         options: this.buildTabOptions(),
         selectedId: this.activeTab,
@@ -479,8 +464,6 @@ export struct BrowserMediaResourcesSheet {
         itemHeight: RESOURCE_TAB_BAR_HEIGHT - 6,
         fontSize: 14,
         barPadding: 3,
-        fallbackColor: $r('sys.color.ohos_id_color_background_transparent'),
-        barMaterialEnabled: false,
         onSelect: (id: string) => {
           this.changeActiveTab(id as MediaResourceSurfaceTab);
           this.syncSwiperToActiveTab(true);
@@ -491,9 +474,6 @@ export struct BrowserMediaResourcesSheet {
     }
   }
 
-  private shouldUseHdsMaterial(): boolean {
-    return isHdsMaterialAvailable();
-  }
 
   @Builder
   private buildList() {

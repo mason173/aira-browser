@@ -6,8 +6,6 @@ import {
 import { DEFAULT_THEME_PALETTE } from '../../../features/theme/palettes/DefaultThemePalette';
 import { SegmentedTabOption, SegmentedTabs } from '../common/SegmentedTabs';
 import { FloatingGlassMaterialSurface } from '../common/FloatingGlassMaterialSurface';
-import { HdsImmersiveMaterialSurface } from '../common/HdsImmersiveMaterialSurface';
-import { isHdsMaterialAvailable } from '../common/HdsImmersiveMaterialTokens';
 import { resolveFloatingGlassMaterialTintForMode } from '../common/FloatingGlassMaterialTokens';
 import {
   BOOKMARK_OTHER_ROOT_ID,
@@ -28,7 +26,6 @@ export struct BookmarkRootTabs {
   @Prop scope: BookmarkStorageScope = 'regular';
   @Prop selectedId: string = '';
   @Prop tabsTopInset: number = 0;
-  @State private rootTabBarWidth: number = 1;
   onSelect: (id: string) => void = (_id: string): void => {};
   @BuilderParam content: () => void = this.emptyBuilder;
   build() {
@@ -47,12 +44,6 @@ export struct BookmarkRootTabs {
       })
       .position({ x: 0, y: this.tabsTopInset })
       .zIndex(2)
-      .onAreaChange((_oldArea: Area, newArea: Area) => {
-        // The HDS floating bar needs a concrete width; guard against a zero measurement,
-        // which would collapse it.
-        this.rootTabBarWidth = Math.max(1,
-          Number(newArea.width) - BOOKMARK_ROOT_TAB_BAR_HORIZONTAL_PADDING * 2);
-      })
     }
     .width('100%')
     .height('100%')
@@ -66,16 +57,8 @@ export struct BookmarkRootTabs {
       surfaceRadius: BOOKMARK_ROOT_TAB_BAR_HEIGHT / 2,
       tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode),
       fallbackColor: this.storedControlBackgroundColor,
-      hostMaterialActive: isHdsMaterialAvailable(),
-      backgroundBlurEnabled: false
+      materialEnabled: true
     }) {
-      if (isHdsMaterialAvailable()) {
-        HdsImmersiveMaterialSurface({
-          plateWidth: this.rootTabBarWidth,
-          plateHeight: BOOKMARK_ROOT_TAB_BAR_HEIGHT,
-          plateRadius: BOOKMARK_ROOT_TAB_BAR_HEIGHT / 2
-        })
-      }
       SegmentedTabs({
         options: this.buildOptions(),
         selectedId: this.selectedId,
@@ -83,8 +66,6 @@ export struct BookmarkRootTabs {
         itemHeight: BOOKMARK_ROOT_TAB_BAR_HEIGHT - 6,
         fontSize: 14,
         barPadding: 3,
-        fallbackColor: $r('sys.color.ohos_id_color_background_transparent'),
-        barMaterialEnabled: false,
         onSelect: (id: string): void => {
           this.onSelect(id);
         }

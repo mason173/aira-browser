@@ -33,6 +33,7 @@ export struct BookmarkManagerSearchHeader {
   build() {
     Row({ space: 8 }) {
       FloatingGlassMaterialSurface({
+        materialEnabled: true,
         surfaceWidth: 40,
         surfaceHeight: 40,
         surfaceRadius: 20,
@@ -42,7 +43,7 @@ export struct BookmarkManagerSearchHeader {
           SymbolGlyph($r('sys.symbol.chevron_left'))
             .fontSize(20)
             .fontWeight(FontWeight.Bold)
-            .fontColor([this.storedPrimaryTextColor])
+            .fontColor([$r('sys.color.icon_primary')])
         }
         .width('100%')
         .height('100%')

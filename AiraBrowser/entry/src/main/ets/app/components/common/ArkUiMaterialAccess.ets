@@ -42,6 +42,29 @@ export function isKitMaterialEnabled(): boolean {
   return uiMaterial.getMaterialInfo().state !== uiMaterial.MaterialState.DISABLE;
 }
 
+/** Use the native floating TabBar thickness, shadow and touch light, without a tint or mask. */
+export function createInteractiveFloatingBarStyle(): FloatingTabBarStyle | undefined {
+  try {
+    if (!isKitMaterialEnabled() || !uiMaterial.isImmersiveMaterialSupported()) {
+      return undefined;
+    }
+    return {
+      barSideMargin: 0,
+      barBottomMargin: 0,
+      maskHeight: 0,
+      systemMaterial: new uiMaterial.ImmersiveMaterial({
+        style: uiMaterial.ImmersiveStyle.THIN,
+        colorInvert: true,
+        applyShadow: true,
+        interactive: true,
+        lightEffect: {}
+      })
+    };
+  } catch (_error) {
+    return undefined;
+  }
+}
+
 export function applyCommonSystemMaterial(
   instance: CommonAttribute,
   material: ImmersiveMaterialHandle | undefined

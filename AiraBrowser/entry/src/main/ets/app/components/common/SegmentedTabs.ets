@@ -1,10 +1,4 @@
-import {
-  BlurStrategy,
-  HdsTabs,
-  HdsTabsController,
-  HdsTabsFloatingStyle,
-  hdsMaterial
-} from '@kit.UIDesignKit';
+import { HdsTabs, HdsTabsController } from '@kit.UIDesignKit';
 
 export interface SegmentedTabOption {
   id: string;
@@ -24,8 +18,6 @@ export struct SegmentedTabs {
   @Prop indicatorBackgroundColor: ResourceColor = $r('sys.color.comp_background_primary');
   @Prop selectedTextColor: ResourceColor = $r('sys.color.font_primary');
   @Prop secondaryTextColor: ResourceColor = $r('sys.color.font_secondary');
-  @Prop fallbackColor: ResourceColor = $r('app.color.surface_glass_background');
-  @Prop barMaterialEnabled: boolean = true;
   @State private selectedIndex: number = 0;
   // The tab bar is keyed by option id, so a changed title under the same id would
   // never repaint. This revision is bumped only when a title really changes and is
@@ -34,7 +26,6 @@ export struct SegmentedTabs {
   private cachedOptionTitles: string = '';
   private tabsController: HdsTabsController = new HdsTabsController();
   private synchronizingController: boolean = false;
-  private cachedHdsMaterialAvailable: boolean | undefined = undefined;
   onSelect: (id: string) => void = (_id: string) => {};
 
   aboutToAppear(): void {
@@ -62,12 +53,9 @@ export struct SegmentedTabs {
     .barMode(BarMode.Fixed)
     .barPosition(BarPosition.End)
     .barHeight(this.barHeight)
-    .barBackgroundColor(this.resolveBarBackgroundColor())
-    .barBackgroundBlurStyle(
-      this.shouldApplyBarBackgroundBlur() ? BlurStyle.COMPONENT_THIN : BlurStyle.NONE
-    )
-    .blurStrategy(BlurStrategy.ADAPTIVE)
-    .barFloatingStyle(this.resolveBarFloatingStyle())
+    // FloatingGlassMaterialSurface owns the single material and the fallback.
+    .barBackgroundColor(Color.Transparent)
+    .barBackgroundBlurStyle(BlurStyle.NONE)
     // Page content lives outside TabContent. onChange fires after the default
     // 300ms tab animation, which measured ~307ms after finger-up. onSelected
     // fires on the click, so the caller can switch immediately. onChange still
@@ -174,49 +162,6 @@ export struct SegmentedTabs {
       return value;
     }
     return `resource:${value.id}`;
-  }
-
-  private isMaterialAvailable(): boolean {
-    if (this.cachedHdsMaterialAvailable !== undefined) {
-      return this.cachedHdsMaterialAvailable;
-    }
-    try {
-      this.cachedHdsMaterialAvailable = hdsMaterial.getSystemMaterialTypes()
-        .indexOf(hdsMaterial.MaterialType.ADAPTIVE) >= 0;
-    } catch (_error) {
-      this.cachedHdsMaterialAvailable = false;
-    }
-    return this.cachedHdsMaterialAvailable;
-  }
-
-  private shouldApplyBarMaterial(): boolean {
-    return this.barMaterialEnabled && this.isMaterialAvailable();
-  }
-
-  private shouldApplyBarBackgroundBlur(): boolean {
-    return this.barMaterialEnabled && !this.shouldApplyBarMaterial();
-  }
-
-  private resolveBarBackgroundColor(): ResourceColor {
-    if (!this.barMaterialEnabled) {
-      return $r('sys.color.ohos_id_color_background_transparent');
-    }
-    return this.shouldApplyBarMaterial() ? Color.Transparent : this.fallbackColor;
-  }
-
-  private resolveBarFloatingStyle(): HdsTabsFloatingStyle {
-    const style: HdsTabsFloatingStyle = {
-      barSideMargin: 0,
-      barBottomMargin: 0,
-      barOpacity: 1
-    };
-    if (this.shouldApplyBarMaterial()) {
-      style.systemMaterialEffect = {
-        materialType: hdsMaterial.MaterialType.ADAPTIVE,
-        materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
-      };
-    }
-    return style;
   }
 
   private resolveIndicatorBackgroundColor(): ResourceColor {

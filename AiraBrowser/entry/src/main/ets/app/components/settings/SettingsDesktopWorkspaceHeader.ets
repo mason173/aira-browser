@@ -1,7 +1,6 @@
+import { FloatingGlassMaterialSurface } from '../common/FloatingGlassMaterialSurface';
 import { AiraRenderableIconId } from '../../../core/resources/GeneratedAiraIconCatalog';
 import { AiraIcon } from '../common/AiraIcon';
-import { HdsImmersiveMaterialSurface } from '../common/HdsImmersiveMaterialSurface';
-import { isHdsMaterialAvailable } from '../common/HdsImmersiveMaterialTokens';
 import {
   BrowserDesktopContextMenu,
   BrowserDesktopContextMenuItem,
@@ -36,33 +35,32 @@ export struct SettingsDesktopWorkspaceHeader {
     Row({ space: 10 }) {
       if (this.showBackButton) {
         Stack({ alignContent: Alignment.Center }) {
-          if (isHdsMaterialAvailable()) {
-            HdsImmersiveMaterialSurface({
-              plateWidth: SETTINGS_DESKTOP_WORKSPACE_HEADER_BUTTON_SIZE,
-              plateHeight: SETTINGS_DESKTOP_WORKSPACE_HEADER_BUTTON_SIZE,
-              plateRadius: SETTINGS_DESKTOP_WORKSPACE_HEADER_BUTTON_SIZE / 2
+          FloatingGlassMaterialSurface({
+            surfaceWidth: SETTINGS_DESKTOP_WORKSPACE_HEADER_BUTTON_SIZE,
+            surfaceHeight: SETTINGS_DESKTOP_WORKSPACE_HEADER_BUTTON_SIZE,
+            surfaceRadius: SETTINGS_DESKTOP_WORKSPACE_HEADER_BUTTON_SIZE / 2,
+            materialEnabled: true,
+            fallbackColor: this.buttonBackgroundColor
+          }) {
+            Button() {
+              AiraIcon({
+                airaIconId: 'browser.toolbar.back',
+                iconSize: 17,
+                iconColor: this.iconColor
+              })
+            }
+            .width(SETTINGS_DESKTOP_WORKSPACE_HEADER_BUTTON_SIZE)
+            .height(SETTINGS_DESKTOP_WORKSPACE_HEADER_BUTTON_SIZE)
+            .type(ButtonType.Circle)
+            .buttonStyle(ButtonStyleMode.TEXTUAL)
+            .backgroundColor(Color.Transparent)
+            .stateEffect(true)
+            .focusable(true)
+            .accessibilityText($r('app.string.settings_back_to_previous'))
+            .onClick(() => {
+              this.onBack?.();
             })
           }
-          Button() {
-            AiraIcon({
-              airaIconId: 'browser.toolbar.back',
-              iconSize: 17,
-              iconColor: this.iconColor
-            })
-          }
-          .width(SETTINGS_DESKTOP_WORKSPACE_HEADER_BUTTON_SIZE)
-          .height(SETTINGS_DESKTOP_WORKSPACE_HEADER_BUTTON_SIZE)
-          .type(ButtonType.Circle)
-          .buttonStyle(ButtonStyleMode.TEXTUAL)
-          // The material paints the surface; an opaque fill would hide it.
-          .backgroundColor(isHdsMaterialAvailable() ?
-            $r('sys.color.ohos_id_color_background_transparent') : this.buttonBackgroundColor)
-          .stateEffect(true)
-          .focusable(true)
-          .accessibilityText($r('app.string.settings_back_to_previous'))
-          .onClick(() => {
-            this.onBack?.();
-          })
         }
         .width(SETTINGS_DESKTOP_WORKSPACE_HEADER_BUTTON_SIZE)
         .height(SETTINGS_DESKTOP_WORKSPACE_HEADER_BUTTON_SIZE)

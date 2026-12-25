@@ -175,6 +175,7 @@ export struct BrowserPageFindBar {
   ) {
     Stack({ alignContent: Alignment.Center }) {
       FloatingGlassMaterialSurface({
+        materialEnabled: true,
         surfaceWidth: PAGE_FIND_ICON_BUTTON_SIZE,
         surfaceHeight: PAGE_FIND_ICON_BUTTON_SIZE,
         surfaceRadius: PAGE_FIND_ICON_BUTTON_SIZE / 2,

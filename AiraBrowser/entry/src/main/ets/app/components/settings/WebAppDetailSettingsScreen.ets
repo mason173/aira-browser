@@ -1,3 +1,4 @@
+import { FloatingGlassMaterialSurface } from '../common/FloatingGlassMaterialSurface';
 import { resolveAppResourceText } from '../../../core/resources/AppResourceText';
 import { DEFAULT_THEME_PALETTE } from '../../../features/theme/palettes/DefaultThemePalette';
 import { WebAppSettingsDetailState } from '../../../core/webapps/WebAppSettingsViewModel';
@@ -19,8 +20,6 @@ import {
   BROWSER_THEME_STORAGE_TEXT_SECONDARY_KEY
 } from '../../../core/theme/BrowserThemeStorageKeys';
 import { SettingsHdsScaffold } from './SettingsHdsScaffold';
-import { HdsImmersiveMaterialSurface } from '../common/HdsImmersiveMaterialSurface';
-import { isHdsMaterialAvailable } from '../common/HdsImmersiveMaterialTokens';
 import {
   SettingsFooterText,
   SettingsGroupCard,
@@ -128,29 +127,28 @@ export struct WebAppDetailSettingsScreen {
   private buildEmbeddedHeader() {
     Row({ space: 10 }) {
       Stack({ alignContent: Alignment.Center }) {
-        if (isHdsMaterialAvailable()) {
-          HdsImmersiveMaterialSurface({
-            plateWidth: 36,
-            plateHeight: 36,
-            plateRadius: 18
+        FloatingGlassMaterialSurface({
+          surfaceWidth: 36,
+          surfaceHeight: 36,
+          surfaceRadius: 18,
+          materialEnabled: true,
+          fallbackColor: this.storedPressedBackgroundColor
+        }) {
+          Button() {
+            SymbolGlyph($r('sys.symbol.chevron_left'))
+              .fontSize(18)
+              .fontWeight(FontWeight.Bold)
+              .fontColor([this.storedSecondaryTextColor])
+          }
+          .width(36)
+          .height(36)
+          .type(ButtonType.Circle)
+          .backgroundColor(Color.Transparent)
+          .stateEffect(true)
+          .onClick(() => {
+            this.onBack?.();
           })
         }
-        Button() {
-          SymbolGlyph($r('sys.symbol.chevron_left'))
-            .fontSize(18)
-            .fontWeight(FontWeight.Bold)
-            .fontColor([this.storedSecondaryTextColor])
-        }
-        .width(36)
-        .height(36)
-        .type(ButtonType.Circle)
-        // The material paints the surface; the opaque fill would hide it.
-        .backgroundColor(isHdsMaterialAvailable() ?
-          $r('sys.color.ohos_id_color_background_transparent') : this.storedPressedBackgroundColor)
-        .stateEffect(true)
-        .onClick(() => {
-          this.onBack?.();
-        })
       }
       .width(36)
       .height(36)

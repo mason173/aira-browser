@@ -16,8 +16,6 @@ import { BROWSER_THEME_STORAGE_RESOLVED_MODE_KEY } from '../../../core/theme/Bro
 import { resolveWindowTopSafeInsetVp } from '../../../core/browser/BrowserWindowAvoidAreaCoordinator';
 import { AiraIcon } from './AiraIcon';
 import { FloatingGlassMaterialSurface } from './FloatingGlassMaterialSurface';
-import { HdsImmersiveMaterialSurface } from './HdsImmersiveMaterialSurface';
-import { isHdsMaterialAvailable } from './HdsImmersiveMaterialTokens';
 import { SettingsHeaderBlurScope } from '../settings/SettingsLayout';
 import { SettingsHeaderScrollRegistry } from '../settings/SettingsHeaderScrollRegistry';
 import { BROWSER_SHEET_BLUR_SCROLL_RANGE_VP } from '../browser/BrowserModalBottomSheet';
@@ -48,8 +46,6 @@ const MANAGEMENT_TITLE_ACTION_TOP_INSET: number = 8;
 const MANAGEMENT_TITLE_ACTION_GAP: number = 8;
 const MANAGEMENT_IMMERSIVE_TITLE_HEIGHT: number = 40;
 const MANAGEMENT_IMMERSIVE_TITLE_HORIZONTAL_GAP: number = 12;
-const MANAGEMENT_TITLE_ACTION_SHADOW_RADIUS: number = 28;
-const MANAGEMENT_TITLE_ACTION_SHADOW_OFFSET_Y: number = 6;
 
 export function resolveManagementImmersiveTitleBottomInset(topSafeInsetVp: number): number {
   return Math.max(0, Math.ceil(topSafeInsetVp)) + MANAGEMENT_TITLE_ACTION_TOP_INSET +
@@ -298,18 +294,14 @@ export struct ManagementHdsScaffold {
   @Builder
   private buildGlassBackButton() {
     Stack({ alignContent: Alignment.Center }) {
-      this.buildTitleActionShadowCaster()
       FloatingGlassMaterialSurface({
         surfaceWidth: MANAGEMENT_TITLE_ACTION_SIZE,
         surfaceHeight: MANAGEMENT_TITLE_ACTION_SIZE,
         surfaceRadius: MANAGEMENT_TITLE_ACTION_SIZE / 2,
         tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode),
         materialEnabled: true,
-        hostMaterialActive: this.shouldUseHdsMaterial()
+        fallbackShadow: this.elevateTitleActions ? ShadowStyle.OUTER_DEFAULT_SM : undefined
       }) {
-        if (this.shouldUseHdsMaterial()) {
-          this.buildTitleActionMaterialPlate()
-        }
         Button() {
           if (this.backIconKind === 'close') {
             SymbolGlyph($r('sys.symbol.xmark'))
@@ -370,18 +362,14 @@ export struct ManagementHdsScaffold {
   @Builder
   private buildGlassMenuAction(menuAction: ManagementHdsMenuAction) {
     Stack({ alignContent: Alignment.Center }) {
-      this.buildTitleActionShadowCaster()
       FloatingGlassMaterialSurface({
         surfaceWidth: MANAGEMENT_TITLE_ACTION_SIZE,
         surfaceHeight: MANAGEMENT_TITLE_ACTION_SIZE,
         surfaceRadius: MANAGEMENT_TITLE_ACTION_SIZE / 2,
         tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode),
         materialEnabled: true,
-        hostMaterialActive: this.shouldUseHdsMaterial()
+        fallbackShadow: this.elevateTitleActions ? ShadowStyle.OUTER_DEFAULT_SM : undefined
       }) {
-        if (this.shouldUseHdsMaterial()) {
-          this.buildTitleActionMaterialPlate()
-        }
         Button() {
           SymbolGlyph(this.resolveMenuActionIcon(menuAction))
             .fontSize(MANAGEMENT_TITLE_ACTION_ICON_SIZE)
@@ -410,18 +398,14 @@ export struct ManagementHdsScaffold {
   @Builder
   private buildGlassOverflowAction() {
     Stack({ alignContent: Alignment.Center }) {
-      this.buildTitleActionShadowCaster()
       FloatingGlassMaterialSurface({
         surfaceWidth: MANAGEMENT_TITLE_ACTION_SIZE,
         surfaceHeight: MANAGEMENT_TITLE_ACTION_SIZE,
         surfaceRadius: MANAGEMENT_TITLE_ACTION_SIZE / 2,
         tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode),
         materialEnabled: true,
-        hostMaterialActive: this.shouldUseHdsMaterial()
+        fallbackShadow: this.elevateTitleActions ? ShadowStyle.OUTER_DEFAULT_SM : undefined
       }) {
-        if (this.shouldUseHdsMaterial()) {
-          this.buildTitleActionMaterialPlate()
-        }
         Button() {
           AiraIcon({
             airaIconId: 'browser.toolbar.more',
@@ -492,18 +476,14 @@ export struct ManagementHdsScaffold {
   @Builder
   private buildGlassPrivateIndicator() {
     Stack({ alignContent: Alignment.Center }) {
-      this.buildTitleActionShadowCaster()
       FloatingGlassMaterialSurface({
         surfaceWidth: MANAGEMENT_TITLE_ACTION_SIZE,
         surfaceHeight: MANAGEMENT_TITLE_ACTION_SIZE,
         surfaceRadius: MANAGEMENT_TITLE_ACTION_SIZE / 2,
         tintColor: resolveFloatingGlassMaterialTintForMode(this.storedResolvedThemeMode),
         materialEnabled: true,
-        hostMaterialActive: this.shouldUseHdsMaterial()
+        fallbackShadow: this.elevateTitleActions ? ShadowStyle.OUTER_DEFAULT_SM : undefined
       }) {
-        if (this.shouldUseHdsMaterial()) {
-          this.buildTitleActionMaterialPlate()
-        }
         SymbolGlyph($r('sys.symbol.lock_fill'))
           .fontSize(MANAGEMENT_TITLE_ACTION_ICON_SIZE)
           .fontWeight(FontWeight.Medium)
@@ -563,55 +543,6 @@ export struct ManagementHdsScaffold {
       return (this.useTopSafeInset ? this.resolveTopSafeInset() : 0) + MANAGEMENT_TITLE_ACTION_TOP_INSET;
     }
     return MANAGEMENT_TITLE_ACTION_TOP_INSET;
-  }
-
-  /**
-   * Backplate that carries the immersive light-sense material behind a title-bar action.
-   * A cluster renders it first so HDS materializes onto the button without owning any of
-   * the button's own gestures.
-   */
-  @Builder
-  private buildTitleActionMaterialPlate() {
-    HdsImmersiveMaterialSurface({
-      plateWidth: MANAGEMENT_TITLE_ACTION_SIZE,
-      plateHeight: MANAGEMENT_TITLE_ACTION_SIZE,
-      plateRadius: MANAGEMENT_TITLE_ACTION_SIZE / 2
-    })
-  }
-
-  private shouldUseHdsMaterial(): boolean {
-    return isHdsMaterialAvailable();
-  }
-
-  @Builder
-  private buildTitleActionShadowCaster() {
-    // The cast fill is near-opaque on purpose, to lift a button off scrolled content. Behind
-    // the immersive material it would instead be the sampled backdrop, turning the glass into
-    // a flat disc, so the material-backed case draws no caster and lets the material be the
-    // surface (the same trade the floating bottom chrome makes).
-    if (this.elevateTitleActions && !this.shouldUseHdsMaterial()) {
-      Stack()
-        .width(MANAGEMENT_TITLE_ACTION_SIZE)
-        .height(MANAGEMENT_TITLE_ACTION_SIZE)
-        .borderRadius(MANAGEMENT_TITLE_ACTION_SIZE / 2)
-        .backgroundColor(this.resolveTitleActionShadowFill())
-        .shadow(this.resolveTitleActionShadow())
-        .position({ x: 0, y: 0 })
-        .hitTestBehavior(HitTestMode.None)
-    }
-  }
-
-  private resolveTitleActionShadowFill(): ResourceColor {
-    return this.storedResolvedThemeMode === 'dark' ? '#F22C2C2C' : '#F7FFFFFF';
-  }
-
-  private resolveTitleActionShadow(): ShadowOptions {
-    return {
-      radius: MANAGEMENT_TITLE_ACTION_SHADOW_RADIUS,
-      color: this.storedResolvedThemeMode === 'dark' ? '#59000000' : '#2A000000',
-      offsetX: 0,
-      offsetY: MANAGEMENT_TITLE_ACTION_SHADOW_OFFSET_Y
-    };
   }
 
   private shouldShowTrailingActions(): boolean {
