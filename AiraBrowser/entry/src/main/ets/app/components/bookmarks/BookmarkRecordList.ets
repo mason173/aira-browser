@@ -4,6 +4,8 @@ import { image } from '@kit.ImageKit';
 import vibrator from '@ohos.vibrator';
 import { BookmarkNode } from '../../../common/models/BrowserModels';
 import { BookmarkListDataSource } from '../../../features/bookmarks/BookmarkListDataSource';
+import { isBookmarkRootNodeId } from '../../../data/repositories/BookmarkRepositoryCore';
+import { BookmarkTouchDrag, BookmarkTouchResult } from './BookmarkTouchDrag';
 import {
   BookmarkEditReorderPlan,
   BookmarkEditReorderService
@@ -53,6 +55,7 @@ const BOOKMARK_EDIT_AUTO_SCROLL_INTERVAL_MS: number = 16;
 @Component
 export struct BookmarkRecordList {
   private readonly editReorderService: BookmarkEditReorderService = new BookmarkEditReorderService();
+  private readonly touchDrag: BookmarkTouchDrag = new BookmarkTouchDrag();
   @StorageProp(BROWSER_APPEARANCE_STORAGE_SITE_ICON_CORNER_RATIO_KEY) private storedSiteIconCornerRadiusRatio: number = 0.3;
   @StorageProp(BROWSER_THEME_STORAGE_ACCENT_KEY) private storedAccentColor: string = '#0A59F7';
   @StorageProp(BROWSER_THEME_STORAGE_SURFACE_BACKGROUND_KEY) private storedSurfaceBackgroundColor: string = '#FFFFFF';
@@ -198,6 +201,7 @@ export struct BookmarkRecordList {
     .attributeModifier(browserSheetHeaderBlurModifier(this.headerBlurRadius))
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
     .enableScrollInteraction(this.draggingNodeId.length === 0)
+    .onTouch((event: TouchEvent): void => this.touchDrag.observe(event))
     .scrollBar(BarState.Off)
     .clip(this.clipToViewport)
     .cachedCount(BOOKMARK_LIST_CACHE_COUNT, true)
@@ -265,7 +269,7 @@ export struct BookmarkRecordList {
         this.onUpdatePressedNode(node.id, type);
       },
       onOpenMenu: () => {
-        this.onOpenContextMenu(node.id);
+        this.handleRowHold(node);
       },
       onRowClick: () => {
         this.handleRowClick(node);
@@ -304,7 +308,7 @@ export struct BookmarkRecordList {
         this.onUpdatePressedNode(node.id, type);
       },
       onOpenMenu: () => {
-        this.onOpenContextMenu(node.id);
+        this.handleRowHold(node);
       },
       onRowClick: () => {
         this.handleRowClick(node);
@@ -415,7 +419,7 @@ export struct BookmarkRecordList {
             this.beginDrag(node);
           })
           .onActionUpdate((event: GestureEvent) => {
-            this.updateDrag(node, event);
+            this.updateDrag(node, event.offsetY, event.fingerList[0]?.globalY);
           })
           .onActionEnd(() => {
             this.finishDrag(true);
@@ -428,8 +432,34 @@ export struct BookmarkRecordList {
     }
   }
 
+  private handleRowHold(node: BookmarkNode): void {
+    if (!this.canReorder || isBookmarkRootNodeId(node.id) || this.reorderCommitInProgress ||
+      this.draggingNodeId.length > 0) {
+      this.onOpenContextMenu(node.id);
+      return;
+    }
+    const held = this.touchDrag.hold((_x: number, y: number, offsetY: number): void => {
+      if (this.draggingNodeId.length === 0) {
+        this.beginDrag(node);
+      }
+      this.updateDrag(node, offsetY, y);
+    }, (result: BookmarkTouchResult): void => {
+      if (result === 'menu') {
+        this.onOpenContextMenu(node.id);
+      } else if (this.draggingNodeId === node.id) {
+        this.finishDrag(result === 'drop');
+      }
+    });
+    if (held) {
+      this.performReorderFeedback();
+    } else {
+      this.onOpenContextMenu(node.id);
+    }
+  }
+
   private beginDrag(node: BookmarkNode): void {
-    if (!this.isSelectionMode || !this.canReorder || this.reorderCommitInProgress) {
+    if (!this.canReorder || this.reorderCommitInProgress || isBookmarkRootNodeId(node.id) ||
+      this.draggingNodeId.length > 0) {
       return;
     }
     this.cancelDropTimer();
@@ -455,14 +485,14 @@ export struct BookmarkRecordList {
     this.onUpdatePressedNode(node.id, TouchType.Cancel);
   }
 
-  private updateDrag(node: BookmarkNode, event: GestureEvent): void {
+  private updateDrag(node: BookmarkNode, offsetY: number, fingerY: number | undefined): void {
     if (this.draggingNodeId !== node.id) {
       return;
     }
     this.syncDragScrollDelta();
-    this.dragFingerOffsetY = Number(event.offsetY);
+    this.dragFingerOffsetY = offsetY;
     this.updateDragPosition();
-    this.updateAutoScrollDirection(event);
+    this.updateAutoScrollDirection(fingerY);
   }
 
   private updateDragPosition(): void {
@@ -537,12 +567,11 @@ export struct BookmarkRecordList {
     }, BOOKMARK_EDIT_DROP_ANIMATION_MS);
   }
 
-  private updateAutoScrollDirection(event: GestureEvent): void {
-    if (event.fingerList.length <= 0 || this.listHeight <= 0) {
+  private updateAutoScrollDirection(fingerY: number | undefined): void {
+    if (fingerY === undefined || this.listHeight <= 0) {
       this.stopAutoScroll();
       return;
     }
-    const fingerY = Number(event.fingerList[0].globalY);
     const distanceFromTop = fingerY - this.listGlobalTop;
     const distanceFromBottom = this.listGlobalTop + this.listHeight - fingerY;
     if (distanceFromTop <= BOOKMARK_EDIT_AUTO_SCROLL_EDGE_VP && this.resolveScrollOffsetY() > 0) {
@@ -659,6 +688,7 @@ export struct BookmarkRecordList {
   }
 
   private clearDragState(): void {
+    this.touchDrag.clear();
     this.stopAutoScroll();
     this.draggingNodeId = '';
     this.droppingNodeId = '';
@@ -695,9 +725,6 @@ export struct BookmarkRecordList {
   }
 
   private handleEditModeChanged(): void {
-    if (this.isSelectionMode && this.canReorder) {
-      return;
-    }
     this.cancelDropTimer();
     this.clearDragState();
   }

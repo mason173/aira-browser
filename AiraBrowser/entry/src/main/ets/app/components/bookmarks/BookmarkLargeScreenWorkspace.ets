@@ -18,6 +18,7 @@ import {
   createEmptyBookmarkWorkspaceSnapshot
 } from '../../../core/bookmarks/BookmarkWorkspaceSessionCoordinator';
 import { BookmarkWorkspaceDrag, BookmarkWorkspaceDropTarget } from '../../../core/bookmarks/DesktopBookmarkDrag';
+import { BookmarkTouchResult } from './BookmarkTouchDrag';
 import {
   BOOKMARK_MOUSE_PAN, BOOKMARK_TREE_GAP, BOOKMARK_TREE_ROW, BookmarkWorkspacePointer
 } from './BookmarkWorkspacePointer';
@@ -238,6 +239,7 @@ export struct BookmarkLargeScreenWorkspace {
     .height('100%')
     .clip(true)
     .onAreaChange((_oldArea: Area, area: Area): void => this.pointer.workspace.measure(area))
+    .onTouch((event: TouchEvent): void => this.pointer.touch.observe(event))
     .priorityGesture(
       PanGesture({ direction: PanDirection.All, distance: 4 })
         .tag(BOOKMARK_MOUSE_PAN)
@@ -246,7 +248,7 @@ export struct BookmarkLargeScreenWorkspace {
         .onActionUpdate((event: GestureEvent): void => this.updateMouseDrag(event))
         .onActionEnd((event: GestureEvent): void => this.finishMouseDrag(event))
         .onActionCancel((): void => {
-          if (this.pointer.active) {
+          if (this.pointer.active && !this.pointer.touch.armed) {
             this.cancelRecordDrag();
           }
         })
@@ -548,6 +550,15 @@ export struct BookmarkLargeScreenWorkspace {
         this.suppressNextFolderRowClick = false;
       }
     })
+    .priorityGesture(
+      LongPressGesture({ fingers: 1, repeat: false, duration: 450 })
+        .allowedTypes([SourceTool.Finger, SourceTool.Pen])
+        .onAction((): void => {
+          if (!folder.root) {
+            this.holdTouchRow(folder.id, true);
+          }
+        })
+    )
     .onClick((): void => {
       if (this.suppressNextFolderRowClick) {
         this.suppressNextFolderRowClick = false;
@@ -813,19 +824,20 @@ export struct BookmarkLargeScreenWorkspace {
         .allowedTypes([SourceTool.Finger, SourceTool.Pen])
         .onAction((event: GestureEvent): void => {
           if (event.source === SourceType.TouchScreen) {
-            this.openRecordContextMenu(node);
+            this.holdTouchRow(node.id, false);
           }
         })
     )
     .draggable(!isBookmarkRootNodeId(node.id))
-    // Reserve system drag for touch and pen. A mouse drag must stay in the workspace's pan gesture.
+    // Native drag must not take over a sequence the workspace already owns.
     .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult =>
-      event.source === SourceType.Mouse && current.getType() === GestureControl.GestureType.DRAG
+      (event.source === SourceType.Mouse || this.pointer.touch.armed) &&
+        current.getType() === GestureControl.GestureType.DRAG
         ? GestureJudgeResult.REJECT : GestureJudgeResult.CONTINUE)
     // Long press opens the menu without lifting a second copy of the row above it.
     .dragPreviewOptions({}, { isLiftingDisabled: true })
     .onDragStart((event: DragEvent): DragItemInfo => {
-      if (this.isDragging() || !this.beginRecordDrag(node)) {
+      if (this.pointer.touch.armed || this.isDragging() || !this.beginRecordDrag(node)) {
         event.setResult(DragResult.DRAG_CANCELED);
         return {};
       }
@@ -1125,15 +1137,59 @@ export struct BookmarkLargeScreenWorkspace {
     return true;
   }
 
-  private startMouseDrag(event: GestureEvent): void {
+  private holdTouchRow(id: string, fromTree: boolean): void {
     const pointer = this.pointer;
-    if (!pointer.accepts(event) || this.isDragging() || this.snapshot.busy || this.snapshot.loading || this.transferBusy) {
+    if (this.isDragging() || this.snapshot.busy || this.snapshot.loading || this.transferBusy) {
       return;
+    }
+    const held = pointer.touch.hold((x: number, y: number): void => {
+      if (!pointer.active) {
+        pointer.sourceId = id;
+        pointer.fromTree = fromTree;
+        if (!this.beginPointerDrag()) {
+          this.cancelRecordDrag();
+          return;
+        }
+      }
+      pointer.x = x;
+      pointer.y = y;
+      this.updatePointerPreview();
+    }, (result: BookmarkTouchResult): void => {
+      if (result === 'menu' && !fromTree) {
+        const node = this.snapshot.rows.find((row: BookmarkNode): boolean => row.id === id);
+        if (node) {
+          this.openRecordContextMenu(node);
+        }
+      } else if (result === 'drop' && pointer.active) {
+        this.commitDrop(this.resolvePointerTarget());
+      } else {
+        this.cancelRecordDrag();
+      }
+    });
+    if (held) {
+      if (fromTree) {
+        this.suppressNextFolderRowClick = true;
+      } else {
+        this.suppressNextRecordRowClick = true;
+      }
+    }
+  }
+
+  private startMouseDrag(event: GestureEvent): void {
+    if (this.pointer.accepts(event) && this.beginPointerDrag()) {
+      this.updateMouseDrag(event);
+    }
+  }
+
+  private beginPointerDrag(): boolean {
+    const pointer = this.pointer;
+    if (this.isDragging() || this.snapshot.busy || this.snapshot.loading || this.transferBusy) {
+      return false;
     }
     if (pointer.fromTree) {
       const folder = this.snapshot.folders.find((row: BookmarkWorkspaceFolderRow): boolean => row.id === pointer.sourceId);
       if (!folder || folder.root) {
-        return;
+        return false;
       }
       this.suppressNextFolderRowClick = true;
       this.previewFolder = true;
@@ -1141,12 +1197,12 @@ export struct BookmarkLargeScreenWorkspace {
     } else {
       const node = this.snapshot.rows.find((row: BookmarkNode): boolean => row.id === pointer.sourceId);
       if (!node || !this.beginRecordDrag(node)) {
-        return;
+        return false;
       }
       this.previewFolder = node.type === 'folder';
     }
     pointer.active = true;
-    this.updateMouseDrag(event);
+    return true;
   }
 
   private previewWidth(): number {
@@ -1155,28 +1211,34 @@ export struct BookmarkLargeScreenWorkspace {
 
   private updateMouseDrag(event: GestureEvent): void {
     const pointer = this.pointer;
-    if (!pointer.active) {
+    if (!pointer.active || pointer.touch.armed) {
       return;
     }
     pointer.update(event);
-    const x = pointer.x - pointer.workspace.left;
-    const y = pointer.y - pointer.workspace.top;
-    // Follow the pointer directly. Clamp at the window edge instead of flipping sides mid-drag.
-    this.previewPosition = {
-      x: Math.max(0, Math.min(x + 12, pointer.workspace.width - this.previewWidth() - 8)),
-      y: Math.max(0, Math.min(y + 14, pointer.workspace.height - BOOKMARK_WORKSPACE_ROW_HEIGHT - 8))
-    };
-    this.resolveMouseTarget();
+    this.updatePointerPreview();
   }
 
-  private resolveMouseTarget(): BookmarkWorkspaceDropTarget | undefined {
+  private updatePointerPreview(): void {
+    const pointer = this.pointer;
+    const x = pointer.x - pointer.workspace.left;
+    const y = pointer.y - pointer.workspace.top;
+    // Leave the insertion marker visible below the finger.
+    const top = pointer.touch.armed ? y - BOOKMARK_WORKSPACE_ROW_HEIGHT - 28 : y + 14;
+    this.previewPosition = {
+      x: Math.max(0, Math.min(x + 12, pointer.workspace.width - this.previewWidth() - 8)),
+      y: Math.max(0, Math.min(top, pointer.workspace.height - BOOKMARK_WORKSPACE_ROW_HEIGHT - 8))
+    };
+    this.resolvePointerTarget();
+  }
+
+  private resolvePointerTarget(): BookmarkWorkspaceDropTarget | undefined {
     const pointer = this.pointer;
     const inList = !pointer.fromTree && pointer.records.contains(pointer.x, pointer.y);
     const treeTarget = inList ? undefined : pointer.treeTarget(this.snapshot.folders, this.canReorderRecords());
     pointer.trackEdge(inList ? this.recordScroller : treeTarget ? pointer.treeScroller : undefined,
       inList ? pointer.records : pointer.workspace, (): void => {
         if (pointer.active) {
-          this.resolveMouseTarget();
+          this.resolvePointerTarget();
         }
       });
     if (treeTarget?.anchorId !== this.lastTreeTarget?.anchorId ||
@@ -1205,11 +1267,11 @@ export struct BookmarkLargeScreenWorkspace {
   }
 
   private finishMouseDrag(event: GestureEvent): void {
-    if (!this.pointer.active) {
+    if (!this.pointer.active || this.pointer.touch.armed) {
       return;
     }
     this.pointer.update(event);
-    this.commitDrop(this.resolveMouseTarget());
+    this.commitDrop(this.resolvePointerTarget());
   }
 
   private updateRecordDrag(event: DragEvent): void {
@@ -1471,7 +1533,7 @@ export struct BookmarkLargeScreenWorkspace {
     if (!isDown) {
       return false;
     }
-    if (this.isDragging()) {
+    if (this.isDragging() || this.pointer.touch.armed) {
       if (event.keyCode === KeyCode.KEYCODE_ESCAPE) {
         this.cancelRecordDrag();
         return true;

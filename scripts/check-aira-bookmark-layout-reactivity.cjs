@@ -569,6 +569,84 @@ test('compiled desktop bookmark drag draws the insertion marker and keeps the ac
   assert.deepEqual(labels, ['A', 'Alpha', 'https://a.example/']);
 });
 
+const touchInput = {
+  SourceType: { Mouse: 1, TouchScreen: 2 },
+  TouchType: { Down: 0, Move: 1, Up: 2, Cancel: 3 }
+};
+
+function finger(type, y, x = 360, second = false) {
+  const point = { id: 4, windowX: x, windowY: y };
+  return { source: touchInput.SourceType.TouchScreen, type: touchInput.TouchType[type],
+    touches: second ? [point, { ...point, id: 9 }] : type === 'Up' ? [] : [point], changedTouches: [point] };
+}
+
+test('compiled phone rows distinguish scrolling, a stationary menu and a long-press reorder', async () => {
+  let touch, row, timer;
+  const writes = [], menus = [];
+  const nodes = ['a', 'b', 'c'].map(id => ({ id, title: id, type: 'bookmark' }));
+  const BookmarkTouchDrag = compiledBookmarkView('BookmarkTouchDrag', touchInput);
+  const Reorder = compiledBookmarkView('BookmarkEditReorderService', {}, '../../../services/bookmarks/BookmarkEditReorderService');
+  const List = component({ onTouch(fn) { touch = fn; } });
+  const WebsiteRecordRow = class { constructor(_view, props) { row = props; } };
+  const Phone = compiledBookmarkView('BookmarkRecordList', {
+    ...touchInput, List, WebsiteRecordRow, LazyForEach: component(), ViewPU: class { static create() {} },
+    RECORD_LIST_ROW_HEIGHT: 64, RECORD_LIST_ROW_HORIZONTAL_INSET: 8, RECORD_LIST_ROW_FAVICON_SIZE: 24,
+    RECORD_LIST_ROW_FAVICON_SLOT_SIZE: 40, RECORD_LIST_ROW_FAVICON_CONTENT_RATIO: 1, RECORD_LIST_ROW_FALLBACK_FONT_SIZE: 14,
+    EdgeEffect: {}, BarState: {}, SafeAreaType: {}, SafeAreaEdge: {}, Curve: {}, browserSheetHeaderBlurModifier: ignore,
+    Context: { animateTo: (_options, apply) => apply() }, resolveBookmarkNodeDisplayTitle: id => id,
+    isBookmarkRootNodeId: id => id === 'root', setTimeout: fn => { timer = fn; return 1; }, clearTimeout: ignore
+  });
+  const view = Object.create(Phone.prototype);
+  const state = { canReorder: true, isSelectionMode: false, draggingNodeId: '', droppingNodeId: '', dragOffsetY: 0,
+    dragCurrentIndex: -1, dragOriginalIndex: -1, reorderCommitInProgress: false, contentStartOffset: 0,
+    clipToViewport: false, headerBlurRadius: 0, contextMenuNodeId: '', pressedNodeId: '', storedSiteIconCornerRadiusRatio: 0 };
+  for (const [key, value] of Object.entries(state)) Object.defineProperty(view, key, { value, writable: true });
+  Object.assign(view, {
+    touchDrag: new BookmarkTouchDrag(), editReorderService: new Reorder(), listHeight: 0,
+    dropTimer: -1, autoScrollTimer: -1, scroller: { offset: () => ({ yOffset: 0 }) },
+    observeComponentCreation2: fn => fn(1, true), getIconPathById: ignore, getIconPixelMap: ignore,
+    resolveNodeFallbackLabel: ignore, resolveSubtitle: ignore, getIconSourceRevision: ignore,
+    onUpdatePressedNode: ignore, performReorderFeedback: ignore, onReorderApplied: ignore,
+    onOpenContextMenu: id => menus.push(id), onOpenNode: () => assert.fail('unexpected open'),
+    dataSource: { totalCount: () => nodes.length, getData: i => nodes[i], replaceNodes: ignore },
+    onReorderNodes: async ids => { writes.push(Array.from(ids)); return nodes; }
+  });
+  view.initialRender();
+  view.buildBookmarkCardRow(nodes[0], 0);
+  touch(finger('Down', 100));
+  touch(finger('Move', 230));
+  touch(finger('Up', 230));
+  assert.equal(view.draggingNodeId, '', 'a swipe before recognition scrolls normally');
+  touch(finger('Down', 100));
+  row.onOpenMenu();
+  assert.deepEqual(menus, []);
+  touch(finger('Move', 103));
+  touch(finger('Up', 103));
+  assert.deepEqual(menus, ['a']);
+  for (const end of ['Cancel', 'Up']) {
+    touch(finger('Down', 100));
+    row.onOpenMenu();
+    touch(finger('Move', 234));
+    assert.equal(view.dragCurrentIndex, 2);
+    touch(finger(end, 234));
+    if (end === 'Cancel') {
+      assert.equal(timer, undefined);
+      assert.equal(view.draggingNodeId, '');
+    }
+  }
+  timer();
+  await Promise.resolve();
+  assert.deepEqual(writes, [['b', 'c', 'a']]);
+  assert.deepEqual(menus, ['a']);
+  view.canReorder = false;
+  touch(finger('Down', 110));
+  row.onOpenMenu();
+  touch(finger('Move', 200));
+  touch(finger('Up', 200));
+  assert.deepEqual(menus, ['a', 'a']);
+  assert.equal(writes.length, 1);
+});
+
 test('compiled desktop bookmark drag tracks scrolling, cancels on Escape and commits once without opening', () => {
   const drag = {};
   const file = path.join(path.dirname(compiledPage), '../../core/bookmarks/DesktopBookmarkDrag.ts');
@@ -579,13 +657,14 @@ test('compiled desktop bookmark drag tracks scrolling, cancels on Escape and com
   const capture = (...names) => component(Object.fromEntries(names.map(name => [name, fn => { handlers[name] = fn; }])));
   const Button = capture('onDragStart', 'onDragEnd', 'onClick', 'onMouse', 'onGestureRecognizerJudgeBegin');
   const List = capture('onAreaChange', 'onDragMove', 'onDidScroll', 'onDrop');
-  const Stack = capture('onAreaChange', 'onGestureRecognizerJudgeBegin');
+  const Stack = capture('onAreaChange', 'onGestureRecognizerJudgeBegin', 'onTouch');
   const Row = capture('onMouse', 'onClick');
   const If = component();
-  const mouse = { SourceType: { Mouse: 1 }, MouseButton: { Left: 1 }, MouseAction: { Press: 1, Release: 2 } };
+  const mouse = { ...touchInput, MouseButton: { Left: 1 }, MouseAction: { Press: 1, Release: 2 } };
   let tick;
   const Pointer = compiledBookmarkView('BookmarkWorkspacePointer', {
-    ...mouse, Scroller: class { offset() { return { yOffset: 0 }; } },
+    ...mouse, BookmarkTouchDrag: compiledBookmarkView('BookmarkTouchDrag', touchInput),
+    Scroller: class { offset() { return { yOffset: 0 }; } },
     setInterval(fn) { tick = fn; return 1; }, clearInterval() { tick = undefined; }
   });
   const Workspace = compiledBookmarkView('BookmarkLargeScreenWorkspace', {
@@ -593,7 +672,7 @@ test('compiled desktop bookmark drag tracks scrolling, cancels on Escape and com
     Row, Text: component(), ButtonType: {}, ButtonStyleMode: {}, MenuPreviewMode: {},
     Alignment: {}, PanDirection: {}, VerticalAlign: {}, GestureControl: { GestureType: { DRAG: 6 } },
     GestureJudgeResult: { REJECT: -1, CONTINUE: 0 }, BOOKMARK_MOUSE_PAN: 'bookmark-workspace-move',
-    Gesture: component(), LongPressGesture: component(), GesturePriority: {}, SourceTool: { MOUSE: 1 },
+    Gesture: component(), LongPressGesture: capture('onAction'), GesturePriority: {}, SourceTool: { MOUSE: 1 },
     PanGesture: capture('onActionStart', 'onActionUpdate', 'onActionEnd', 'onActionCancel'), BarState: {}, EdgeEffect: {},
     KeyCode: { KEYCODE_ESCAPE: 27 },
     KeyType: { Down: 1 }, DragBehavior: { MOVE: 1 }, DragResult: { DRAG_CANCELED: 2, DROP_ENABLED: 3, DRAG_SUCCESSFUL: 0 },
@@ -758,4 +837,41 @@ test('compiled desktop bookmark drag tracks scrolling, cancels on Escape and com
   view.buildFolderRow(folders[0]);
   handlers.onMouse({ button: 1, action: 1, windowX: 90, windowY: 97 });
   assert.equal(judgePan(pan(97, 90), recognizer), -1, 'the permanent root stays fixed');
+
+  // A finger must not depend on native drag start or a mouse event.
+  const touch = handlers.onTouch;
+  view.observeComponentCreation2 = (build, type) => { if (type === Button) build(1, true); };
+  view.buildRecordRow(rows[0]);
+  const menus = [];
+  view.openRecordContextMenu = node => menus.push(node.id);
+  const hold = () => handlers.onAction({ source: touchInput.SourceType.TouchScreen });
+  offset = 0;
+  touch(finger('Down', 124));
+  hold();
+  assert.equal(judgeRow({ source: 2 }, { getType: () => 6 }), -1, 'a held row owns the touch');
+  assert.deepEqual(menus, []);
+  touch(finger('Up', 125));
+  assert.deepEqual(menus, ['a']);
+  for (const end of ['Cancel', 'second finger', 'Up']) {
+    touch(finger('Down', 124));
+    hold();
+    touch(finger('Move', 218));
+    assert.equal(view.dropIndicatorTop, 106);
+    assert.equal(view.previewRecord, rows[0]);
+    if (end === 'second finger') touch(finger('Down', 218, 360, true));
+    else touch(finger(end, 218));
+    touch(finger('Up', 218));
+    assert.equal(view.previewPosition, undefined);
+    handlers.onClick({ source: 2 });
+    assert.equal(opened, 1);
+  }
+  assert.deepEqual(writes.slice(4), [['a', 'b', 'before']]);
+  assert.deepEqual(menus, ['a']);
+  view.observeComponentCreation2 = (build, type) => { if (type === Row) build(1, true); };
+  view.buildFolderRow(folders[2]);
+  touch(finger('Down', 177, 90));
+  hold();
+  touch(finger('Move', 123, 90));
+  touch(finger('Up', 123, 90));
+  assert.deepEqual(writes[5], ['current', 'first', 'before']);
 });

@@ -1,5 +1,6 @@
 import { BookmarkWorkspaceFolderRow } from '../../../core/bookmarks/BookmarkWorkspaceSessionCoordinator';
 import { BookmarkWorkspaceDropTarget } from '../../../core/bookmarks/DesktopBookmarkDrag';
+import { BookmarkTouchDrag } from './BookmarkTouchDrag';
 
 export const BOOKMARK_MOUSE_PAN: string = 'bookmark-workspace-move';
 export const BOOKMARK_TREE_ROW: number = 34;
@@ -23,8 +24,9 @@ export class BookmarkPaneBounds {
   }
 }
 
-/** One mouse sequence belongs to the workspace, even after scrolling recycles the pressed ListItem. */
+/** Keep pointer ownership in the workspace even after scrolling recycles a pressed ListItem. */
 export class BookmarkWorkspacePointer {
+  readonly touch: BookmarkTouchDrag = new BookmarkTouchDrag();
   readonly workspace: BookmarkPaneBounds = new BookmarkPaneBounds();
   readonly records: BookmarkPaneBounds = new BookmarkPaneBounds();
   readonly tree: BookmarkPaneBounds = new BookmarkPaneBounds();
@@ -41,7 +43,7 @@ export class BookmarkWorkspacePointer {
   private timer: number = -1;
 
   noteMouse(id: string, tree: boolean, event: MouseEvent): void {
-    if (this.active) {
+    if (this.active || this.touch.armed) {
       return;
     }
     if (event.action === MouseAction.Press) {
@@ -55,7 +57,7 @@ export class BookmarkWorkspacePointer {
   }
 
   accepts(event: BaseGestureEvent): boolean {
-    return this.sourceId.length > 0 && event.source === SourceType.Mouse &&
+    return !this.touch.armed && this.sourceId.length > 0 && event.source === SourceType.Mouse &&
       (event.axisHorizontal ?? 0) === 0 && (event.axisVertical ?? 0) === 0;
   }
 
@@ -126,6 +128,7 @@ export class BookmarkWorkspacePointer {
   }
 
   clear(): void {
+    this.touch.clear();
     this.stopScroll();
     this.active = false;
     this.sourceId = '';
