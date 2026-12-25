@@ -13305,6 +13305,14 @@
       "value": "向下滾動網頁時，可以選擇保持搜尋導覽，或同時收起搜尋框和底部導覽。"
     },
     {
+      "name": "toolbar_settings_page_color",
+      "value": "工具列跟隨網頁顏色"
+    },
+    {
+      "name": "toolbar_settings_page_color_footer",
+      "value": "淺色模式下，工具列跟隨網頁頂部的顏色，文字和圖示會自動調整明暗。"
+    },
+    {
       "name": "toolbar_settings_top_immersion_section",
       "value": "頂部沉浸"
     },

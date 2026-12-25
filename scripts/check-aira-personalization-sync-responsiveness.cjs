@@ -131,6 +131,19 @@ function fixture(theme = 'dark') {
   return { adapter, prefs, search, service, store, values, reads, snapshot, reset };
 }
 
+test('page color sync preserves explicit false and older snapshots leave the local switch alone', async () => {
+  const f = fixture();
+  await f.prefs.initialize();
+  await f.prefs.updateToolbarPageColorEnabled(false);
+  const core = (await f.snapshot()).sections.core_preferences.payload;
+  assert.equal(f.service.sanitizeCorePreferencesPayload(core).appearance.toolbarPageColorEnabled, false);
+  await f.service.applyCorePreferences({ appearance: { toolbarChromeStyle: 'dock' } });
+  assert.equal(f.prefs.getPreferences().appearance.toolbarPageColorEnabled, false);
+  await f.service.applyCorePreferences({ appearance: { toolbarPageColorEnabled: true } });
+  assert.equal(f.prefs.getPreferences().appearance.toolbarPageColorEnabled, true);
+  assert.equal(f.prefs.getPreferences().appearance.toolbarChromeStyle, 'dock');
+});
+
 test('cold concurrent snapshots share one preferences decode and one search read', async () => {
   const f = fixture();
   const snapshots = await Promise.all([f.snapshot(), f.snapshot()]);

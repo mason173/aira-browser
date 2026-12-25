@@ -13305,6 +13305,14 @@
       "value": "向下滚动网页时，可以选择保持搜索导航，或同时收起搜索框和底部导航。"
     },
     {
+      "name": "toolbar_settings_page_color",
+      "value": "工具栏跟随网页颜色"
+    },
+    {
+      "name": "toolbar_settings_page_color_footer",
+      "value": "浅色模式下，工具栏跟随网页顶部的颜色，文字和图标会自动调整明暗。"
+    },
+    {
       "name": "toolbar_settings_top_immersion_section",
       "value": "顶部沉浸"
     },

@@ -156,6 +156,7 @@ export class PersonalizationSyncSnapshotValidationService {
       'showHomeShortcuts', 'tabsOverviewCloseButtonAlwaysVisible'
     ];
     const optionalBooleanAppearanceFields = [
+      'toolbarPageColorEnabled',
       'showHomeFavoritesTitle', 'showHomeShortcutNames', 'showHomeRecentlyClosedTitle',
       'showHomeSettingsButton', 'showHomeSystemSearch', 'hideHomeSystemSearchOnScroll'
     ];

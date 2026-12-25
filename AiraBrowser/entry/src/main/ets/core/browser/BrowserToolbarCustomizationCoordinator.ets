@@ -85,6 +85,15 @@ export class BrowserToolbarCustomizationCoordinator {
       .then((preferences) => preferences.appearance.bottomToolbarScrollBehavior);
   }
 
+  async persistToolbarPageColorEnabled(
+    enabled: boolean,
+    boundary: BrowserToolbarCustomizationBoundary
+  ): Promise<boolean> {
+    this.ensureDevicePreferenceWriteAllowed(boundary);
+    const preferences = await this.preferencesRepository.updateToolbarPageColorEnabled(enabled);
+    return preferences.appearance.toolbarPageColorEnabled;
+  }
+
   persistToolbarChromeStyle(
     style: BrowserToolbarChromeStyle,
     boundary: BrowserToolbarCustomizationBoundary

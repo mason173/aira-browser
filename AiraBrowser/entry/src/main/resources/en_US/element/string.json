@@ -13305,6 +13305,14 @@
       "value": "When you scroll down, you can keep the search dock or hide the search box and bottom navigation together."
     },
     {
+      "name": "toolbar_settings_page_color",
+      "value": "Match page color"
+    },
+    {
+      "name": "toolbar_settings_page_color_footer",
+      "value": "In light mode, the toolbar matches the top of the page. Text and icons adjust for contrast."
+    },
+    {
       "name": "toolbar_settings_top_immersion_section",
       "value": "Top immersion"
     },

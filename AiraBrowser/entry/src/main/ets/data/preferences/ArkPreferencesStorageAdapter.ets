@@ -501,6 +501,9 @@ export class ArkPreferencesStorageAdapter implements PreferencesStorageAdapter {
         verticalTabsDoubleClickCloseEnabled: typeof parsed.verticalTabsDoubleClickCloseEnabled === 'boolean'
           ? parsed.verticalTabsDoubleClickCloseEnabled
           : defaultValue.verticalTabsDoubleClickCloseEnabled,
+        toolbarPageColorEnabled: typeof parsed.toolbarPageColorEnabled === 'boolean'
+          ? parsed.toolbarPageColorEnabled
+          : defaultValue.toolbarPageColorEnabled,
         toolbarChromeStyle: this.normalizeToolbarChromeStyle(
           parsed.toolbarChromeStyle,
           defaultValue.toolbarChromeStyle

@@ -316,3 +316,91 @@ test('tab switching after a theme notification defers the missed probe until it 
   f.c.clearTab('a');
   assert.deepEqual(Object.keys(f.facts.chromeRuntimeState.pageChromeThemes), []);
 });
+
+const { resolveWebToolbarPalette } = load(path.join(root, 'core/browser/BrowserWebToolbarPalette'));
+
+function relativeLuminance(color) {
+  const [r, g, b] = color.slice(1).match(/../g).map(value => {
+    const c = parseInt(value, 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+test('split and dock keep addresses, tab counts and symbols readable on tinted bars and fields', () => {
+  const colors = new Set(['#767676', '#777777', '#FF0000', '#00FF00', '#0000FF', '#808000', '#0080FF']);
+  for (let r = 0; r <= 255; r += 17) {
+    for (let g = 0; g <= 255; g += 17) {
+      for (let b = 0; b <= 255; b += 17) {
+        colors.add('#' + [r, g, b].map(c => c.toString(16).padStart(2, '0')).join(''));
+      }
+    }
+  }
+  for (const color of colors) {
+    const palette = resolveWebToolbarPalette(color, 'light', 'split', true);
+    assert.equal(palette.background, color);
+    assert.equal(palette.lightContent, palette.foreground === '#FFFFFF');
+    for (const surface of [color, palette.field]) {
+      const base = relativeLuminance(surface);
+      for (const [ink, minimum] of [[palette.foreground, 4.5], [palette.secondary, 3]]) {
+        const level = relativeLuminance(ink);
+        assert.ok((Math.max(level, base) + 0.05) / (Math.min(level, base) + 0.05) >= minimum,
+          `${color}: ${ink} on ${surface} must meet ${minimum}:1`);
+      }
+    }
+  }
+});
+
+test('toolbar uses the active strip with no new reads during scrolling, and releases stale colors', async () => {
+  const f = fixture();
+  f.loadPage();
+  await f.advance();
+  const color = f.backdrop();
+  const palette = resolveWebToolbarPalette(color, 'light', 'split', true);
+  assert.equal(palette.background, '#123456');
+  f.control.scrolling = true;
+  for (let tick = 0; tick < 600; tick++) {
+    assert.equal(resolveWebToolbarPalette(f.backdrop(), 'light', 'dock', true, palette), palette);
+  }
+  await f.advance();
+  assert.equal(f.reads.length, 1);
+  assert.equal(f.scripts.length, 1);
+  for (const [value, mode, style, enabled] of [
+    [color, 'dark', 'split', true], [color, 'light', 'floating', true], [color, 'light', 'dock', false],
+    ['', 'light', 'split', true], ['#00FFFFFF', 'light', 'dock', true]
+  ]) {
+    assert.equal(resolveWebToolbarPalette(value, mode, style, enabled, palette), undefined);
+  }
+  const next = resolveWebToolbarPalette('#FF0000', 'light', 'dock', true, palette);
+  assert.equal(next.lightContent, false);
+  assert.equal(chrome.shouldUseLightStatusBarContent({}, next.background, next.lightContent), false);
+  f.facts.activeTabId = 'no-theme-yet';
+  assert.equal(resolveWebToolbarPalette(f.backdrop(), 'light', 'split', true, next), undefined);
+});
+
+test('old appearance data defaults on and disabling page color survives other toolbar edits', async () => {
+  const stubs = {
+    '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {}, error() {} } },
+    '@kit.ArkData': {}, '@ohos.url': { default: { URL } }, '../../app/bootstrap/AppRuntimeContext': {}
+  };
+  const { PreferencesRepository, DEFAULT_BROWSER_APPEARANCE_SETTINGS: defaults } =
+    load(path.join(root, 'data/preferences/PreferencesRepository'), stubs, { $r: key => key });
+  const { ArkPreferencesStorageAdapter } =
+    load(path.join(root, 'data/preferences/ArkPreferencesStorageAdapter'), stubs, { $r: key => key });
+  let stored = '{}';
+  const adapter = new ArkPreferencesStorageAdapter();
+  adapter.store = { getSync: () => stored, putSync: (_key, value) => { stored = value; }, flush: async () => {} };
+  const prefs = new PreferencesRepository(adapter);
+  assert.equal((await adapter.readAppearanceSettings(defaults)).toolbarPageColorEnabled, true);
+  await prefs.updateToolbarPageColorEnabled(false);
+  await prefs.updateToolbarChromeStyle('dock');
+  await prefs.updateTopImmersionSettings(true, false);
+  await prefs.updateBottomToolbarScrollBehavior('hidden');
+  await prefs.updateToolbarChromeStyle('split');
+  const saved = await adapter.readAppearanceSettings(defaults);
+  assert.equal(saved.toolbarPageColorEnabled, false);
+  assert.equal(saved.toolbarChromeStyle, 'split');
+  adapter.store.putSync = () => { throw Error('write failed'); };
+  await assert.rejects(prefs.updateToolbarPageColorEnabled(true), /write failed/);
+  assert.equal(prefs.getPreferences().appearance.toolbarPageColorEnabled, false);
+});

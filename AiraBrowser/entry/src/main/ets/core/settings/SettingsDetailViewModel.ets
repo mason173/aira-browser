@@ -326,6 +326,7 @@ export class SettingsDetailViewModel {
     appearance: BrowserAppearanceSettings = {
       bottomToolbarScrollBehavior: 'compact',
       toolbarChromeStyle: 'floating',
+      toolbarPageColorEnabled: true,
       globalImmersionEnabled: false,
       alwaysTopImmersionEnabled: false,
       forceDarkWebContentEnabled: true,

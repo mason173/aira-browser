@@ -223,6 +223,7 @@ export const DEFAULT_READER_MODE_PREFERENCES: ReaderModePreferences = {
 export const DEFAULT_BROWSER_APPEARANCE_SETTINGS: BrowserAppearanceSettings = {
   bottomToolbarScrollBehavior: 'compact',
   toolbarChromeStyle: 'floating',
+  toolbarPageColorEnabled: true,
   globalImmersionEnabled: false,
   alwaysTopImmersionEnabled: false,
   forceDarkWebContentEnabled: true,
@@ -901,11 +902,29 @@ export class PreferencesRepository {
     return this.cachedPreferences;
   }
 
+  async updateToolbarPageColorEnabled(enabled: boolean): Promise<BrowserPreferences> {
+    const current = this.cachedPreferences.appearance;
+    const next = this.normalizeAppearanceSettings(current);
+    next.toolbarPageColorEnabled = enabled;
+    try {
+      return await this.updateAppearanceSettings(next);
+    } catch (error) {
+      // Restore only this setting so concurrent edits to the rest of Appearance survive.
+      if (this.cachedPreferences.appearance.toolbarPageColorEnabled === enabled) {
+        const restored = this.normalizeAppearanceSettings(this.cachedPreferences.appearance);
+        restored.toolbarPageColorEnabled = current.toolbarPageColorEnabled;
+        this.mergeCachedPreferences({ appearance: restored });
+      }
+      throw error as Error;
+    }
+  }
+
   async updateToolbarChromeStyle(style: BrowserToolbarChromeStyle): Promise<BrowserPreferences> {
     const current = this.cachedPreferences.appearance;
     return this.updateAppearanceSettings({
       bottomToolbarScrollBehavior: current.bottomToolbarScrollBehavior,
       toolbarChromeStyle: style === 'split' ? 'split' : style === 'dock' ? 'dock' : 'floating',
+      toolbarPageColorEnabled: current.toolbarPageColorEnabled,
       globalImmersionEnabled: current.globalImmersionEnabled,
       alwaysTopImmersionEnabled: current.alwaysTopImmersionEnabled,
       forceDarkWebContentEnabled: current.forceDarkWebContentEnabled,
@@ -934,6 +953,7 @@ export class PreferencesRepository {
     return this.updateAppearanceSettings({
       bottomToolbarScrollBehavior: behavior,
       toolbarChromeStyle: current.toolbarChromeStyle,
+      toolbarPageColorEnabled: current.toolbarPageColorEnabled,
       globalImmersionEnabled: current.globalImmersionEnabled,
       alwaysTopImmersionEnabled: current.alwaysTopImmersionEnabled,
       forceDarkWebContentEnabled: current.forceDarkWebContentEnabled,
@@ -963,6 +983,7 @@ export class PreferencesRepository {
     return this.updateAppearanceSettings({
       bottomToolbarScrollBehavior: current.bottomToolbarScrollBehavior,
       toolbarChromeStyle: current.toolbarChromeStyle,
+      toolbarPageColorEnabled: current.toolbarPageColorEnabled,
       globalImmersionEnabled: globalImmersionEnabled,
       alwaysTopImmersionEnabled: alwaysTopImmersionEnabled,
       forceDarkWebContentEnabled: current.forceDarkWebContentEnabled,
@@ -992,6 +1013,7 @@ export class PreferencesRepository {
     return this.updateAppearanceSettings({
       bottomToolbarScrollBehavior: current.bottomToolbarScrollBehavior,
       toolbarChromeStyle: current.toolbarChromeStyle,
+      toolbarPageColorEnabled: current.toolbarPageColorEnabled,
       globalImmersionEnabled: current.globalImmersionEnabled,
       alwaysTopImmersionEnabled: current.alwaysTopImmersionEnabled,
       forceDarkWebContentEnabled: current.forceDarkWebContentEnabled,
@@ -1020,6 +1042,7 @@ export class PreferencesRepository {
     const current = this.cachedPreferences.appearance;
     return this.updateAppearanceSettings({
       bottomToolbarScrollBehavior: current.bottomToolbarScrollBehavior,
+      toolbarPageColorEnabled: current.toolbarPageColorEnabled,
       globalImmersionEnabled: current.globalImmersionEnabled,
       alwaysTopImmersionEnabled: current.alwaysTopImmersionEnabled,
       forceDarkWebContentEnabled: current.forceDarkWebContentEnabled,
@@ -1279,6 +1302,7 @@ export class PreferencesRepository {
         settings?.bottomToolbarScrollBehavior
       ),
       toolbarChromeStyle: this.normalizeToolbarChromeStyle(settings?.toolbarChromeStyle),
+      toolbarPageColorEnabled: settings?.toolbarPageColorEnabled !== false,
       globalImmersionEnabled: typeof settings?.globalImmersionEnabled === 'boolean'
         ? settings.globalImmersionEnabled
         : DEFAULT_BROWSER_APPEARANCE_SETTINGS.globalImmersionEnabled,

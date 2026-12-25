@@ -183,6 +183,7 @@ export struct ThemePaletteSettingsContent {
     const nextSettings: BrowserAppearanceSettings = {
       bottomToolbarScrollBehavior: currentSettings.bottomToolbarScrollBehavior,
       toolbarChromeStyle: currentSettings.toolbarChromeStyle,
+      toolbarPageColorEnabled: currentSettings.toolbarPageColorEnabled,
       globalImmersionEnabled: currentSettings.globalImmersionEnabled,
       alwaysTopImmersionEnabled: currentSettings.alwaysTopImmersionEnabled,
       forceDarkWebContentEnabled: currentSettings.forceDarkWebContentEnabled,

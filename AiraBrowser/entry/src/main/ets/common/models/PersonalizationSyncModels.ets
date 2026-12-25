@@ -122,6 +122,7 @@ export interface PersonalizationCorePreferencesPayload {
 export interface PersonalizationCoreAppearancePreferences {
   bottomToolbarScrollBehavior?: BrowserBottomToolbarScrollBehavior;
   toolbarChromeStyle?: BrowserToolbarChromeStyle;
+  toolbarPageColorEnabled?: boolean;
   globalImmersionEnabled?: boolean;
   alwaysTopImmersionEnabled?: boolean;
   forceDarkWebContentEnabled?: boolean;

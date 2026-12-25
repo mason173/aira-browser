@@ -253,6 +253,7 @@ export class PersonalizationSyncSnapshotPolicy {
         bottomToolbarScrollBehavior:
           this.sanitizeBottomToolbarScrollBehavior(payload.appearance.bottomToolbarScrollBehavior),
         toolbarChromeStyle: this.sanitizeToolbarChromeStyle(payload.appearance.toolbarChromeStyle),
+        toolbarPageColorEnabled: this.sanitizeBoolean(payload.appearance.toolbarPageColorEnabled),
         globalImmersionEnabled: this.sanitizeBoolean(payload.appearance.globalImmersionEnabled),
         alwaysTopImmersionEnabled: this.sanitizeBoolean(payload.appearance.alwaysTopImmersionEnabled),
         forceDarkWebContentEnabled: this.sanitizeBoolean(payload.appearance.forceDarkWebContentEnabled),
@@ -1210,6 +1211,7 @@ export class PersonalizationSyncSnapshotService extends PersonalizationSyncSnaps
       appearance: {
         bottomToolbarScrollBehavior: preferences.appearance.bottomToolbarScrollBehavior,
         toolbarChromeStyle: preferences.appearance.toolbarChromeStyle,
+        toolbarPageColorEnabled: preferences.appearance.toolbarPageColorEnabled,
         globalImmersionEnabled: preferences.appearance.globalImmersionEnabled,
         alwaysTopImmersionEnabled: preferences.appearance.alwaysTopImmersionEnabled,
         forceDarkWebContentEnabled: preferences.appearance.forceDarkWebContentEnabled,
@@ -1420,6 +1422,7 @@ export class PersonalizationSyncSnapshotService extends PersonalizationSyncSnaps
         ) ?? current.bottomToolbarScrollBehavior,
         toolbarChromeStyle: this.sanitizeToolbarChromeStyle(incomingAppearance.toolbarChromeStyle) ??
           current.toolbarChromeStyle,
+        toolbarPageColorEnabled: incomingAppearance.toolbarPageColorEnabled ?? current.toolbarPageColorEnabled,
         globalImmersionEnabled: incomingAppearance.globalImmersionEnabled ?? current.globalImmersionEnabled,
         alwaysTopImmersionEnabled: incomingAppearance.alwaysTopImmersionEnabled ?? current.alwaysTopImmersionEnabled,
         forceDarkWebContentEnabled: incomingAppearance.forceDarkWebContentEnabled ?? current.forceDarkWebContentEnabled,

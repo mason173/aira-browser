@@ -88,7 +88,8 @@ import {
   SettingsDesktopDivider,
   SettingsDesktopGroup,
   SettingsDesktopNavigationRow,
-  SettingsDesktopOptionRow
+  SettingsDesktopOptionRow,
+  SettingsDesktopSwitchRow
 } from './SettingsDesktopRows';
 import { SettingsDesktopWorkspaceHeader } from './SettingsDesktopWorkspaceHeader';
 import {
@@ -275,6 +276,8 @@ export struct BrowserToolbarCustomizationScreen {
     sharedPreferencesRepository.getPreferences().toolbarLayout;
   @State private scrollBehavior: BrowserBottomToolbarScrollBehavior =
     sharedPreferencesRepository.getPreferences().appearance.bottomToolbarScrollBehavior;
+  @State private toolbarPageColorEnabled: boolean =
+    sharedPreferencesRepository.getPreferences().appearance.toolbarPageColorEnabled;
   @State private toolbarChromeStyle: BrowserToolbarChromeStyle =
     sharedPreferencesRepository.getPreferences().appearance.toolbarChromeStyle;
   @State private webBottomSafeAreaEnabled: boolean =
@@ -663,7 +666,49 @@ export struct BrowserToolbarCustomizationScreen {
             $r('app.string.toolbar_settings_behavior_footer_floating'),
         secondaryTextColor: this.storedSecondaryTextColor
       })
+      if (isSplitFamilyStyle(this.toolbarChromeStyle)) {
+        this.buildToolbarPageColorSetting()
+      }
     }
+  }
+
+  @Builder
+  private buildToolbarPageColorSetting() {
+    if (this.desktopPresentation) {
+      SettingsDesktopGroup({ surfaceColor: this.storedSurfaceBackgroundColor }) {
+        SettingsDesktopSwitchRow({
+          title: $r('app.string.toolbar_settings_page_color'),
+          checked: this.toolbarPageColorEnabled,
+          isEnabled: !this.saving,
+          primaryTextColor: this.storedPrimaryTextColor,
+          secondaryTextColor: this.storedSecondaryTextColor,
+          hoverBackgroundColor: this.resolvePressedBackgroundColor(),
+          focusColor: this.storedAccentColor,
+          onChange: (checked: boolean): void => {
+            this.updateToolbarPageColor(checked);
+          }
+        })
+      }
+    } else {
+      SettingsGroupCard({ surfaceColor: this.storedSurfaceBackgroundColor }) {
+        SettingsSwitchRow({
+          title: $r('app.string.toolbar_settings_page_color'),
+          checked: this.toolbarPageColorEnabled,
+          rowPosition: 'single',
+          isEnabled: !this.saving,
+          primaryTextColor: this.storedPrimaryTextColor,
+          secondaryTextColor: this.storedSecondaryTextColor,
+          pressedBackgroundColor: this.resolvePressedBackgroundColor(),
+          onChange: (checked: boolean): void => {
+            this.updateToolbarPageColor(checked);
+          }
+        })
+      }
+    }
+    SettingsFooterText({
+      text: $r('app.string.toolbar_settings_page_color_footer'),
+      secondaryTextColor: this.storedSecondaryTextColor
+    })
   }
 
   @Builder
@@ -1373,6 +1418,29 @@ export struct BrowserToolbarCustomizationScreen {
       });
   }
 
+  private updateToolbarPageColor(enabled: boolean): void {
+    if (this.saving || this.toolbarPageColorEnabled === enabled) {
+      return;
+    }
+    const previous = this.toolbarPageColorEnabled;
+    this.toolbarPageColorEnabled = enabled;
+    this.saving = true;
+    this.customizationCoordinator.persistToolbarPageColorEnabled(
+      enabled,
+      new BrowserToolbarCustomizationBoundary(this.dataScope, this.privacyMode)
+    )
+      .then((saved: boolean) => {
+        this.saving = false;
+        this.toolbarPageColorEnabled = saved;
+        this.onSettingsChanged?.();
+      })
+      .catch((_error: Error) => {
+        this.saving = false;
+        this.toolbarPageColorEnabled = previous;
+        this.showToast($r('app.string.toolbar_settings_error_style'));
+      });
+  }
+
   private updateWebBottomSafeAreaEnabled(enabled: boolean): void {
     if (this.saving || this.webBottomSafeAreaEnabled === enabled) {
       return;
@@ -1713,6 +1781,7 @@ export struct BrowserToolbarCustomizationScreen {
     this.settings = preferences.toolbarLayout;
     this.scrollBehavior = preferences.appearance.bottomToolbarScrollBehavior;
     this.toolbarChromeStyle = preferences.appearance.toolbarChromeStyle;
+    this.toolbarPageColorEnabled = preferences.appearance.toolbarPageColorEnabled;
     this.webBottomSafeAreaEnabled = preferences.experiments.webBottomSafeAreaEnabled;
     this.globalImmersionEnabled = preferences.appearance.globalImmersionEnabled;
     this.alwaysTopImmersionEnabled = preferences.appearance.alwaysTopImmersionEnabled;

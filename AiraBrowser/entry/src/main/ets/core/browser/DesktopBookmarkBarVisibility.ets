@@ -64,6 +64,7 @@ export function buildDesktopBookmarkBarVisibilitySettings(
   return {
     bottomToolbarScrollBehavior: current.bottomToolbarScrollBehavior,
     toolbarChromeStyle: current.toolbarChromeStyle,
+    toolbarPageColorEnabled: current.toolbarPageColorEnabled,
     globalImmersionEnabled: current.globalImmersionEnabled,
     alwaysTopImmersionEnabled: current.alwaysTopImmersionEnabled,
     forceDarkWebContentEnabled: current.forceDarkWebContentEnabled,

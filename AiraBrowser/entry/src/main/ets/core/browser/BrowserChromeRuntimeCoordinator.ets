@@ -115,7 +115,8 @@ export class BrowserChromeRuntimeCoordinator {
 
   shouldUseLightStatusBarContent(
     input: BrowserStatusBarContentStyleInput,
-    backdrop?: string
+    backdrop?: string,
+    toolbarLightContent?: boolean
   ): boolean {
     if (input.webVideoControllerActive) {
       return true;
@@ -133,7 +134,7 @@ export class BrowserChromeRuntimeCoordinator {
     if (input.bottomPanelHigh && input.bottomPanelVisible) {
       return true;
     }
-    return color.length > 0 ? this.isDarkColor(color) : input.resolvedThemeMode === 'dark';
+    return toolbarLightContent ?? (color.length > 0 ? this.isDarkColor(color) : input.resolvedThemeMode === 'dark');
   }
 
   private resolveHomeWallpaperLightStatusBarContent(

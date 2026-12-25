@@ -1202,6 +1202,7 @@ export type BrowserToolbarChromeStyle = 'floating' | 'split' | 'dock';
 export interface BrowserAppearanceSettings {
   bottomToolbarScrollBehavior: BrowserBottomToolbarScrollBehavior;
   toolbarChromeStyle: BrowserToolbarChromeStyle;
+  toolbarPageColorEnabled: boolean;
   globalImmersionEnabled: boolean;
   alwaysTopImmersionEnabled: boolean;
   forceDarkWebContentEnabled: boolean;

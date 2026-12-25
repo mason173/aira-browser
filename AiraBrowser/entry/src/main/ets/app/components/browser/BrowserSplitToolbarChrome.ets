@@ -21,6 +21,7 @@ import {
   SPLIT_TOOLBAR_SCROLL_COLLAPSE_DURATION_MS,
   SPLIT_TOOLBAR_TOP_ROW_BOTTOM_GAP_VP
 } from '../../../core/browser/BrowserToolbarChromeStylePolicy';
+import { BrowserWebToolbarPalette } from '../../../core/browser/BrowserWebToolbarPalette';
 import { BrowserAddressBarTabSwipeEvent } from '../../../core/browser/BrowserAddressBarTabSwipePolicy';
 import {
   CENTERED_HOME_SEARCH_CHROME_FADE_MS,
@@ -161,6 +162,7 @@ export struct BrowserSplitToolbarChrome {
   /** Negative keeps the split bottom-bar reserve. A homepage search session passes its own. */
   @Prop bottomChromeReserveVp: number = -1;
   @Prop pageBackgroundColor: ResourceColor = '#FFFFFF';
+  @Prop webPalette: BrowserWebToolbarPalette | undefined = undefined;
   @Prop barBackgroundColor: ResourceColor = '#FFFFFF';
   /**
    * Dock block backplate. The dock paints the neutral page tone so its white search box reads as a
@@ -327,7 +329,6 @@ export struct BrowserSplitToolbarChrome {
       right: SPLIT_TOOLBAR_ADDRESS_HORIZONTAL_MARGIN,
       bottom: SPLIT_TOOLBAR_TOP_ROW_BOTTOM_GAP
     })
-    .backgroundColor(this.resolveBarBackground())
     .hitTestBehavior(this.shouldCollapseAddressBar() ? HitTestMode.None : HitTestMode.BLOCK_HIERARCHY)
     .translate({ y: this.shouldCollapseAddressBar() ? -this.resolveCollapsedTopTravel() : 0 })
     .opacity(this.shouldCollapseAddressBar() ? 0 : 1)
@@ -335,6 +336,8 @@ export struct BrowserSplitToolbarChrome {
       duration: SPLIT_TOOLBAR_SCROLL_COLLAPSE_DURATION_MS,
       curve: Curve.EaseOut
     })
+    // Animate collapse only. Page color and foreground must switch together.
+    .backgroundColor(this.resolveBarBackground())
     .onTouch((_event: TouchEvent) => {
     })
   }
@@ -354,11 +357,11 @@ export struct BrowserSplitToolbarChrome {
           AiraIcon({
             airaIconId: 'browser.toolbar.search',
             iconSize: 20,
-            iconColor: this.resolveHomeChromeIconColor()
+            iconColor: this.resolveChromeIconColor()
           })
           Text($r('app.string.bottom_panel_action_home'))
             .fontSize(18)
-            .fontColor(this.resolveHomeChromeIconColor())
+            .fontColor(this.resolveChromeIconColor())
             .maxLines(1)
             .textAlign(TextAlign.Start)
         }
@@ -372,7 +375,7 @@ export struct BrowserSplitToolbarChrome {
           AiraIcon({
             airaIconId: 'browser.toolbar.scanQr',
             iconSize: 20,
-            iconColor: this.resolveHomeChromeIconColor()
+            iconColor: this.resolveChromeIconColor()
           })
         }
         .width(32)
@@ -418,13 +421,14 @@ export struct BrowserSplitToolbarChrome {
         AiraIcon({
           airaIconId: 'browser.toolbar.search',
           iconSize: 20,
-          iconColor: this.secondaryTextColor
+          iconColor: this.restingWebPalette()?.secondary ?? this.secondaryTextColor
         })
 
         Text(this.resolveDockPillText())
           .layoutWeight(1)
           .fontSize(16)
-          .fontColor(this.resolveDockPillIsPlaceholder() ? this.secondaryTextColor : this.textColor)
+          .fontColor(this.restingWebPalette()?.foreground ??
+            (this.resolveDockPillIsPlaceholder() ? this.secondaryTextColor : this.textColor))
           .textAlign(TextAlign.Center)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -434,7 +438,7 @@ export struct BrowserSplitToolbarChrome {
           AiraIcon({
             airaIconId: this.resolveDockTrailingIconId(),
             iconSize: 20,
-            iconColor: this.secondaryTextColor
+            iconColor: this.restingWebPalette()?.secondary ?? this.secondaryTextColor
           })
         }
         .width(32)
@@ -443,7 +447,7 @@ export struct BrowserSplitToolbarChrome {
         .buttonStyle(ButtonStyleMode.TEXTUAL)
         .backgroundColor(Color.Transparent)
         .stateEffect(false)
-        .opacity(this.homeScene || !this.pageLoading ? 1 : 0.55)
+        .opacity(this.homeScene || !this.pageLoading || this.restingWebPalette() !== undefined ? 1 : 0.55)
         .onClick(() => {
           this.handleDockTrailingAction();
         })
@@ -457,7 +461,7 @@ export struct BrowserSplitToolbarChrome {
     .width('100%')
     .height(DOCK_TOOLBAR_PILL_ROW_HEIGHT)
     .borderRadius(DOCK_TOOLBAR_PILL_ROW_HEIGHT / 2)
-    .backgroundColor(this.pageBackgroundColor)
+    .backgroundColor(this.restingWebPalette()?.field ?? this.pageBackgroundColor)
     .shadow({ radius: 6, color: '#14000000', offsetY: 2 })
     .clip(true)
   }
@@ -526,7 +530,7 @@ export struct BrowserSplitToolbarChrome {
           AiraIcon({
             airaIconId: 'browser.toolbar.connectionSecurity',
             iconSize: 18,
-            iconColor: this.textColor
+            iconColor: this.resolveAddressIconColor(this.secure)
           })
         }
         .width(32)
@@ -534,7 +538,7 @@ export struct BrowserSplitToolbarChrome {
         .type(ButtonType.Circle)
         .buttonStyle(ButtonStyleMode.TEXTUAL)
         .backgroundColor(Color.Transparent)
-        .opacity(this.secure ? 1 : 0.55)
+        .opacity(this.secure || this.restingWebPalette() !== undefined ? 1 : 0.55)
         .onClick(() => {
           this.onOpenSiteInfo();
         })
@@ -560,7 +564,7 @@ export struct BrowserSplitToolbarChrome {
           AiraIcon({
             airaIconId: 'browser.toolbar.refresh',
             iconSize: 18,
-            iconColor: this.textColor
+            iconColor: this.resolveAddressIconColor(!this.pageLoading)
           })
         }
         .width(32)
@@ -568,7 +572,7 @@ export struct BrowserSplitToolbarChrome {
         .type(ButtonType.Circle)
         .buttonStyle(ButtonStyleMode.TEXTUAL)
         .backgroundColor(Color.Transparent)
-        .opacity(this.pageLoading ? 0.55 : 1)
+        .opacity(this.pageLoading && this.restingWebPalette() === undefined ? 0.55 : 1)
         .onClick(() => {
           this.onReload();
         })
@@ -581,7 +585,7 @@ export struct BrowserSplitToolbarChrome {
     }
     .width('100%')
     .height(SPLIT_TOOLBAR_PILL_HEIGHT)
-    .border({ width: 1.5, color: this.textColor })
+    .border({ width: 1.5, color: this.restingWebPalette()?.foreground ?? this.textColor })
     .borderRadius(23)
     .backgroundColor(this.resolveBarBackground())
     .clip(true)
@@ -923,9 +927,9 @@ export struct BrowserSplitToolbarChrome {
         buttons: this.buttons,
         homeScene: this.homeScene,
         tabCount: this.tabCount,
-        textColor: this.resolveHomeChromeIconColor(),
-        secondaryTextColor: this.resolveHomeChromeSecondaryIconColor(),
-        pressedBackgroundColor: this.resolveHomeChromePressedColor(),
+        textColor: this.resolveChromeIconColor(),
+        secondaryTextColor: this.resolveChromeSecondaryIconColor(),
+        pressedBackgroundColor: this.resolveChromePressedColor(),
         onTap: (slotId: string): void => {
           this.onButtonTap(slotId);
         },
@@ -939,7 +943,6 @@ export struct BrowserSplitToolbarChrome {
     }
     .width('100%')
     .height(this.resolveBottomChromeHeight())
-    .backgroundColor(this.resolveBarBackground())
     .hitTestBehavior(this.shouldCollapseBars() ? HitTestMode.None : HitTestMode.BLOCK_HIERARCHY)
     .translate({ y: this.shouldCollapseBars() ? this.resolveBottomChromeHeight() : 0 })
     .opacity(this.shouldCollapseBars() ? 0 : 1)
@@ -947,6 +950,7 @@ export struct BrowserSplitToolbarChrome {
       duration: SPLIT_TOOLBAR_SCROLL_COLLAPSE_DURATION_MS,
       curve: Curve.EaseOut
     })
+    .backgroundColor(this.resolveBarBackground())
     .onTouch((_event: TouchEvent) => {
     })
   }
@@ -974,9 +978,9 @@ export struct BrowserSplitToolbarChrome {
         buttons: this.buttons,
         homeScene: this.homeScene,
         tabCount: this.tabCount,
-        textColor: this.resolveHomeChromeIconColor(),
-        secondaryTextColor: this.resolveHomeChromeSecondaryIconColor(),
-        pressedBackgroundColor: this.resolveHomeChromePressedColor(),
+        textColor: this.resolveChromeIconColor(),
+        secondaryTextColor: this.resolveChromeSecondaryIconColor(),
+        pressedBackgroundColor: this.resolveChromePressedColor(),
         onTap: (slotId: string): void => {
           this.onButtonTap(slotId);
         },
@@ -993,7 +997,6 @@ export struct BrowserSplitToolbarChrome {
     }
     .width('100%')
     .height(this.resolveBottomChromeHeight())
-    .backgroundColor(this.resolveBarBackground())
     .border({ width: { top: this.resolveDockTopDividerWidth() }, color: this.storedDividerColor })
     .hitTestBehavior(this.shouldCollapseBars() ? HitTestMode.None : HitTestMode.BLOCK_HIERARCHY)
     .translate({ y: this.shouldCollapseBars() ? this.resolveBottomChromeHeight() : 0 })
@@ -1002,6 +1005,7 @@ export struct BrowserSplitToolbarChrome {
       duration: SPLIT_TOOLBAR_SCROLL_COLLAPSE_DURATION_MS,
       curve: Curve.EaseOut
     })
+    .backgroundColor(this.resolveBarBackground())
     .onTouch((_event: TouchEvent) => {
     })
   }
@@ -1188,23 +1192,43 @@ export struct BrowserSplitToolbarChrome {
     });
   }
 
+  // The editor paints its own themed sheet. Never carry page ink into it or onto a wallpaper.
+  private restingWebPalette(): BrowserWebToolbarPalette | undefined {
+    return this.sessionMode === 'chrome' && !this.homeScene && !this.searching ? this.webPalette : undefined;
+  }
+
+  private resolveAddressIconColor(active: boolean): ResourceColor {
+    const palette = this.restingWebPalette();
+    if (palette === undefined) {
+      return this.textColor;
+    }
+    return active ? palette.foreground : palette.secondary;
+  }
+
   private resolveBarBackground(): ResourceColor {
+    const palette = this.restingWebPalette();
+    if (palette !== undefined) {
+      return palette.background;
+    }
     if (this.chromeStyle === 'dock') {
       return this.dockBarBackgroundColor;
     }
     return this.searching ? this.pageBackgroundColor : this.barBackgroundColor;
   }
 
-  private resolveHomeChromeIconColor(): ResourceColor {
-    return this.wallpaperIconsActive ? this.wallpaperIconColor : this.textColor;
+  private resolveChromeIconColor(): ResourceColor {
+    return this.restingWebPalette()?.foreground ??
+      (this.wallpaperIconsActive ? this.wallpaperIconColor : this.textColor);
   }
 
-  private resolveHomeChromeSecondaryIconColor(): ResourceColor {
-    return this.wallpaperIconsActive ? this.wallpaperSecondaryIconColor : this.secondaryTextColor;
+  private resolveChromeSecondaryIconColor(): ResourceColor {
+    return this.restingWebPalette()?.secondary ??
+      (this.wallpaperIconsActive ? this.wallpaperSecondaryIconColor : this.secondaryTextColor);
   }
 
-  private resolveHomeChromePressedColor(): ResourceColor {
-    return this.wallpaperIconsActive ? this.wallpaperPressedColor : this.pressedBackgroundColor;
+  private resolveChromePressedColor(): ResourceColor {
+    return this.restingWebPalette()?.field ??
+      (this.wallpaperIconsActive ? this.wallpaperPressedColor : this.pressedBackgroundColor);
   }
 
   private shouldShowBottomBar(): boolean {
@@ -1334,7 +1358,7 @@ export struct BrowserSplitToolbarChrome {
     Text(this.displayAddress)
       .width('100%')
       .fontSize(16)
-      .fontColor(this.textColor)
+      .fontColor(this.restingWebPalette()?.foreground ?? this.textColor)
       .textAlign(TextAlign.Center)
       .maxLines(1)
       .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1347,7 +1371,7 @@ export struct BrowserSplitToolbarChrome {
     Text(this.tabSwipeTargetAddress)
       .width('100%')
       .fontSize(16)
-      .fontColor(this.textColor)
+      .fontColor(this.restingWebPalette()?.foreground ?? this.textColor)
       .textAlign(TextAlign.Center)
       .maxLines(1)
       .textOverflow({ overflow: TextOverflow.Ellipsis })

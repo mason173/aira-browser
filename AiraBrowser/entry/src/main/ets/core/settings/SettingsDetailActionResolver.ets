@@ -166,6 +166,7 @@ export class SettingsDetailActionResolver {
       bottomToolbarScrollBehavior:
         patch.bottomToolbarScrollBehavior ?? current.bottomToolbarScrollBehavior,
       toolbarChromeStyle: patch.toolbarChromeStyle ?? current.toolbarChromeStyle,
+      toolbarPageColorEnabled: patch.toolbarPageColorEnabled ?? current.toolbarPageColorEnabled,
       globalImmersionEnabled: patch.globalImmersionEnabled ?? current.globalImmersionEnabled,
       alwaysTopImmersionEnabled: patch.alwaysTopImmersionEnabled ?? current.alwaysTopImmersionEnabled,
       forceDarkWebContentEnabled: patch.forceDarkWebContentEnabled ?? current.forceDarkWebContentEnabled,

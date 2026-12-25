@@ -72,3 +72,87 @@ for (const style of ['floating', 'split', 'dock']) {
   }
 }
 console.log('Toolbar settings return refresh passed: retained page, all styles and scroll options.');
+
+// Exercise the retained shell and the same split/dock component through page and theme changes.
+const shell = read('app/pages/BrowserShellPage.ets');
+const split = read('app/components/browser/BrowserSplitToolbarChrome.ets');
+const { BrowserChromeRuntimeCoordinator } = load('core/browser/BrowserChromeRuntimeCoordinator.ets');
+const { resolveWebToolbarPalette } = load('core/browser/BrowserWebToolbarPalette.ets');
+const { Shell, Bars } = evaluate(`
+  export class Shell { ${method(shell, 'syncBottomPanelStatusBarStyle')} }
+  export class Bars {
+    ${method(split, 'restingWebPalette')}
+    ${method(split, 'resolveBarBackground')}
+    ${method(split, 'resolveChromeIconColor')}
+    ${method(split, 'resolveChromePressedColor')}
+  }
+`, {
+  sharedPreferencesRepository: { getPreferences: () => preferences },
+  DEFAULT_HOME_WALLPAPER_PRESENTATION_STATE: {}, getContext: () => ({}), resolveWebToolbarPalette
+});
+const chrome = new BrowserChromeRuntimeCoordinator();
+let palette, updates = 0, lightContent;
+const instance = Object.assign(new Shell(), {
+  activeTabId: 'a', showHomePage: false, isWebPageDrawnUnderTopSafeArea: () => false,
+  browserChromeRuntimeCoordinator: chrome, browserChromeRuntimeState: chrome.createState(),
+  browserThemeModeCoordinator: { resolveEffectiveMode: mode => mode },
+  readerModeSessionSnapshot: { state: { visible: false } },
+  isRootBottomPanelEffectiveHomeMode: () => false, isRootBottomPanelEffectiveWebMode: () => true,
+  isLargeScreenShellFamilyActive: () => false, isWebAppSurfaceActive: () => false,
+  browserStatusBarStyleService: { applyLightContentStyle(_, light) { lightContent = light; } },
+  browserPageChromeThemeSamplingCoordinator: { syncAppearance() {} }
+});
+Object.defineProperty(instance, 'webToolbarPalette', {
+  get: () => palette, set(value) { updates++; palette = value; }
+});
+const bars = Object.assign(new Bars(), {
+  sessionMode: 'chrome', pageBackgroundColor: 'editor', textColor: 'theme-text',
+  barBackgroundColor: 'split-default', dockBarBackgroundColor: 'dock-default'
+});
+assert.match(shell, /webPalette: this\.webToolbarPalette/);
+assert.match(screen, /if \(isSplitFamilyStyle\(this\.toolbarChromeStyle\)\) \{\s*this\.buildToolbarPageColorSetting\(\)/);
+for (const [tab, color] of [['a', '#102030'], ['b', '#FF0000']]) {
+  instance.browserChromeRuntimeState = chrome.applyPageChromeTheme(instance.browserChromeRuntimeState, tab, {
+    themeColor: color, pageBackgroundColor: color, prefersDarkScheme: false, supportsDarkAppearance: true
+  });
+}
+function refreshBars() {
+  instance.syncBottomPanelStatusBarStyle();
+  bars.webPalette = instance.webToolbarPalette;
+}
+for (const style of ['split', 'dock']) {
+  bars.chromeStyle = style;
+  instance.activeTabId = 'a';
+  preferences = { themeMode: 'light', appearance: { toolbarChromeStyle: style, toolbarPageColorEnabled: true } };
+  refreshBars();
+  const before = updates;
+  for (let i = 0; i < 300; i++) refreshBars();
+  assert.equal(updates, before);
+  assert.equal(bars.resolveBarBackground(), instance.webTopSafeAreaPageBackdropColor);
+  assert.equal(bars.resolveChromeIconColor(), '#FFFFFF');
+  assert.equal(lightContent, true);
+  assert.equal(bars.resolveChromePressedColor(), palette.field);
+  bars.searching = true;
+  assert.equal(bars.resolveChromeIconColor(), 'theme-text');
+  assert.notEqual(bars.resolveBarBackground(), palette.background);
+  bars.searching = false;
+  bars.homeScene = true;
+  bars.wallpaperIconsActive = true;
+  bars.wallpaperIconColor = 'wallpaper';
+  assert.equal(bars.resolveChromeIconColor(), 'wallpaper');
+  bars.homeScene = bars.wallpaperIconsActive = false;
+  instance.activeTabId = 'b';
+  refreshBars();
+  assert.equal(bars.resolveBarBackground(), '#FF0000');
+  assert.equal(bars.resolveChromeIconColor(), '#000000');
+  assert.equal(lightContent, false);
+  preferences.appearance.toolbarPageColorEnabled = false;
+  refreshBars();
+  assert.equal(instance.webTopSafeAreaPageBackdropColor, '#FF0000');
+  assert.equal(bars.resolveBarBackground(), style + '-default');
+  preferences.appearance.toolbarPageColorEnabled = true;
+  preferences.themeMode = 'dark';
+  refreshBars();
+  assert.equal(bars.resolveBarBackground(), style + '-default');
+}
+console.log('Page colors follow tab and theme changes with no redundant toolbar state writes.');

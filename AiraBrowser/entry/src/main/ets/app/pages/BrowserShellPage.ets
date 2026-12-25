@@ -351,6 +351,7 @@ import {
   BrowserChromeRuntimeState,
   BrowserStatusBarContentStyleInput
 } from '../../core/browser/BrowserChromeRuntimeCoordinator';
+import { BrowserWebToolbarPalette, resolveWebToolbarPalette } from '../../core/browser/BrowserWebToolbarPalette';
 import {
   BrowserSmartGripCoordinator,
   BrowserSmartGripState
@@ -6325,6 +6326,7 @@ struct BrowserShellPage {
     this.browserSiteControlsRuntimeCoordinator.getApplicationSnapshot();
   @State currentWindowId: string = MAIN_WINDOW_ID;
   @State webTopSafeAreaPageBackdropColor: string = '';
+  @State private webToolbarPalette: BrowserWebToolbarPalette | undefined = undefined;
   private browserChromeRuntimeState: BrowserChromeRuntimeState = this.browserChromeRuntimeCoordinator.createState();
   private browserBottomChromeScrollCoordinator: BrowserBottomChromeScrollCoordinator =
     new BrowserBottomChromeScrollCoordinator();
@@ -8720,9 +8722,16 @@ struct BrowserShellPage {
     if (this.webTopSafeAreaPageBackdropColor !== color) {
       this.webTopSafeAreaPageBackdropColor = color;
     }
+    const palette = resolveWebToolbarPalette(color, mode, preferences.appearance.toolbarChromeStyle,
+      preferences.appearance.toolbarPageColorEnabled && !this.showPageErrorSurface &&
+        !this.isLargeScreenShellFamilyActive() && !this.isWebAppSurfaceActive(),
+      this.webToolbarPalette);
+    if (this.webToolbarPalette?.background !== palette?.background) {
+      this.webToolbarPalette = palette;
+    }
     this.browserStatusBarStyleService.applyLightContentStyle(
       getContext(this) as common.UIAbilityContext,
-      this.browserChromeRuntimeCoordinator.shouldUseLightStatusBarContent(input, color),
+      this.browserChromeRuntimeCoordinator.shouldUseLightStatusBarContent(input, color, palette?.lightContent),
       forceApply
     );
     this.browserPageChromeThemeSamplingCoordinator.syncAppearance(
@@ -9491,6 +9500,7 @@ struct BrowserShellPage {
       searchDismissVersion: this.splitToolbarSearchDismissVersion,
       searchBlurVersion: this.splitToolbarSearchBlurVersion,
       pageBackgroundColor: this.themedHomeSurfaceBackground,
+      webPalette: this.webToolbarPalette,
       barBackgroundColor: this.readSplitToolbarBarBackgroundColor(),
       dockBarBackgroundColor: this.readDockToolbarBarBackgroundColor(),
       pressedBackgroundColor: this.themedHomePressedBackground,
