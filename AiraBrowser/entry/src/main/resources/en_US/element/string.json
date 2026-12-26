@@ -18873,10 +18873,6 @@
       "value": "New user gift"
     },
     {
-      "name": "browser_ui_private_home_watermark_001",
-      "value": "Currently in private mode"
-    },
-    {
       "name": "browser_element_inspection_session_coordinator_001",
       "value": "HTML cannot be empty."
     },

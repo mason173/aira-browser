@@ -1175,7 +1175,6 @@ import {
   CENTERED_HOME_SEARCH_GEOMETRY_OPEN_KEY
 } from '../../features/newtab/CenteredHomeShortcutLayoutPolicy';
 import { HomeSystemSurface } from '../components/browser/HomeSystemSurface';
-import { PrivateHomeWatermark } from '../components/browser/PrivateHomeWatermark';
 import {
   DownloadRuntimeService,
   ManualDownloadRequestInput,
@@ -7646,7 +7645,6 @@ struct BrowserShellPage {
       wallpaperState: this.resolveHomeWallpaperPresentationState(),
       darkModeActive: this.resolveHomeWallpaperDarkModeActive(),
       themeBackgroundColor: this.resolveHomeRootBackgroundColor(),
-      privateModeVisible: this.tabScopedEventContextCoordinator.isCurrentBoundaryPrivate(),
       frameWidth: this.rootViewportWidth,
       frameHeight: this.rootViewportHeight
     })
@@ -9340,7 +9338,6 @@ struct BrowserShellPage {
       wallpaperState: this.resolveHomeWallpaperPresentationState(),
       darkModeActive: this.resolveHomeWallpaperDarkModeActive(),
       themeBackgroundColor: this.resolveHomeRootBackgroundColor(),
-      privateModeVisible: this.tabScopedEventContextCoordinator.isCurrentBoundaryPrivate(),
       frameWidth: this.rootViewportWidth,
       frameHeight: this.rootViewportHeight,
       contentScale: this.buildTabsHomeBackdropEffectState().contentScale,
@@ -10159,7 +10156,6 @@ struct BrowserShellPage {
       wallpaperState: this.resolveHomeWallpaperPresentationState(),
       darkModeActive: this.resolveHomeWallpaperDarkModeActive(),
       themeBackgroundColor: this.resolveHomeRootBackgroundColor(),
-      privateModeVisible: this.tabScopedEventContextCoordinator.isCurrentBoundaryPrivate(),
       contentPresentation: this.buildHomeSurfaceContentPresentationState(),
       errorBottomInsetVp: this.browserTabHomeCoordinator.resolveCustomHomepageErrorBottomInset(
         this.buildHomeResponsiveLayoutState(),
@@ -10184,7 +10180,6 @@ struct BrowserShellPage {
       wallpaperState: this.resolveHomeWallpaperPresentationState(),
       darkModeActive: this.resolveHomeWallpaperDarkModeActive(),
       themeBackgroundColor: this.resolveHomeRootBackgroundColor(),
-      privateModeVisible: this.tabScopedEventContextCoordinator.isCurrentBoundaryPrivate(),
       backdropEffectState: DEFAULT_BROWSER_BACKDROP_EFFECT_STATE,
       searchFocused: !this.isCenteredHomeInlineSearchActive() &&
         this.browserRootBottomPanelSessionCoordinator.shouldMountHomeSearchDismissLayer({

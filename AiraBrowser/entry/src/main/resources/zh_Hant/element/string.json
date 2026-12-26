@@ -18873,10 +18873,6 @@
       "value": "新使用者禮包"
     },
     {
-      "name": "browser_ui_private_home_watermark_001",
-      "value": "當前處於隱私模式"
-    },
-    {
       "name": "browser_element_inspection_session_coordinator_001",
       "value": "HTML 不能為空。"
     },

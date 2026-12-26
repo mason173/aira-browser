@@ -3,14 +3,12 @@ import {
   HomeWallpaperPresentationState
 } from '../../../common/models/WallpaperModels';
 import { HomeWallpaperLayer } from './HomeWallpaperLayer';
-import { PrivateHomeWatermark } from './PrivateHomeWatermark';
 
 @Component
 export struct HomeBackdropLayer {
   @Prop wallpaperState: HomeWallpaperPresentationState = DEFAULT_HOME_WALLPAPER_PRESENTATION_STATE;
   @Prop darkModeActive: boolean = false;
   @Prop themeBackgroundColor: ResourceColor | undefined = undefined;
-  @Prop privateModeVisible: boolean = false;
   @Prop frameWidth: number = 0;
   @Prop frameHeight: number = 0;
   @Prop contentScale: number = 1;
@@ -51,12 +49,6 @@ export struct HomeBackdropLayer {
       pageForeground: this.pageForeground,
       resumeEpoch: this.resumeEpoch
     })
-    PrivateHomeWatermark({
-      visible: this.privateModeVisible,
-      wallpaperState: this.wallpaperState,
-      themeBackgroundColor: this.themeBackgroundColor
-    })
-    .hitTestBehavior(HitTestMode.None)
   }
 
   @Builder

@@ -41,7 +41,6 @@ export struct CustomHomepageSurface {
   @Prop wallpaperState: HomeWallpaperPresentationState = DEFAULT_HOME_WALLPAPER_PRESENTATION_STATE;
   @Prop darkModeActive: boolean = false;
   @Prop themeBackgroundColor: ResourceColor | undefined = undefined;
-  @Prop privateModeVisible: boolean = false;
   @Prop contentPresentation: BrowserHomeSurfaceContentPresentationState;
   @Prop addressRowHeightVp: number = 0;
   @Prop errorBottomInsetVp: number = 0;
@@ -72,7 +71,6 @@ export struct CustomHomepageSurface {
       wallpaperState: this.wallpaperState,
       darkModeActive: this.darkModeActive,
       themeBackgroundColor: this.themeBackgroundColor,
-      privateModeVisible: this.privateModeVisible,
       backdropEffectState: DEFAULT_BROWSER_BACKDROP_EFFECT_STATE,
       searchFocused: false,
       contentPresentation: this.contentPresentation
@@ -95,7 +93,6 @@ export struct CustomHomepageSurface {
       wallpaperState: this.wallpaperState,
       darkModeActive: this.darkModeActive,
       themeBackgroundColor: this.themeBackgroundColor,
-      privateModeVisible: this.privateModeVisible,
       backdropEffectState: DEFAULT_BROWSER_BACKDROP_EFFECT_STATE,
       searchFocused: false,
       contentPresentation: this.contentPresentation

@@ -16,7 +16,6 @@ export struct HomeSystemSurface {
   @Prop wallpaperState: HomeWallpaperPresentationState = DEFAULT_HOME_WALLPAPER_PRESENTATION_STATE;
   @Prop darkModeActive: boolean = false;
   @Prop themeBackgroundColor: ResourceColor | undefined = undefined;
-  @Prop privateModeVisible: boolean = false;
   @Prop backdropEffectState: BrowserBackdropEffectState = DEFAULT_BROWSER_BACKDROP_EFFECT_STATE;
   @Prop searchFocused: boolean = false;
   @Prop contentPresentation: BrowserHomeSurfaceContentPresentationState;
@@ -32,7 +31,6 @@ export struct HomeSystemSurface {
         wallpaperState: this.wallpaperState,
         darkModeActive: this.darkModeActive,
         themeBackgroundColor: this.themeBackgroundColor,
-        privateModeVisible: this.privateModeVisible,
         contentScale: this.backdropEffectState.contentScale,
         blurRadius: this.backdropEffectState.blurRadius,
         blurEdgeScale: this.backdropEffectState.blurEdgeScale,
