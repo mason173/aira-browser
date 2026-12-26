@@ -38,8 +38,10 @@ import {
   createHiddenDownloadToolbarIndicatorState
 } from '../../../core/download/DownloadToolbarIndicatorViewModel';
 import { BrowserBottomChromeImmersiveMaterialSurface } from './BrowserBottomChromeImmersiveMaterialSurface';
+import { ExquisiteFloatingMaterialSurface } from '../common/ExquisiteFloatingMaterialSurface';
+import { BROWSER_EXQUISITE_MATERIAL_KEY } from '../../../core/theme/BrowserMaterialPolicy';
 import { ArkUiFloatingMaterialSurface } from '../common/ArkUiFloatingMaterialSurface';
-import { createInteractiveFloatingBarStyle } from '../common/ArkUiMaterialAccess';
+import { createInteractiveFloatingBarStyle, shouldInvertFloatingToolbarColors } from '../common/ArkUiMaterialAccess';
 import {
   BROWSER_BOTTOM_CHROME_LIGHT_EDGE_HIGHLIGHT_COLOR
 } from './BrowserFloatingGlassMaterialTokens';
@@ -86,6 +88,7 @@ const PROTECTION_DEBUG_PREFIX: string = '[DEBUG-protection-count-20260808]';
 @Component
 struct BrowserBottomToolbarSurface {
   barStyle: FloatingTabBarStyle | undefined = undefined;
+  @Prop useExquisiteMaterial: boolean = false;
   @Prop surfaceWidth: number = 1;
   @Prop surfaceHeight: number = 1;
   @Prop surfaceRadius: number = 0;
@@ -94,7 +97,16 @@ struct BrowserBottomToolbarSurface {
   @BuilderParam content: () => void = this.emptyBuilder;
 
   build() {
-    if (this.barStyle !== undefined) {
+    if (this.useExquisiteMaterial) {
+      ExquisiteFloatingMaterialSurface({
+        surfaceWidth: this.surfaceWidth,
+        surfaceHeight: this.surfaceHeight,
+        surfaceRadius: this.surfaceRadius,
+        interactiveContent: this.interactiveContent
+      }) {
+        this.content()
+      }
+    } else if (this.barStyle !== undefined) {
       ArkUiFloatingMaterialSurface({
         barStyle: this.barStyle,
         surfaceWidth: this.surfaceWidth,
@@ -184,8 +196,18 @@ export struct BrowserBottomChromeRenderer {
   @Watch('syncPresentation')
   presentation: BrowserBottomChromePresentation = DEFAULT_BROWSER_BOTTOM_CHROME_PRESENTATION;
   @Prop materialTint: ResourceColor = '';
-  // One immutable configuration for the expanded and compact rails, including during a cross-fade.
-  private readonly toolbarStyle: FloatingTabBarStyle | undefined = createInteractiveFloatingBarStyle();
+  @StorageProp(BROWSER_EXQUISITE_MATERIAL_KEY) private exquisiteMaterial: boolean = false;
+  // Each mounted TabBar keeps its own native material, including while both rails are visible.
+  // ArkUI selects the device level and transparency. Scrolling never rebuilds these styles.
+  private readonly invertToolbarColors: boolean = shouldInvertFloatingToolbarColors();
+  private readonly leadingBarStyle: FloatingTabBarStyle | undefined =
+    createInteractiveFloatingBarStyle(this.invertToolbarColors);
+  private readonly centerBarStyle: FloatingTabBarStyle | undefined =
+    createInteractiveFloatingBarStyle(this.invertToolbarColors);
+  private readonly trailingBarStyle: FloatingTabBarStyle | undefined =
+    createInteractiveFloatingBarStyle(this.invertToolbarColors);
+  private readonly compactBarStyle: FloatingTabBarStyle | undefined =
+    createInteractiveFloatingBarStyle(this.invertToolbarColors);
   @Prop materialShadowColor: ResourceColor = '';
   @Prop edgeHighlightColor: ResourceColor = BROWSER_BOTTOM_CHROME_LIGHT_EDGE_HIGHLIGHT_COLOR;
   @Prop primaryIconColor: ResourceColor = '';
@@ -299,7 +321,8 @@ export struct BrowserBottomChromeRenderer {
     Stack({ alignContent: Alignment.Bottom }) {
       Stack({ alignContent: Alignment.Center }) {
         BrowserBottomToolbarSurface({
-          barStyle: this.toolbarStyle,
+          barStyle: this.compactBarStyle,
+          useExquisiteMaterial: this.exquisiteMaterial,
           surfaceWidth: this.compactFrame.centerWidth,
           surfaceHeight: this.compactFrame.centerHeight,
           surfaceRadius: this.compactFrame.centerRadius,
@@ -409,7 +432,8 @@ export struct BrowserBottomChromeRenderer {
   private buildLeadingOuterMaterial() {
     Stack({ alignContent: Alignment.Center }) {
       BrowserBottomToolbarSurface({
-        barStyle: this.toolbarStyle,
+        barStyle: this.leadingBarStyle,
+        useExquisiteMaterial: this.exquisiteMaterial,
         surfaceWidth: this.animatedFrame.leadingOuterWidth,
         surfaceHeight: this.resolveOuterVisualSize(this.animatedFrame.leadingOuterWidth),
         surfaceRadius: this.resolveOuterVisualSize(this.animatedFrame.leadingOuterWidth) / 2,
@@ -446,7 +470,8 @@ export struct BrowserBottomChromeRenderer {
   private buildTrailingOuterMaterial() {
     Stack({ alignContent: Alignment.Center }) {
       BrowserBottomToolbarSurface({
-        barStyle: this.toolbarStyle,
+        barStyle: this.trailingBarStyle,
+        useExquisiteMaterial: this.exquisiteMaterial,
         surfaceWidth: this.animatedFrame.trailingOuterWidth,
         surfaceHeight: this.resolveOuterVisualSize(this.animatedFrame.trailingOuterWidth),
         surfaceRadius: this.resolveOuterVisualSize(this.animatedFrame.trailingOuterWidth) / 2,
@@ -494,7 +519,8 @@ export struct BrowserBottomChromeRenderer {
     Stack({ alignContent: Alignment.Top }) {
       Stack({ alignContent: Alignment.Center }) {
         BrowserBottomToolbarSurface({
-          barStyle: this.toolbarStyle,
+          barStyle: this.centerBarStyle,
+          useExquisiteMaterial: this.exquisiteMaterial,
           interactiveContent: true,
           surfaceWidth: this.animatedFrame.centerWidth,
           surfaceHeight: this.animatedFrame.centerHeight,
@@ -607,7 +633,7 @@ export struct BrowserBottomChromeRenderer {
       .height('100%')
       .type(ButtonType.Normal)
       .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
-      .stateEffect(this.toolbarStyle === undefined)
+      .stateEffect(this.centerBarStyle === undefined)
       .focusable(false)
       .focusOnTouch(false)
       .enabled(this.isTargetEnabled(this.resolveLiveTapTarget('center-leading')))
@@ -912,7 +938,7 @@ export struct BrowserBottomChromeRenderer {
       .height('100%')
       .type(ButtonType.Normal)
       .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
-      .stateEffect(this.toolbarStyle === undefined)
+      .stateEffect(this.centerBarStyle === undefined)
       .focusable(false)
       .focusOnTouch(false)
       .enabled(this.isPhysicalTargetInteractive('center-body'))
@@ -1019,7 +1045,7 @@ export struct BrowserBottomChromeRenderer {
       .type(ButtonType.Normal)
       .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
       .borderRadius(BROWSER_BOTTOM_CHROME_RENDER_HEIGHT / 2)
-      .stateEffect(this.toolbarStyle === undefined || targetKey === 'leading-outer' || targetKey === 'trailing-outer')
+      .stateEffect(this.centerBarStyle === undefined || targetKey === 'leading-outer' || targetKey === 'trailing-outer')
       .focusable(false)
       .focusOnTouch(false)
       .enabled(this.isPhysicalTargetInteractive(targetKey))
@@ -1056,7 +1082,7 @@ export struct BrowserBottomChromeRenderer {
       .type(ButtonType.Normal)
       .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
       .borderRadius(BROWSER_BOTTOM_CHROME_RENDER_HEIGHT / 2)
-      .stateEffect(this.toolbarStyle === undefined || targetKey === 'leading-outer' || targetKey === 'trailing-outer')
+      .stateEffect(this.centerBarStyle === undefined || targetKey === 'leading-outer' || targetKey === 'trailing-outer')
       .focusable(false)
       .focusOnTouch(false)
       .enabled(this.isPhysicalTargetInteractive(targetKey))
@@ -1271,7 +1297,8 @@ export struct BrowserBottomChromeRenderer {
         feedback.visible ? 1 : 0,
         presentation.mode,
         feedback.navigationGeneration,
-        this.toolbarStyle === undefined ? 'blur' : 'arkui-thin'
+        this.exquisiteMaterial ? 'hds-exquisite' :
+          (this.centerBarStyle === undefined ? 'blur' : (this.invertToolbarColors ? 'arkui-auto' : 'arkui-no-invert'))
       );
     }
     this.editingLayerHitTestEnabled = presentation.centerContent.activeLayer === 'editing';

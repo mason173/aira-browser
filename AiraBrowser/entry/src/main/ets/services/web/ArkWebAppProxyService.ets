@@ -275,6 +275,7 @@ export class ArkWebAppProxyService {
       forceEnableWebZoom: settings.forceEnableWebZoom,
       webBottomSafeAreaEnabled: settings.webBottomSafeAreaEnabled,
       smartGripTabsActionsEnabled: settings.smartGripTabsActionsEnabled,
+      forceExquisiteMaterial: settings.forceExquisiteMaterial,
       webVideoTakeoverEnabled: settings.webVideoTakeoverEnabled,
       novelModeEnabled: settings.novelModeEnabled,
       novelAutoTakeoverEnabled: settings.novelAutoTakeoverEnabled,

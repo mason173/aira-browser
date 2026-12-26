@@ -15949,6 +15949,26 @@
       "value": "Pull to refresh reloads the current page when you pull down at the top of a normal web page. Force web zoom ignores the zoom limits in a page's viewport when the system supports it. Smart grip recognizes the holding hand when the system supports it to make one-handed layout easier."
     },
     {
+      "name": "settings_experiments_immersive_lighting",
+      "value": "Immersive lighting"
+    },
+    {
+      "name": "settings_experiments_exquisite",
+      "value": "Highest-quality immersive lighting"
+    },
+    {
+      "name": "settings_experiments_exquisite_footer",
+      "value": "Request the Exquisite level of immersive lighting on supported screens. This may use more battery and make your device warmer. Turn this off to follow the system setting."
+    },
+    {
+      "name": "settings_experiments_toast_exquisite_on",
+      "value": "Highest-quality immersive lighting requested"
+    },
+    {
+      "name": "settings_experiments_toast_exquisite_off",
+      "value": "Immersive lighting now follows the system"
+    },
+    {
       "name": "settings_experiments_video_section",
       "value": "Video takeover"
     },

@@ -117,13 +117,12 @@ if printf '%s\n' "$sheet_block" | rg -q --fixed-strings 'systemMaterial('; then
   fail 'toolbar Sheet child content must not set a nested systemMaterial.'
 fi
 
-if rg -q --fixed-strings 'MaterialLevel.SMOOTH' "$SETTINGS_HDS_FILE" "$MANAGEMENT_HDS_FILE"; then
-  fail 'HDS title bars must use the device-adaptive material level.'
-fi
-require_text "$SETTINGS_HDS_FILE" 'materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE' \
-  'Settings HDS title bar must use ADAPTIVE material level.'
-require_text "$MANAGEMENT_HDS_FILE" 'materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE' \
-  'Management HDS title bar must use ADAPTIVE material level.'
+for file in "$SETTINGS_HDS_FILE" "$MANAGEMENT_HDS_FILE"; do
+  require_text "$file" '@StorageProp(BROWSER_EXQUISITE_MATERIAL_KEY) private exquisiteMaterial: boolean = false' \
+    'HDS title bars must follow the global experiment and default to adaptive.'
+  require_text "$file" 'systemMaterialEffect: resolveHdsMaterialEffect(this.exquisiteMaterial)' \
+    'HDS title bars must use the shared material policy.'
+done
 require_text "$MANAGEMENT_HDS_FILE" 'materialEnabled: true' \
   'Management HDS title actions must explicitly opt into the API-gated material.'
 require_text "$CENTERED_DIALOG_FILE" 'instance.backgroundColor(resolveCenteredDialogSurfaceColor())' \
@@ -186,8 +185,21 @@ require_text "$SEGMENTED_TABS_FILE" '.barBackgroundBlurStyle(BlurStyle.NONE)' \
   'segmented tabs must not blur the native floating material twice.'
 if rg -q 'systemMaterialEffect|barFloatingStyle|hdsMaterial' "$SEGMENTED_TABS_FILE" || \
    rg -q 'HdsImmersiveMaterialSurface|HdsTabsFloatingStyle|isHdsMaterialAvailable' "$COMPONENT_DIR" -g '*.ets'; then
-  fail 'floating controls must use a single ArkUI floating bar instead of the legacy HDS plate.'
+  fail 'shared floating controls must not restore the legacy HDS plate.'
 fi
+EXQUISITE_FILE="${COMPONENT_DIR}/common/ExquisiteFloatingMaterialSurface.ets"
+require_text "$EXQUISITE_FILE" '.barFloatingStyle(buildExquisiteFloatingStyle(this.resolveBarWidth()))' \
+  'the shared HDS material must follow the measured width of the control.'
+require_text "$EXQUISITE_FILE" '.hitTestBehavior(HitTestMode.None)' \
+  'the experimental background must not intercept controls or gestures.'
+require_text "$EXQUISITE_FILE" ".accessibilityLevel('no-hide-descendants')" \
+  'a decorative native tab must not be announced as a control.'
+require_text "$SURFACE_FILE" 'this.materialEnabled && this.exquisiteMaterial' \
+  'the shared experiment may only upgrade controls already using immersive material.'
+require_text "$SURFACE_FILE" 'interactiveContent: this.controlsAboveGlass' \
+  'the full control area must still handle taps with the experiment enabled.'
+require_text "$SURFACE_FILE" '@StorageProp(BROWSER_EXQUISITE_MATERIAL_KEY)' \
+  'shared glass controls must follow the global experiment.'
 BAR_FILE="${COMPONENT_DIR}/common/ArkUiFloatingMaterialSurface.ets"
 require_text "$SURFACE_FILE" 'this.materialEnabled &&' 'native material needs an explicit opt-in.'
 require_text "$SURFACE_FILE" 'createInteractiveFloatingBarStyle()' 'floating controls must check API 26 support.'

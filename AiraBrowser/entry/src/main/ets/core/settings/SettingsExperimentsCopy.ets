@@ -20,6 +20,12 @@ export function localizeExperimentsSettingsCopy(value: ResourceStr): ResourceStr
       return $r('app.string.settings_experiments_force_web_zoom');
     case '智感握姿':
       return $r('app.string.settings_experiments_smart_grip');
+    case '沉浸光感':
+      return $r('app.string.settings_experiments_immersive_lighting');
+    case '最高档沉浸光感':
+      return $r('app.string.settings_experiments_exquisite');
+    case '为支持的界面请求精美档沉浸光感，可能增加耗电和发热。关闭后跟随系统。':
+      return $r('app.string.settings_experiments_exquisite_footer');
     case '下拉刷新会在普通网页顶部下拉时刷新当前页；强制网页缩放会在系统支持时忽略页面 viewport 里的缩放限制；智感握姿会在系统支持时识别握持手，用于优化单手操作布局。':
       return $r('app.string.settings_experiments_gestures_footer');
     case '视频接管':
@@ -102,6 +108,10 @@ export function localizeExperimentUpdateToast(value: string): ResourceStr {
       return $r('app.string.settings_experiments_toast_smart_grip_on');
     case '智感握姿已关闭':
       return $r('app.string.settings_experiments_toast_smart_grip_off');
+    case '已请求最高档沉浸光感':
+      return $r('app.string.settings_experiments_toast_exquisite_on');
+    case '沉浸光感已跟随系统':
+      return $r('app.string.settings_experiments_toast_exquisite_off');
     case '网页视频接管已开启':
       return $r('app.string.settings_experiments_toast_video_takeover_on');
     case '网页视频接管已关闭':
@@ -141,6 +151,8 @@ export function localizeSettingsSearchTargetCopy(value: string): ResourceStr {
       return $r('app.string.settings_experiments_force_web_zoom');
     case '智感握姿':
       return $r('app.string.settings_experiments_smart_grip');
+    case '最高档沉浸光感':
+      return $r('app.string.settings_experiments_exquisite');
     case '网页视频接管':
       return $r('app.string.settings_experiments_web_video_takeover');
     case '小说模式':

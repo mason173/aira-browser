@@ -190,6 +190,8 @@ fontSize
 forceDarkRemoteUrlHomepage
 forceDarkWebContentEnabled
 forceEnableWebZoom
+forceExquisiteMaterial
+forceExquisiteToolbarMaterial
 foregroundTone
 found
 fromVisitId

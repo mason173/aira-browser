@@ -15949,6 +15949,26 @@
       "value": "下拉刷新会在普通网页顶部下拉时刷新当前页；强制网页缩放会在系统支持时忽略页面 viewport 里的缩放限制；智感握姿会在系统支持时识别握持手，用于优化单手操作布局。"
     },
     {
+      "name": "settings_experiments_immersive_lighting",
+      "value": "沉浸光感"
+    },
+    {
+      "name": "settings_experiments_exquisite",
+      "value": "最高档沉浸光感"
+    },
+    {
+      "name": "settings_experiments_exquisite_footer",
+      "value": "为支持的界面请求精美档沉浸光感，可能增加耗电和发热。关闭后跟随系统。"
+    },
+    {
+      "name": "settings_experiments_toast_exquisite_on",
+      "value": "已请求最高档沉浸光感"
+    },
+    {
+      "name": "settings_experiments_toast_exquisite_off",
+      "value": "沉浸光感已跟随系统"
+    },
+    {
       "name": "settings_experiments_video_section",
       "value": "视频接管"
     },

@@ -133,6 +133,7 @@ export class AppServiceModeCoordinator {
       forceEnableWebZoom: false,
       webBottomSafeAreaEnabled: false,
       smartGripTabsActionsEnabled: current.smartGripTabsActionsEnabled,
+      forceExquisiteMaterial: current.forceExquisiteMaterial,
       webVideoTakeoverEnabled: false,
       novelModeEnabled: current.novelModeEnabled,
       novelAutoTakeoverEnabled: current.novelAutoTakeoverEnabled,

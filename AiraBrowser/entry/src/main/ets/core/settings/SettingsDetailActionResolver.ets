@@ -146,6 +146,9 @@ export class SettingsDetailActionResolver {
     if (action === 'toggle_smart_grip_tabs_actions') {
       return this.copyExperimentSettings(current, { smartGripTabsActionsEnabled: nextChecked });
     }
+    if (action === 'toggle_force_exquisite_material') {
+      return this.copyExperimentSettings(current, { forceExquisiteMaterial: nextChecked });
+    }
     if (action === 'toggle_web_video_takeover') {
       return this.copyExperimentSettings(current, { webVideoTakeoverEnabled: nextChecked });
     }
@@ -206,6 +209,7 @@ export class SettingsDetailActionResolver {
       forceEnableWebZoom: patch.forceEnableWebZoom ?? current.forceEnableWebZoom,
       webBottomSafeAreaEnabled: patch.webBottomSafeAreaEnabled ?? current.webBottomSafeAreaEnabled,
       smartGripTabsActionsEnabled: patch.smartGripTabsActionsEnabled ?? current.smartGripTabsActionsEnabled,
+      forceExquisiteMaterial: patch.forceExquisiteMaterial ?? current.forceExquisiteMaterial,
       webVideoTakeoverEnabled: patch.webVideoTakeoverEnabled ?? current.webVideoTakeoverEnabled,
       novelModeEnabled: patch.novelModeEnabled ?? current.novelModeEnabled,
       novelAutoTakeoverEnabled: patch.novelAutoTakeoverEnabled ?? current.novelAutoTakeoverEnabled,

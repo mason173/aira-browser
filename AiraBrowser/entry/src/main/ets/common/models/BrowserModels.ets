@@ -1284,6 +1284,7 @@ export interface BrowserExperimentSettings {
   forceEnableWebZoom: boolean;
   webBottomSafeAreaEnabled: boolean;
   smartGripTabsActionsEnabled: boolean;
+  forceExquisiteMaterial?: boolean;
   webVideoTakeoverEnabled: boolean;
   novelModeEnabled: boolean;
   novelAutoTakeoverEnabled: boolean;

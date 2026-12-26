@@ -147,6 +147,7 @@ import {
   BROWSER_THEME_STORAGE_TEXT_PRIMARY_KEY,
   BROWSER_THEME_STORAGE_TEXT_SECONDARY_KEY
 } from '../../core/theme/BrowserThemeStorageKeys';
+import { syncBrowserMaterialPreference } from '../../core/theme/BrowserMaterialPolicy';
 import { DownloadRuntimeService } from '../../services/download/DownloadRuntimeService';
 import { DownloadPolicyService } from '../../services/download/DownloadPolicyService';
 import { DownloadV2Service } from '../../services/downloadv2/DownloadV2Service';
@@ -828,6 +829,7 @@ export function initializeBrowserAppFirstPaintReadiness(abilityContext: common.U
         sharedSyncExperienceCoordinator.bindPreferenceChanges(sharedPreferencesRepository);
         sharedBrowserThemeModeCoordinator.applyThemeMode(sharedPreferencesRepository.getPreferences().themeMode);
         syncBrowserThemeAppStorage();
+        syncBrowserMaterialPreference(sharedPreferencesRepository.getPreferences().experiments.forceExquisiteMaterial);
         if (!browserThemePreferenceSubscriptionAttached) {
           browserThemePreferenceSubscriptionAttached = true;
           sharedPreferencesRepository.subscribe((_preferences, scope) => {
@@ -859,6 +861,7 @@ export function initializeBrowserAppFirstPaintReadiness(abilityContext: common.U
           browserExperimentPreferenceSubscriptionAttached = true;
           sharedPreferencesRepository.subscribe((preferences, scope) => {
             if (scope === 'experiments') {
+              syncBrowserMaterialPreference(preferences.experiments.forceExquisiteMaterial);
               sharedSearchEngineRoutingService.invalidateAvailabilityCache();
               scheduleSearchEngineFallbackWarmup();
               sharedArkWebAppProxyService.applyFromExperimentSettings(preferences.experiments)

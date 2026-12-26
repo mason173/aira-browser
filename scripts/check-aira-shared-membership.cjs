@@ -14,6 +14,7 @@ function fixture() {
   const resource = (name, ...args) => ({ name, args });
   const text = value => typeof value === 'string' ? value : (strings.get(value.name.replace('app.string.', '')) || value.name).replace(/%([0-9]+)\$[sd]/g, (_m, index) => String(value.args[Number(index) - 1]));
   const mocks = {
+    'core/theme/BrowserMaterialPolicy': { canUpgradeToExquisiteMaterial: () => false },
     'core/resources/AppResourceText': { resolveAppResourceText: text },
     'common/config/AiraDistributionCapabilityOwner': { AIRA_DISTRIBUTION_CAPABILITY_OWNER: { isCommunity: () => community, isOfficial: () => !community, isAvailable: () => !community } },
     'core/browser/BrowserProfileBoundaryService': { BrowserProfileBoundaryService: class { buildBoundary(input) { return input; } } },

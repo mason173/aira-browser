@@ -377,14 +377,17 @@ function checkHomeSettingsButton() {
 
 function checkFloatingToolbarMaterial() {
   const accessPath = path.resolve(path.dirname(addressPanelPath), '../common/ArkUiMaterialAccess.ets');
+  const renderer = fs.readFileSync(path.join(path.dirname(addressPanelPath), 'BrowserBottomChromeRenderer.ets'), 'utf8');
   const uiMaterial = {
     MaterialState: { DISABLE: 2 },
+    MaterialLevel: { EXQUISITE: 0, GENTLE: 1, SMOOTH: 2 },
     ImmersiveStyle: { THIN: 1 },
     getMaterialInfo: () => ({ state: 0 }),
     isImmersiveMaterialSupported: () => true,
     ImmersiveMaterial: class { constructor(options) { this.options = options; } }
   };
-  const { createInteractiveFloatingBarStyle } = evaluateCommonJs(accessPath, () => ({ uiMaterial }));
+  const { createInteractiveFloatingBarStyle, shouldInvertFloatingToolbarColors } =
+    evaluateCommonJs(accessPath, () => ({ uiMaterial }));
   const style = createInteractiveFloatingBarStyle();
   const options = style.systemMaterial.options;
   assert(style.barSideMargin === 0 && style.barBottomMargin === 0 && style.maskHeight === 0,
@@ -393,6 +396,28 @@ function checkFloatingToolbarMaterial() {
     'the toolbar must leave the backdrop untinted and enable adaptive foreground contrast');
   assert(options.applyShadow && options.interactive && options.lightEffect && options.lightEffect.color === undefined,
     'the toolbar must use the native shadow, deformation and touch light');
+  const fields = renderer.slice(renderer.indexOf('private readonly invertToolbarColors:'),
+    renderer.indexOf('@Prop materialShadowColor:'));
+  const bindings = [...renderer.matchAll(/barStyle: this\.(\w+BarStyle),/g)].map(match => match[1]);
+  assert(fields.length > 0 && bindings.length === 4 && new Set(bindings).size === 4,
+    'each toolbar segment and the compact capsule must bind its own persistent style');
+  for (const level of Object.values(uiMaterial.MaterialLevel)) {
+    let levelReads = 0;
+    uiMaterial.getGlobalMaterialLevel = () => { levelReads++; return level; };
+    const mounted = toolbarProbe([fields], { createInteractiveFloatingBarStyle, shouldInvertFloatingToolbarColors });
+    const materials = bindings.map(name => mounted[name]?.systemMaterial);
+    const invert = level === uiMaterial.MaterialLevel.EXQUISITE;
+    assert(levelReads === 1 && new Set(materials).size === 4 && materials.every((material, i) =>
+      material && material === mounted[bindings[i]].systemMaterial &&
+      material.options.colorInvert === invert && material.options.materialColor === undefined &&
+      material.options.style === uiMaterial.ImmersiveStyle.THIN && material.options.applyShadow &&
+      material.options.interactive && material.options.lightEffect),
+      'all four native plates must retain system transparency and opt out of inversion only on GENTLE and SMOOTH');
+    assert(createInteractiveFloatingBarStyle().systemMaterial.options.colorInvert,
+      'other floating controls must retain automatic inversion on every tier');
+  }
+  uiMaterial.getGlobalMaterialLevel = () => { throw new Error('level unavailable'); };
+  assert(shouldInvertFloatingToolbarColors(), 'an unavailable level preserves the previous inversion policy');
   uiMaterial.getMaterialInfo = () => ({ state: uiMaterial.MaterialState.DISABLE });
   assert(createInteractiveFloatingBarStyle() === undefined, 'disabled material must use the blur fallback');
   uiMaterial.getMaterialInfo = () => ({ state: 1 });
@@ -401,8 +426,18 @@ function checkFloatingToolbarMaterial() {
   uiMaterial.isImmersiveMaterialSupported = () => { throw new Error('capability unavailable'); };
   assert(createInteractiveFloatingBarStyle() === undefined, 'a failed material query must not hide the toolbar');
 
-  const renderer = fs.readFileSync(path.join(path.dirname(addressPanelPath), 'BrowserBottomChromeRenderer.ets'), 'utf8');
   const bar = fs.readFileSync(path.join(path.dirname(accessPath), 'ArkUiFloatingMaterialSurface.ets'), 'utf8');
+  assert(!/\.barBackground(Color|BlurStyle|Effect)\(/.test(bar),
+    'the native floating material must not be covered with a second background');
+  const surface = renderer.slice(renderer.indexOf('struct BrowserBottomToolbarSurface'),
+    renderer.indexOf('export struct BrowserBottomChromeRenderer'));
+  assert(/if \(this.useExquisiteMaterial\)[\s\S]*ExquisiteFloatingMaterialSurface\([\s\S]*this.content\(\)[\s\S]*else if \(this.barStyle !== undefined\)[\s\S]*ArkUiFloatingMaterialSurface\(/.test(surface),
+    'the HDS experiment must replace the native plate while keeping the toolbar controls above it');
+  const runtime = fs.readFileSync(path.resolve(path.dirname(shellPagePath), '../bootstrap/BrowserAppRuntime.ets'), 'utf8');
+  assert(runtime.includes('syncBrowserMaterialPreference(sharedPreferencesRepository.getPreferences().experiments.forceExquisiteMaterial)') &&
+    runtime.includes('syncBrowserMaterialPreference(preferences.experiments.forceExquisiteMaterial)') &&
+    renderer.includes('@StorageProp(BROWSER_EXQUISITE_MATERIAL_KEY)'),
+    'initial and live preferences must reach the floating renderer through shared material state');
   assert(renderer.includes("this.adaptiveForeground ? $r('sys.color.icon_primary')") &&
     renderer.includes("this.adaptiveForeground ? $r('sys.color.font_primary')") &&
     fs.readFileSync(addressPanelPath, 'utf8').includes('adaptiveForeground: true'),
@@ -416,6 +451,8 @@ function checkFloatingToolbarMaterial() {
   const plates = [...renderer.matchAll(/^( +)BrowserBottomToolbarSurface\(\{([\s\S]*?)^\1\}\) \{([\s\S]*?)^\1\}\n(.*)$/gm)];
   assert(plates.length === 4, 'expected three full-size glass plates and one compact capsule');
   for (const [, , props, content, next] of plates) {
+    assert(props.includes('useExquisiteMaterial: this.exquisiteMaterial'),
+      'the three expanded plates and compact capsule must use the same material selection');
     if (props.includes('this.animatedFrame.centerWidth')) {
       assert(props.includes('interactiveContent: true') && content.includes('this.buildCenterViewport()'),
         'the inset address row must keep its interactive native controls');

@@ -42,8 +42,19 @@ export function isKitMaterialEnabled(): boolean {
   return uiMaterial.getMaterialInfo().state !== uiMaterial.MaterialState.DISABLE;
 }
 
+/** Only the bottom toolbar opts out of foreground inversion on the two lower tiers. */
+export function shouldInvertFloatingToolbarColors(): boolean {
+  try {
+    const level = uiMaterial.getGlobalMaterialLevel();
+    return level !== uiMaterial.MaterialLevel.GENTLE && level !== uiMaterial.MaterialLevel.SMOOTH;
+  } catch (_error) {
+    // Preserve the existing default when the platform cannot report a level.
+    return true;
+  }
+}
+
 /** Use the native floating TabBar thickness, shadow and touch light, without a tint or mask. */
-export function createInteractiveFloatingBarStyle(): FloatingTabBarStyle | undefined {
+export function createInteractiveFloatingBarStyle(colorInvert: boolean = true): FloatingTabBarStyle | undefined {
   try {
     if (!isKitMaterialEnabled() || !uiMaterial.isImmersiveMaterialSupported()) {
       return undefined;
@@ -54,7 +65,7 @@ export function createInteractiveFloatingBarStyle(): FloatingTabBarStyle | undef
       maskHeight: 0,
       systemMaterial: new uiMaterial.ImmersiveMaterial({
         style: uiMaterial.ImmersiveStyle.THIN,
-        colorInvert: true,
+        colorInvert: colorInvert,
         applyShadow: true,
         interactive: true,
         lightEffect: {}

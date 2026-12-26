@@ -160,6 +160,7 @@ export class BrowserToolbarCustomizationCoordinator {
       forceEnableWebZoom: current.forceEnableWebZoom,
       webBottomSafeAreaEnabled: webBottomSafeAreaEnabled,
       smartGripTabsActionsEnabled: current.smartGripTabsActionsEnabled,
+      forceExquisiteMaterial: current.forceExquisiteMaterial,
       webVideoTakeoverEnabled: current.webVideoTakeoverEnabled,
       novelModeEnabled: current.novelModeEnabled,
       novelAutoTakeoverEnabled: current.novelAutoTakeoverEnabled,

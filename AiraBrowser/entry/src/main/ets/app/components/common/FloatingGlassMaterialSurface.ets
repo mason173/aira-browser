@@ -1,4 +1,6 @@
 import { ArkUiFloatingMaterialSurface } from './ArkUiFloatingMaterialSurface';
+import { ExquisiteFloatingMaterialSurface } from './ExquisiteFloatingMaterialSurface';
+import { BROWSER_EXQUISITE_MATERIAL_KEY } from '../../../core/theme/BrowserMaterialPolicy';
 import { createInteractiveFloatingBarStyle } from './ArkUiMaterialAccess';
 import {
   FLOATING_GLASS_MATERIAL_ADAPTIVE_OPTIONS,
@@ -8,6 +10,7 @@ import {
 
 @Component
 export struct FloatingGlassMaterialSurface {
+  @StorageProp(BROWSER_EXQUISITE_MATERIAL_KEY) private exquisiteMaterial: boolean = false;
   @Prop surfaceWidth: Length = 1;
   @Prop surfaceHeight: Length = 1;
   @Prop surfaceRadius: number = 0;
@@ -28,7 +31,16 @@ export struct FloatingGlassMaterialSurface {
   @BuilderParam content: () => void = this.emptyBuilder;
 
   build() {
-    if (this.materialEnabled && typeof this.surfaceHeight === 'number' && this.hasFloatingBar()) {
+    if (this.materialEnabled && this.exquisiteMaterial && typeof this.surfaceHeight === 'number') {
+      ExquisiteFloatingMaterialSurface({
+        surfaceWidth: this.surfaceWidth,
+        surfaceHeight: this.surfaceHeight as number,
+        surfaceRadius: this.resolveSurfaceRadius(),
+        interactiveContent: this.controlsAboveGlass
+      }) {
+        this.content()
+      }
+    } else if (this.materialEnabled && typeof this.surfaceHeight === 'number' && this.hasFloatingBar()) {
       Stack({ alignContent: Alignment.Center }) {
         ArkUiFloatingMaterialSurface({
           barStyle: this.barStyle,

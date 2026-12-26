@@ -6,13 +6,13 @@ import {
   DividerShowType,
   HdsNavDestination,
   HdsNavDestinationTitleMode,
-  hdsMaterial,
   IconStyleMode,
   ScrollEffectType,
   TitleSize
 } from '@kit.UIDesignKit';
 import { LengthMetrics, window } from '@kit.ArkUI';
 import { BROWSER_THEME_STORAGE_RESOLVED_MODE_KEY } from '../../../core/theme/BrowserThemeStorageKeys';
+import { BROWSER_EXQUISITE_MATERIAL_KEY, resolveHdsMaterialEffect } from '../../../core/theme/BrowserMaterialPolicy';
 import { resolveWindowTopSafeInsetVp } from '../../../core/browser/BrowserWindowAvoidAreaCoordinator';
 import { AiraIcon } from './AiraIcon';
 import { FloatingGlassMaterialSurface } from './FloatingGlassMaterialSurface';
@@ -54,6 +54,7 @@ export function resolveManagementImmersiveTitleBottomInset(topSafeInsetVp: numbe
 
 @Component
 export struct ManagementHdsScaffold {
+  @StorageProp(BROWSER_EXQUISITE_MATERIAL_KEY) private exquisiteMaterial: boolean = false;
   @StorageProp(BROWSER_THEME_STORAGE_RESOLVED_MODE_KEY) private storedResolvedThemeMode: string = 'light';
   @Prop title: ResourceStr = '';
   @Prop backIconKind: ManagementHdsBackIconKind = 'close';
@@ -199,10 +200,7 @@ export struct ManagementHdsScaffold {
               }
             }
           },
-          systemMaterialEffect: {
-            materialType: hdsMaterial.MaterialType.ADAPTIVE,
-            materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
-          }
+          systemMaterialEffect: resolveHdsMaterialEffect(this.exquisiteMaterial)
         }
         })
         .titleMode(HdsNavDestinationTitleMode.MINI)

@@ -22,6 +22,7 @@ function evaluate(source, globals = {}) {
 function load(relative) {
   if (cache.has(relative)) return cache.get(relative);
   const result = evaluate(read(relative), { require(id) {
+    if (id === '../theme/BrowserMaterialPolicy') return { canUpgradeToExquisiteMaterial: () => false };
     if (id === '@kit.PerformanceAnalysisKit') return { hilog: { info() {}, warn() {}, error() {} } };
     if (id === '@ohos.url') return { default: { URL } };
     if (id === '@kit.ArkData' || id.endsWith('/AppRuntimeContext')) return {};

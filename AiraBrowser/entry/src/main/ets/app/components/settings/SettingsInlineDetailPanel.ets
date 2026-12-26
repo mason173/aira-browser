@@ -771,7 +771,8 @@ export struct SettingsInlineDetailPanel {
   }
 
   private async applyExperimentSettings(nextSettings: BrowserExperimentSettings): Promise<void> {
-    const previousSettings = this.experimentSettings;
+    // The switch has already updated the local preview. Keep the saved value for the toast and rollback.
+    const previousSettings = sharedPreferencesRepository.getPreferences().experiments;
     this.experimentSettings = nextSettings;
     this.rebuildStateFromLocalSettings();
     try {

@@ -876,7 +876,8 @@ struct SettingsDetailPage {
   }
 
   private applyExperimentSettings(nextExperimentSettings: BrowserExperimentSettings): void {
-    const previousSettings = this.experimentSettings;
+    // The switch has already updated the local preview. Keep the saved value for the toast and rollback.
+    const previousSettings = sharedPreferencesRepository.getPreferences().experiments;
     this.experimentSettings = nextExperimentSettings;
     this.rebuildStateFromLocalSettings();
     this.interactionCoordinator.commitExperimentSettings({

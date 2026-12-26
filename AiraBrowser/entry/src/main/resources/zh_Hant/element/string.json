@@ -15949,6 +15949,26 @@
       "value": "下拉重新整理會在普通網頁頂部下拉時重新整理當前頁；強制網頁縮放會在系統支援時忽略頁面 viewport 裡的縮放限制；智感握姿會在系統支援時識別握持手，用於最佳化單手操作佈局。"
     },
     {
+      "name": "settings_experiments_immersive_lighting",
+      "value": "沉浸光感"
+    },
+    {
+      "name": "settings_experiments_exquisite",
+      "value": "最高檔沉浸光感"
+    },
+    {
+      "name": "settings_experiments_exquisite_footer",
+      "value": "為支援的介面請求精美檔沉浸光感，可能增加耗電和發熱。關閉後跟隨系統。"
+    },
+    {
+      "name": "settings_experiments_toast_exquisite_on",
+      "value": "已請求最高檔沉浸光感"
+    },
+    {
+      "name": "settings_experiments_toast_exquisite_off",
+      "value": "沉浸光感已跟隨系統"
+    },
+    {
       "name": "settings_experiments_video_section",
       "value": "影片接管"
     },

@@ -1,4 +1,5 @@
 import { SettingsCenterDestination } from './SettingsCenterViewModel';
+import { canUpgradeToExquisiteMaterial } from '../theme/BrowserMaterialPolicy';
 import { AIRA_DISTRIBUTION_CAPABILITY_OWNER } from '../../common/config/AiraDistributionCapabilityOwner';
 
 export type SettingsSearchTargetKind = 'root' | 'row' | 'subpage';
@@ -465,6 +466,9 @@ const ADVANCED_TARGETS: SettingsDestinationCatalogTarget[] = [
     '高级 / 实验室 / 页面手势', 'row', 'force_enable_web_zoom', '', ['强制网页缩放']),
   target('smart_grip_tabs_actions', 'experiments', 'experiments', '智感握姿',
     '高级 / 实验室 / 页面手势', 'row', 'smart_grip_tabs_actions', '', ['握姿']),
+  target('force_exquisite_material', 'experiments', 'experiments', '最高档沉浸光感',
+    '高级 / 实验室 / 沉浸光感', 'row', 'force_exquisite_material', '',
+    ['精美档', '玻璃', '最高档光感', 'Highest-quality immersive lighting'], ['Exquisite', 'glass']),
   target('web_video_takeover', 'experiments', 'experiments', '网页视频接管',
     '高级 / 实验室 / 媒体增强', 'row', 'web_video_takeover', '', ['视频接管']),
   target('novel_mode', 'experiments', 'experiments', '小说模式',
@@ -562,6 +566,9 @@ const SETTINGS_DESTINATION_CATALOG_TARGETS: SettingsDestinationCatalogTarget[] =
   .concat(WEB_FEATURE_TARGETS)
   .concat(ADVANCED_TARGETS)
   .filter((item: SettingsDestinationCatalogTarget): boolean => {
+    if (item.id === 'force_exquisite_material' && !canUpgradeToExquisiteMaterial()) {
+      return false;
+    }
     if (AIRA_DISTRIBUTION_CAPABILITY_OWNER.isOfficial()) {
       return COMMUNITY_ONLY_SETTINGS_TARGET_IDS.indexOf(item.id) < 0;
     }

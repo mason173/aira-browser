@@ -1,12 +1,12 @@
 import { FloatingGlassMaterialSurface } from '../common/FloatingGlassMaterialSurface';
 import { common } from '@kit.AbilityKit';
 import { BROWSER_THEME_STORAGE_RESOLVED_MODE_KEY } from '../../../core/theme/BrowserThemeStorageKeys';
+import { BROWSER_EXQUISITE_MATERIAL_KEY, resolveHdsMaterialEffect } from '../../../core/theme/BrowserMaterialPolicy';
 import {
   BlurStrategy,
   DividerShowType,
   HdsNavDestination,
   HdsNavDestinationTitleMode,
-  hdsMaterial,
   IconStyleMode,
   ScrollEffectType,
   TitleSize
@@ -49,6 +49,7 @@ const SETTINGS_TITLE_BAR_TEXT_ACTION_FONT_SIZE: number = 14;
 
 @Component
 export struct SettingsHdsScaffold {
+  @StorageProp(BROWSER_EXQUISITE_MATERIAL_KEY) private exquisiteMaterial: boolean = false;
   private statusBarStyleService: BrowserStatusBarStyleService = new BrowserStatusBarStyleService();
   private topSafeInsetService: SettingsTopSafeInsetService = new SettingsTopSafeInsetService();
   private boundAvoidAreaWindow?: window.Window = undefined;
@@ -222,10 +223,7 @@ export struct SettingsHdsScaffold {
               }
             }
           },
-          systemMaterialEffect: {
-            materialType: hdsMaterial.MaterialType.ADAPTIVE,
-            materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
-          }
+          systemMaterialEffect: resolveHdsMaterialEffect(this.exquisiteMaterial)
         }
       })
       .titleMode(HdsNavDestinationTitleMode.MINI)

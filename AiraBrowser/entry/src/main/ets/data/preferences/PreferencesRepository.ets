@@ -289,6 +289,7 @@ export const DEFAULT_BROWSER_EXPERIMENT_SETTINGS: BrowserExperimentSettings = {
   forceEnableWebZoom: false,
   webBottomSafeAreaEnabled: true,
   smartGripTabsActionsEnabled: true,
+  forceExquisiteMaterial: false,
   webVideoTakeoverEnabled: true,
   novelModeEnabled: true,
   novelAutoTakeoverEnabled: false,
@@ -300,6 +301,7 @@ export const DEFAULT_BROWSER_EXPERIMENT_SETTINGS: BrowserExperimentSettings = {
 
 interface LegacyBrowserExperimentSettings extends BrowserExperimentSettings {
   edgePullRefreshEnabled?: boolean;
+  forceExquisiteToolbarMaterial?: boolean;
 }
 
 /** A stored history-retention record from before history stopped expiring on time. */
@@ -319,6 +321,15 @@ export function resolveExperimentPullRefreshEnabled(
   }
   const legacySettings = settings as LegacyBrowserExperimentSettings;
   return typeof legacySettings.edgePullRefreshEnabled === 'boolean' ? legacySettings.edgePullRefreshEnabled : fallback;
+}
+
+export function resolveExperimentForceExquisiteMaterial(settings: BrowserExperimentSettings | undefined): boolean {
+  if (settings?.forceExquisiteMaterial !== undefined) {
+    return settings.forceExquisiteMaterial === true;
+  }
+  // The original experiment only applied to the toolbar. A later explicit opt-out must win.
+  const legacy = settings as LegacyBrowserExperimentSettings | undefined;
+  return legacy?.forceExquisiteToolbarMaterial === true;
 }
 
 export const DEFAULT_BROWSER_APP_SERVICE_MODE: BrowserAppServiceMode = 'full';
@@ -1516,6 +1527,7 @@ export class PreferencesRepository {
       smartGripTabsActionsEnabled: typeof settings?.smartGripTabsActionsEnabled === 'boolean'
         ? settings.smartGripTabsActionsEnabled
         : DEFAULT_BROWSER_EXPERIMENT_SETTINGS.smartGripTabsActionsEnabled,
+      forceExquisiteMaterial: resolveExperimentForceExquisiteMaterial(settings),
       webVideoTakeoverEnabled: typeof settings?.webVideoTakeoverEnabled === 'boolean'
         ? settings.webVideoTakeoverEnabled
         : DEFAULT_BROWSER_EXPERIMENT_SETTINGS.webVideoTakeoverEnabled,

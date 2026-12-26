@@ -21,6 +21,7 @@ import {
 } from '../../common/models/BrowserModels';
 import { SettingsCenterDestination } from './SettingsCenterViewModel';
 import { resolveAppResourceText } from '../resources/AppResourceText';
+import { canUpgradeToExquisiteMaterial } from '../theme/BrowserMaterialPolicy';
 import { BrowserThemePaletteService } from '../../services/theme/BrowserThemePaletteService';
 import {
   APP_ICP_FILING_NUMBER,
@@ -127,6 +128,7 @@ export type SettingsDetailRowAction =
   'toggle_force_enable_web_zoom' |
   'toggle_web_bottom_safe_area' |
   'toggle_smart_grip_tabs_actions' |
+  'toggle_force_exquisite_material' |
   'toggle_web_video_takeover' |
   'toggle_novel_mode' |
   'toggle_novel_auto_takeover' |
@@ -278,6 +280,10 @@ export class SettingsDetailViewModel {
     if (previousSettings.smartGripTabsActionsEnabled !== nextSettings.smartGripTabsActionsEnabled) {
       return nextSettings.smartGripTabsActionsEnabled ? '智感握姿已开启' : '智感握姿已关闭';
     }
+    if ((previousSettings.forceExquisiteMaterial === true) !==
+      (nextSettings.forceExquisiteMaterial === true)) {
+      return nextSettings.forceExquisiteMaterial ? '已请求最高档沉浸光感' : '沉浸光感已跟随系统';
+    }
     if (previousSettings.webVideoTakeoverEnabled !== nextSettings.webVideoTakeoverEnabled) {
       return nextSettings.webVideoTakeoverEnabled ? '网页视频接管已开启' : '网页视频接管已关闭';
     }
@@ -355,6 +361,7 @@ export class SettingsDetailViewModel {
       forceEnableWebZoom: false,
       webBottomSafeAreaEnabled: true,
       smartGripTabsActionsEnabled: true,
+      forceExquisiteMaterial: false,
       webVideoTakeoverEnabled: true,
       novelModeEnabled: true,
       novelAutoTakeoverEnabled: false,
@@ -1535,6 +1542,23 @@ export class SettingsDetailViewModel {
         }
       ]
     };
+    if (canUpgradeToExquisiteMaterial()) {
+      state.groups.splice(1, 0, {
+        id: 'immersive_material',
+        title: '沉浸光感',
+        rows: [
+          this.switchRow(
+            'force_exquisite_material',
+            '最高档沉浸光感',
+            '',
+            'toggle_force_exquisite_material',
+            experiments.forceExquisiteMaterial === true,
+            canEditDevicePreferences
+          )
+        ],
+        footerText: '为支持的界面请求精美档沉浸光感，可能增加耗电和发热。关闭后跟随系统。'
+      });
+    }
     if (!AIRA_VIDEO_TAKEOVER_ENABLED) {
       state.groups = state.groups.filter((group: SettingsDetailGroupState) => group.id !== 'video_takeover');
     }

@@ -218,6 +218,8 @@ export function localizeSettingsCatalogCopy(value: ResourceStr): ResourceStr {
       return $r('app.string.settings_privacy_restore');
     case '提示保存新密码':
       return $r('app.string.settings_privacy_protection_password_save_prompt');
+    case '最高档沉浸光感':
+      return $r('app.string.settings_experiments_exquisite');
     case '搜狗':
       return $r('app.string.settings_catalog_sogou');
     case '搜索历史':
@@ -276,6 +278,8 @@ export function localizeSettingsCatalogCopy(value: ResourceStr): ResourceStr {
       return $r('app.string.settings_privacy_blur_previews');
     case '浅色':
       return $r('app.string.settings_appearance_light');
+    case '沉浸光感':
+      return $r('app.string.settings_experiments_immersive_lighting');
     case '浏览资料':
       return $r('app.string.settings_general_browsing_data');
     case '深色':

@@ -63,6 +63,7 @@ import {
   DEFAULT_SEARCH_SUGGESTION_PREFERENCES,
   DEFAULT_SITE_PERMISSION_DEFAULT_SETTINGS,
   DEFAULT_BROWSER_TOOLBAR_LAYOUT_SETTINGS,
+  resolveExperimentForceExquisiteMaterial,
   resolveExperimentPullRefreshEnabled
 } from './PreferencesRepository';
 import { PreferencesStorageAdapter } from './PreferencesRepository';
@@ -661,6 +662,7 @@ export class ArkPreferencesStorageAdapter implements PreferencesStorageAdapter {
         smartGripTabsActionsEnabled: typeof parsed.smartGripTabsActionsEnabled === 'boolean'
           ? parsed.smartGripTabsActionsEnabled
           : defaultValue.smartGripTabsActionsEnabled,
+        forceExquisiteMaterial: resolveExperimentForceExquisiteMaterial(parsed),
         webVideoTakeoverEnabled: typeof parsed.webVideoTakeoverEnabled === 'boolean'
           ? parsed.webVideoTakeoverEnabled
           : defaultValue.webVideoTakeoverEnabled,
