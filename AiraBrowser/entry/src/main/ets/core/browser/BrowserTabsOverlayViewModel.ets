@@ -26,7 +26,6 @@ export interface BrowserTabOverviewCardPresentation {
   previewKind: BrowserTabOverviewPreviewKind;
   shouldBlurSnapshot: boolean;
   sharedSnapshotImageUri: string;
-  sharedSnapshotPixelMap?: image.PixelMap;
   sharedSnapshotImageWidth: number;
   sharedSnapshotImageHeight: number;
 }
@@ -129,6 +128,9 @@ export class BrowserTabsOverlayViewModel {
   private sectionPolicy: BrowserTabsOverviewSectionPolicy = new BrowserTabsOverviewSectionPolicy();
   private siteIdentityService: SiteIdentityService = new SiteIdentityService();
   private siteIconListPresenter: SiteIconListPresenter = new SiteIconListPresenter();
+  private pendingIdentityIcons: SiteIconListResolvedIcon[] = [];
+  private identityIconTimer: number = -1;
+  private identityIconGeneration: number = 0;
 
   buildItemPresentation(
     tab: BrowserTabState,
@@ -146,10 +148,11 @@ export class BrowserTabsOverlayViewModel {
     provideSnapshot: BrowserTabsOverviewIdentityIconSnapshotProvider,
     onStatesChanged: BrowserTabsOverviewIdentityIconStatesChangedHandler
   ): void {
+    const generation = this.identityIconGeneration;
     this.siteIconListPresenter.bindDomainUpdates(
       (): SiteIconListTarget[] => this.buildIdentityIconTargets(provideSnapshot()),
       (result: SiteIconListResolvedIcon): void => {
-        this.applyResolvedIdentityIcon(provideSnapshot, onStatesChanged, result);
+        this.queueIdentityIcon(provideSnapshot, onStatesChanged, result, generation);
       }
     );
   }
@@ -158,35 +161,25 @@ export class BrowserTabsOverlayViewModel {
     provideSnapshot: BrowserTabsOverviewIdentityIconSnapshotProvider,
     onStatesChanged: BrowserTabsOverviewIdentityIconStatesChangedHandler
   ): void {
-    const snapshot = provideSnapshot();
-    const targets = this.buildIdentityIconTargets(snapshot);
-    const retainedStates = snapshot.iconStates.filter((state: SiteIconListRenderState): boolean => {
-      const target = targets.find((candidate: SiteIconListTarget): boolean => candidate.id === state.id);
-      return target !== undefined && this.siteIconListPresenter.hasResolvedIcon([state], target);
-    });
-    onStatesChanged(retainedStates);
-    this.siteIconListPresenter.resolveTargets(
-      targets,
-      (result: SiteIconListResolvedIcon): void => {
-        this.applyResolvedIdentityIcon(provideSnapshot, onStatesChanged, result);
-      },
-      {
-        resolutionPolicy: 'cacheOnly',
-        shouldSkipTarget: (target: SiteIconListTarget): boolean =>
-          this.siteIconListPresenter.hasResolvedIcon(retainedStates, target)
-      }
-    );
+    this.refreshIdentityIcons(provideSnapshot, onStatesChanged, true);
   }
 
   disposeIdentityIcons(): void {
+    this.identityIconGeneration += 1;
+    this.clearIdentityIconTimer();
+    this.pendingIdentityIcons = [];
     this.siteIconListPresenter.dispose();
   }
 
-  resolveIdentityIconState(
-    iconStates: SiteIconListRenderState[],
-    tabId: string
-  ): SiteIconListRenderState | undefined {
-    return iconStates.find((state: SiteIconListRenderState): boolean => state.id === tabId);
+  // Build one lookup per collection instead of scanning all icons for every tab.
+  indexIdentityIcons(iconStates: SiteIconListRenderState[]): Map<string, SiteIconListRenderState> {
+    const icons = new Map<string, SiteIconListRenderState>();
+    for (const state of iconStates) {
+      if (!icons.has(state.id)) {
+        icons.set(state.id, state);
+      }
+    }
+    return icons;
   }
 
   buildCardPresentation(
@@ -198,7 +191,6 @@ export class BrowserTabsOverlayViewModel {
       previewKind: this.resolvePreviewKind(tab, previewState),
       shouldBlurSnapshot: this.shouldBlurSnapshot(tab, previewState, blurPrivateTabPreviews),
       sharedSnapshotImageUri: this.resolveSharedSnapshotImageUri(tab, previewState),
-      sharedSnapshotPixelMap: this.resolveSharedSnapshotPixelMap(tab, previewState),
       sharedSnapshotImageWidth: this.resolveSharedSnapshotImageWidth(previewState),
       sharedSnapshotImageHeight: this.resolveSharedSnapshotImageHeight(previewState)
     };
@@ -449,33 +441,110 @@ export class BrowserTabsOverlayViewModel {
   private buildIdentityIconTargets(
     snapshot: BrowserTabsOverviewIdentityIconSnapshot
   ): SiteIconListTarget[] {
-    return this.sectionPolicy.resolveTabsForSection(snapshot.tabs, snapshot.section)
-      .filter((tab: BrowserTabState): boolean =>
-        !tab.isHome && !this.sectionPolicy.isPrivateTab(tab) && this.resolveIdentityUrl(tab).length > 0)
-      .map((tab: BrowserTabState): SiteIconListTarget => {
-        return { id: tab.id, url: this.resolveIdentityUrl(tab) };
-      });
+    const targets: SiteIconListTarget[] = [];
+    if (snapshot.section !== 'tabs') {
+      return targets;
+    }
+    for (const tab of snapshot.tabs) {
+      if (!this.sectionPolicy.belongsToSection(tab, 'tabs')) {
+        continue;
+      }
+      const url = this.resolveIdentityUrl(tab);
+      if (url.length > 0) {
+        targets.push({ id: tab.id, url: url });
+      }
+    }
+    return targets;
   }
 
-  private applyResolvedIdentityIcon(
+  private refreshIdentityIcons(
     provideSnapshot: BrowserTabsOverviewIdentityIconSnapshotProvider,
     onStatesChanged: BrowserTabsOverviewIdentityIconStatesChangedHandler,
-    result: SiteIconListResolvedIcon
+    resolveMissing: boolean
   ): void {
+    // A sync also consumes any pending disk/domain results. Check all results against
+    // the current section and URL, since a tab can navigate or close before the flush.
+    this.clearIdentityIconTimer();
     const snapshot = provideSnapshot();
-    const target = this.buildIdentityIconTargets(snapshot)
-      .find((candidate: SiteIconListTarget): boolean => candidate.id === result.id);
-    if (target === undefined) {
-      return;
+    const targets = this.buildIdentityIconTargets(snapshot);
+    const byId = new Map<string, SiteIconListTarget>();
+    for (const target of targets) {
+      byId.set(target.id, target);
     }
-    const candidateState = this.siteIconListPresenter.applyResolvedIcon([], result);
-    if (!this.siteIconListPresenter.hasResolvedIcon(candidateState, target)) {
-      return;
+    const icons = new Map<string, SiteIconListRenderState>();
+    for (const state of snapshot.iconStates) {
+      const target = byId.get(state.id);
+      if (target !== undefined && this.siteIconListPresenter.hasResolvedIcon([state], target)) {
+        icons.set(state.id, state);
+      }
     }
-    onStatesChanged(this.siteIconListPresenter.applyResolvedIcon(snapshot.iconStates, result));
+    if (resolveMissing && icons.size < targets.length) {
+      // Memory hits must reach the first build, in one publication before sync returns.
+      const generation = this.identityIconGeneration;
+      let synchronous = true;
+      this.siteIconListPresenter.resolveTargets(
+        targets.filter((target: SiteIconListTarget): boolean => !icons.has(target.id)),
+        (result: SiteIconListResolvedIcon): void => {
+          if (synchronous) {
+            this.pendingIdentityIcons.push(result);
+          } else {
+            this.queueIdentityIcon(provideSnapshot, onStatesChanged, result, generation);
+          }
+        },
+        { resolutionPolicy: 'cacheOnly' }
+      );
+      synchronous = false;
+    }
+    for (const result of this.pendingIdentityIcons) {
+      const target = byId.get(result.id);
+      if (target === undefined) {
+        continue;
+      }
+      // Keep the presenter's per-domain revision and PixelMap rules, with one row at a time.
+      const previous = icons.get(result.id);
+      const next = this.siteIconListPresenter.applyResolvedIcon(previous === undefined ? [] : [previous], result);
+      if (this.siteIconListPresenter.hasResolvedIcon(next, target)) {
+        icons.set(result.id, next[0]);
+      }
+    }
+    this.pendingIdentityIcons = [];
+    if (icons.size !== snapshot.iconStates.length ||
+      snapshot.iconStates.some((state: SiteIconListRenderState): boolean => icons.get(state.id) !== state)) {
+      onStatesChanged(Array.from(icons.values()));
+    }
   }
 
-  private resolvePreviewKind(
+  private queueIdentityIcon(
+    provideSnapshot: BrowserTabsOverviewIdentityIconSnapshotProvider,
+    onStatesChanged: BrowserTabsOverviewIdentityIconStatesChangedHandler,
+    result: SiteIconListResolvedIcon,
+    generation: number
+  ): void {
+    if (generation !== this.identityIconGeneration) {
+      return;
+    }
+    this.pendingIdentityIcons.push(result);
+    if (this.identityIconTimer >= 0) {
+      return;
+    }
+    const timer: number = setTimeout(() => {
+      if (generation !== this.identityIconGeneration || timer !== this.identityIconTimer) {
+        return;
+      }
+      this.identityIconTimer = -1;
+      this.refreshIdentityIcons(provideSnapshot, onStatesChanged, false);
+    }, 0);
+    this.identityIconTimer = timer;
+  }
+
+  private clearIdentityIconTimer(): void {
+    if (this.identityIconTimer >= 0) {
+      clearTimeout(this.identityIconTimer);
+      this.identityIconTimer = -1;
+    }
+  }
+
+  resolvePreviewKind(
     tab: BrowserTabState,
     previewState?: BrowserTabPreviewState
   ): BrowserTabOverviewPreviewKind {
@@ -493,16 +562,6 @@ export class BrowserTabsOverlayViewModel {
       return '';
     }
     return previewState?.sharedSnapshotImageUri?.trim() ?? '';
-  }
-
-  private resolveSharedSnapshotPixelMap(
-    tab: BrowserTabState,
-    previewState?: BrowserTabPreviewState
-  ): image.PixelMap | undefined {
-    if (tab.isHome) {
-      return undefined;
-    }
-    return previewState?.sharedSnapshotPixelMap;
   }
 
   private shouldBlurSnapshot(

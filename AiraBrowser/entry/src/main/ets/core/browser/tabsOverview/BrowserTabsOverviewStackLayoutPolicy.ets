@@ -108,6 +108,30 @@ export const SPRING_CANCEL_STIFFNESS: number = 200;
 const SPRING_VISIBILITY_THRESHOLD: number = 0.0005;
 
 export class BrowserTabsOverviewStackLayoutPolicy {
+  private framePosition: number = 0;
+  private frameCount: number = 0;
+  private frameWidth: number = 0;
+  private readonly frameCards: Map<number, BrowserTabsOverviewStackCardMetrics> =
+    new Map<number, BrowserTabsOverviewStackCardMetrics>();
+
+  // Each visible slot is read by the transform, title, shade and hit testing. Geometry
+  // depends only on these four numbers, even when a close moves another tab into a slot.
+  resolveCachedCard(slot: number, position: number, count: number, width: number): BrowserTabsOverviewStackCardMetrics {
+    if (position !== this.framePosition || width !== this.frameWidth || count !== this.frameCount) {
+      this.frameCards.clear();
+      this.framePosition = position;
+      this.frameWidth = width;
+      this.frameCount = count;
+    }
+    const cached = this.frameCards.get(slot);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const metrics = this.resolveCard(slot, position, count, width);
+    this.frameCards.set(slot, metrics);
+    return metrics;
+  }
+
   /** Reference: `scrollPos.coerceIn(0f, maxScrollIndex)`. */
   clamp(position: number, count: number): number {
     return Math.max(0, Math.min(this.resolveMaxIndex(count), this.finite(position)));

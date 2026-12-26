@@ -1,10 +1,10 @@
 import { FrameCallback } from '@kit.ArkUI';
+import { accessibility } from '@kit.AccessibilityKit';
 import { image } from '@kit.ImageKit';
 import { SiteIconView } from '../common/SiteIconView';
 import { DEFAULT_THEME_PALETTE } from '../../../features/theme/palettes/DefaultThemePalette';
 import { BrowserTabPreviewState } from '../../../core/browser/BrowserTabPreviewCoordinator';
 import {
-  BrowserTabOverviewIdentityPresentation,
   BrowserTabOverviewItemPresentation,
   BrowserTabsOverviewIdentityIconSnapshot,
   BrowserTabsOverlayRect,
@@ -57,6 +57,13 @@ import { sharedTabsOverviewSegmentGuideRepository } from '../../bootstrap/Browse
 import {
   BrowserTabsOverviewSwipeDismissPolicy
 } from '../../../core/browser/tabsOverview/BrowserTabsOverviewSwipeDismissPolicy';
+import {
+  BrowserTabsFloatingItem,
+  BrowserTabsOverviewCollection,
+  BrowserTabsOverviewCollectionInput,
+  BrowserTabsOverviewDataSource,
+  BrowserTabsOverviewGridSlot
+} from '../../../core/browser/tabsOverview/BrowserTabsOverviewCollection';
 import { BrowserTabsOverviewStackMotion } from '../../../core/browser/tabsOverview/BrowserTabsOverviewStackMotion';
 import {
   BrowserTabsOverviewStackCardMetrics,
@@ -110,7 +117,6 @@ const FLOATING_TABS_GRID_GAP: number = 16;
 const FLOATING_TABS_EXIT_DURATION_MS: number = 280;
 const FLOATING_TABS_CLOSE_ALL_COMMIT_DELAY_MS: number = 32;
 const FLOATING_TABS_BOTTOM_POSITION_DELAY_MS: number = 0;
-const FLOATING_TABS_ENTRY_START_DELAY_MS: number = 32;
 const FLOATING_TABS_REORDER_DURATION_MS: number = 360;
 const FLOATING_TABS_ENTRY_TARGET_READY_DELAY_MS: number = 0;
 const FLOATING_TABS_ENTRY_TARGET_READY_RETRY_MS: number = 16;
@@ -139,12 +145,17 @@ class BrowserTabsStackFrameCallback extends FrameCallback {
   }
 }
 
-interface BrowserTabsFloatingItem {
-  id: string;
-  tab: BrowserTabState;
-  presentation: BrowserTabOverviewItemPresentation;
-  index: number;
+interface BrowserTabsHomeCardSlot {
+  key: string;
+  delayMs: number;
 }
+
+interface BrowserTabsHomeCardEntry {
+  cards: Record<string, BrowserTabsHomeCardSlot>;
+  distance: number;
+}
+
+const HOME_CARD_ENTRY_RESET: AnimateParam = { duration: 0, delay: 0, curve: Curve.Linear };
 
 interface BrowserTabsFloatingContentPadding {
   top: number;
@@ -178,8 +189,9 @@ export struct BrowserTabsFloatingOverlay {
 
   @Watch('handleTabsChanged')
   @Prop tabs: BrowserTabState[] = [];
-  @Watch('refreshDeckPresentation')
+  @Watch('handleCardContentChanged')
   @Prop previewStates: BrowserTabPreviewState[] = [];
+  @Watch('handleActiveTabChanged')
   @Prop activeTabId: string = '';
   @Watch('syncSelectedSectionFromProps')
   @Prop activeSection: BrowserTabsOverviewSection = 'tabs';
@@ -196,6 +208,7 @@ export struct BrowserTabsFloatingOverlay {
   @Prop viewportTop: number = 0;
   @Prop viewportWidth: number = 390;
   @Prop viewportHeight: number = 844;
+  @Watch('refreshGridSlots')
   @Prop topSafeInsetVp: number = 0;
   @Prop bottomChromeLiftVp: number = 0;
   @Prop backdropBlurRadius: number = 0;
@@ -205,7 +218,7 @@ export struct BrowserTabsFloatingOverlay {
   @Prop homeExitProgress: number = 0;
   @Watch('handleDeckInteractionChanged')
   @Prop exiting: boolean = false;
-  @Watch('refreshDeckPresentation')
+  @Watch('handleCardContentChanged')
   @Prop blurPrivateTabPreviews: boolean = true;
   @Prop panelPageBackgroundColor: ResourceColor | undefined = undefined;
   @Prop panelSecondaryTextColor: ResourceColor | undefined = undefined;
@@ -233,6 +246,10 @@ export struct BrowserTabsFloatingOverlay {
       layoutStyle: 'grid'
     });
   @State private entryProgress: number = 0;
+  // Only the transforms observe the phase. Keeping the snapshot out of @State prevents
+  // a phase change from re-keying an entire ForEach when hundreds of tabs are open.
+  private homeCardEntry: BrowserTabsHomeCardEntry | undefined = undefined;
+  @State private homeCardEntryPhase: 'idle' | 'positioned' | 'launched' = 'idle';
   @State private listEntrySnapshotOpacity: number = 1;
   @State private listEntryChromeOpacity: number = 1;
   @State private listEntryFrameOpacity: number = 1;
@@ -245,10 +262,9 @@ export struct BrowserTabsFloatingOverlay {
   private listEntrySnapshotReleaseTimer: number = 0;
   @State private removalState: BrowserTabsOverviewLocalRemovalState =
     new BrowserTabsOverviewShadowViewModel().buildInitialLocalRemovalState();
-  @State private lateMountEntryAnimationEnabled: boolean = false;
   @State private entryDisplacementProgress: number = 1;
   @State private closeAllExitActive: boolean = false;
-  @Watch('refreshDeckPresentation')
+  @Watch('handleCardContentChanged')
   @State private siteIconStates: SiteIconListRenderState[] = [];
   @State private chromeMounted: boolean = false;
   @State private segmentGuidePending: boolean = false;
@@ -263,8 +279,11 @@ export struct BrowserTabsFloatingOverlay {
    * to whole cards would make the whole deck jump each time the finger crossed a midpoint.
    */
   @State private horizontalDeckPosition: number = 0;
+  // The card transforms need subpixel motion. The collection only changes at slot boundaries.
+  @State private deckWindowIndex: number = 0;
   @State private deckItems: BrowserTabsFloatingItem[] = [];
-  @State private deckSwipeTabId: string = '';  @State private deckDismissGhostTabId: string = '';
+  @State private deckSwipeTabId: string = '';
+  @State private deckDismissGhostTabId: string = '';
   /**
    * Each card's slot in the deck, keyed by tab id.
    *
@@ -278,8 +297,7 @@ export struct BrowserTabsFloatingOverlay {
   private scroller: Scroller = new Scroller();
   @State private headerBlurRadius: number = 0;
   private bottomScrollTimer: number = 0;
-  private entryAnimationTimer: number = 0;
-  private lateMountEntryAnimationTimer: number = 0;
+  private entryAnimationVersion: number = 0;
   private closeAllCommitTimer: number = 0;
   private entryTargetReadyTimer: number = 0;
   private chromeMountTimer: number = 0;
@@ -297,14 +315,6 @@ export struct BrowserTabsFloatingOverlay {
    * the covered-tab id clears.
    */
   private entryMorphPreviewLatchedTabId: string = '';
-  /**
-   * True only for the cold open, whose cards are mounted as the grid is first built and can
-   * fly in as they appear. A resident re-open reuses an already-built grid, so it enters
-   * plainly: neither the coordinated fly-in nor a per-card mount fly-in runs there. Letting
-   * either run on an already-laid-out grid made cards jump back from off-screen and settle,
-   * which read as a jitter.
-   */
-  private isFirstOpenInFlight: boolean = true;
   private handledCloseAllRequestVersion: number = 0;
   private entryTargetPreparationState: BrowserTabsFloatingEntryTargetPreparationState =
     new BrowserTabsFloatingEntryTargetCoordinator().buildIdleState();
@@ -319,6 +329,8 @@ export struct BrowserTabsFloatingOverlay {
     new BrowserTabsOverviewStyleEntryPolicy();
   private stackLayoutPolicy: BrowserTabsOverviewStackLayoutPolicy =
     new BrowserTabsOverviewStackLayoutPolicy();
+  private collection?: BrowserTabsOverviewCollection;
+  private readonly scrollItems: BrowserTabsOverviewDataSource = new BrowserTabsOverviewDataSource();
   private deckMotion: BrowserTabsOverviewStackMotion = new BrowserTabsOverviewStackMotion();
   private deckDragActive: boolean = false;
   /**
@@ -341,15 +353,6 @@ export struct BrowserTabsFloatingOverlay {
    * window measured late.
    */
   private deckPositionSeeded: boolean = false;
-  private deckMetricsCacheKey: string = '';
-  private deckMetricsCache: BrowserTabsOverviewStackCardMetrics[] = [];
-  /**
-   * Identity of the current item list, refreshed only when the list is rebuilt.
-   *
-   * The memo below caches metrics by card slot, so the key has to change when a card leaves or
-   * shifts: two decks of the same length can hold different tabs at the same slot.
-   */
-  private deckItemsSignature: string = '';
   /** Order of the recorded slots, so an unchanged list does not replace the map every frame. */
   private deckSlotSignature: string = '';
   private selectionDisplacementCoordinator: BrowserTabsOverviewSelectionDisplacementCoordinator =
@@ -358,6 +361,7 @@ export struct BrowserTabsFloatingOverlay {
     new BrowserTabsFloatingEntryTargetCoordinator();
   private bottomChromeViewModel: BrowserTabsOverviewBottomChromeViewModel =
     new BrowserTabsOverviewBottomChromeViewModel();
+  resolveStackTabs: (tabs: BrowserTabState[]) => BrowserTabState[] = (tabs: BrowserTabState[]) => tabs;
   onDismiss: () => void = () => {};
   onCreateTab: () => void = () => {};
   onRequestCloseAll: () => void = () => {};
@@ -413,9 +417,6 @@ export struct BrowserTabsFloatingOverlay {
   }
 
   private handleOpenRequested(): void {
-    // A resident re-open reuses the built grid, so it enters plainly: no coordinated
-    // fly-in and no per-card mount fly-in.
-    this.isFirstOpenInFlight = false;
     this.initializeForOpen();
   }
 
@@ -430,15 +431,17 @@ export struct BrowserTabsFloatingOverlay {
     this.deckPositionSeeded = false;
     this.selectedSection = this.activeSection;
     this.entryReturnTabId = this.activeTabId.trim();
+    this.collection = undefined;
     // A close-all leaves this latched true. It used to be cleared by the remount;
     // a resident overlay must clear it here or every later open stays non-interactive.
     this.closeAllExitActive = false;
     this.segmentGuideStep = 0;
     void this.refreshSegmentGuidePending();
     this.syncLayoutState();
-    // A cold open starts at 0 so its freshly mounted cards fly in; a resident re-open starts
-    // settled so an already-built grid enters plainly instead of jumping back and settling.
-    this.entryProgress = this.isFirstOpenInFlight ? this.resolveEntryInitialProgress() : 1;
+    // Reset outside animateTo, before the resident gallery becomes visible. Resolve the
+    // home/web mode at render time so a previous open's props cannot skip the first frame.
+    this.resetHomeCardEntry();
+    this.entryProgress = this.prefersReducedMotion() ? 1 : 0;
     this.entryDisplacementTargetId = this.entryDisplacementTabId.trim();
     this.entryDisplacementProgress = this.resolveEntryDisplacementInitialProgress();
     this.entryTargetPreparationState =
@@ -446,14 +449,12 @@ export struct BrowserTabsFloatingOverlay {
     this.resetEntryTargetPreparation();
     this.beginEntryTargetPreparationIfNeeded();
     this.removalState = this.shadowViewModel.buildInitialLocalRemovalState();
-    this.ensureDeckPositionForCurrentSection();
+    this.prepareOverviewItems();
     this.syncEntryDisplacementFromProps();
     this.armListEntryCrossfade();
     this.prepareBottomEntryAnimation();
     this.refreshBottomChromeCounts();
-    // Resolve identity icons before the grid is first built. The grid is keyed by tab
-    // id, so a later @State update would not repaint already-built cards and every
-    // favicon would stay on its letter fallback.
+    // Publish in-memory favicons together before the first visible rows mount.
     this.syncSiteIcons();
   }
 
@@ -463,8 +464,7 @@ export struct BrowserTabsFloatingOverlay {
     this.clearDeckDismissCommitTimer();
     this.stopDeckMotion();
     this.clearBottomScrollTimer();
-    this.clearEntryAnimationTimer();
-    this.clearLateMountEntryAnimationTimer();
+    this.entryAnimationVersion += 1;
     this.clearCloseAllCommitTimer();
     this.clearEntryTargetReadyTimer();
     this.finishListEntryCrossfade();
@@ -473,6 +473,7 @@ export struct BrowserTabsFloatingOverlay {
       clearTimeout(this.chromeMountTimer);
       this.chromeMountTimer = 0;
     }
+    this.collection = undefined;
     this.overlayViewModel.disposeIdentityIcons();
   }
 
@@ -753,7 +754,16 @@ export struct BrowserTabsFloatingOverlay {
       this.buildEmptyDismissLayer()
     }
 
-    this.buildCardsLayer()
+    // Hide the resident gallery's previous scroll position until the new anchor is ready.
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.buildCardsLayer()
+    }
+    .width('100%')
+    .height('100%')
+    .clip(true)
+    .opacity(this.resolveEntryProgress() < 1 && this.homeCardEntryPhase === 'idle' ? 0 : 1)
+    .hitTestBehavior(HitTestMode.Transparent)
+    .zIndex(FLOATING_TABS_CARDS_Z_INDEX)
   }
 
   /**
@@ -817,23 +827,23 @@ export struct BrowserTabsFloatingOverlay {
   @Builder
   private buildGridCardsLayer() {
     Grid(this.scroller) {
-      ForEach(this.resolveVisibleItems(), (item: BrowserTabsFloatingItem) => {
+      LazyForEach(this.scrollItems, (item: BrowserTabsOverviewGridSlot) => {
         GridItem() {
-          this.buildCard(item)
+          if (typeof item === 'string') {
+            this.buildBlankGridItem()
+          } else {
+            this.buildCard(item)
+          }
         }
         .height(this.layoutState.itemHeight)
-      }, (item: BrowserTabsFloatingItem) => this.resolveCardIdentityKey(item))
-
-      ForEach(this.buildBlankSlotKeys(), (_key: string) => {
-        this.buildBlankGridItem()
-      }, (key: string) => key)
+      }, (item: BrowserTabsOverviewGridSlot) => typeof item === 'string' ? item : this.resolveCardIdentityKey(item))
     }
     .width('100%')
     .height('100%')
     .columnsTemplate(this.layoutState.columnsTemplate)
     .columnsGap(FLOATING_TABS_GRID_GAP)
     .rowsGap(FLOATING_TABS_GRID_GAP)
-    .cachedCount(8)
+    .cachedCount(1)
     .padding({
       left: FLOATING_TABS_HORIZONTAL_PADDING,
       right: FLOATING_TABS_HORIZONTAL_PADDING,
@@ -865,7 +875,7 @@ export struct BrowserTabsFloatingOverlay {
       space: this.layoutState.gridGap,
       scroller: this.scroller
     }) {
-      ForEach(this.resolveVisibleItems(), (item: BrowserTabsFloatingItem) => {
+      LazyForEach(this.scrollItems, (item: BrowserTabsFloatingItem) => {
         ListItem() {
           Stack({ alignContent: Alignment.Center }) {
             this.buildCard(item)
@@ -890,7 +900,7 @@ export struct BrowserTabsFloatingOverlay {
     .scrollSnapAlign(ScrollSnapAlign.CENTER)
     .contentStartOffset(this.resolveHorizontalEdgeInset(true))
     .contentEndOffset(this.resolveHorizontalEdgeInset(false))
-    .cachedCount(8)
+    .cachedCount(2)
     .padding({
       left: FLOATING_TABS_HORIZONTAL_PADDING,
       right: FLOATING_TABS_HORIZONTAL_PADDING
@@ -1014,18 +1024,15 @@ export struct BrowserTabsFloatingOverlay {
 
   @Builder
   private buildBlankGridItem() {
-    GridItem() {
-      Stack()
-        .width('100%')
-        .height('100%')
-        .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
-        .onClick(() => {
-          if (this.interactionEnabled && !this.closeAllExitActive) {
-            this.onDismiss();
-          }
-        })
-    }
-    .height(this.layoutState.itemHeight)
+    Stack()
+      .width('100%')
+      .height('100%')
+      .backgroundColor($r('sys.color.ohos_id_color_background_transparent'))
+      .onClick(() => {
+        if (this.interactionEnabled && !this.closeAllExitActive) {
+          this.onDismiss();
+        }
+      })
   }
 
   /**
@@ -1049,21 +1056,20 @@ export struct BrowserTabsFloatingOverlay {
       space: this.layoutState.gridGap,
       scroller: this.scroller
     }) {
-      ForEach(this.resolveListItems(), (item: BrowserTabsFloatingItem, index: number) => {
+      LazyForEach(this.scrollItems, (item: BrowserTabsFloatingItem) => {
         ListItem() {
           BrowserTabOverviewListRow({
-            tab: item.tab,
-            presentation: item.presentation,
-            active: item.tab.id === this.activeTabId,
+            tabId: item.id,
+            presentation: this.resolveItemPresentation(item),
+            active: item.id === this.activeTabId,
             rowEnabled: this.interactionEnabled && !this.exiting && !this.closeAllExitActive &&
               !this.isSelectionDisplacementActive() && !this.isEntryDisplacementActive() &&
-              !this.isMorphCoveredTab(item.tab.id),
+              !this.isMorphCoveredTab(item.id),
             rowHeight: this.layoutState.itemHeight,
             rowTranslateX: this.resolveCardTranslateX(item),
             rowOpacity: this.resolveCardOpacity(item),
             motionDurationMs: this.resolveCardMotionDurationMs(),
             motionCurve: this.resolveCardMotionCurve(),
-            motionDelayMs: this.resolveCardMotionDelayMs(item.index),
             onSelect: (tabId: string, rect?: BrowserTabOverviewCardSelectRect) => {
               this.selectOverviewTab(tabId, rect);
             },
@@ -1073,20 +1079,23 @@ export struct BrowserTabsFloatingOverlay {
             onPreviewRectChange: (tabId: string, left: number, top: number, width: number, height: number) => {
               this.handlePreviewRectChange(tabId, left, top, width, height);
             },
-            contentOpacity: this.resolveListRowContentOpacity(item.tab.id),
-            frameOpacity: this.resolveListRowFrameOpacity(item.tab.id),
-            frameScale: this.resolveListRowFrameScale(item.tab.id)
+            contentOpacity: this.resolveListRowContentOpacity(item.id),
+            frameOpacity: this.resolveListRowFrameOpacity(item.id),
+            frameScale: this.resolveListRowFrameScale(item.id)
           })
         }
+        .translate({ x: this.resolveHomeCardsEntryOffsetX(item.id) })
+        .scale({ x: this.resolveHomeCardsEntryScale(item.id), y: this.resolveHomeCardsEntryScale(item.id) })
+        .animation(this.resolveHomeCardAnimation(item.id))
         .width('100%')
         .height(this.layoutState.itemHeight)
-        .margin({ top: index === 0 ? this.resolveListStackMetrics().spacer : 0 })
+        .margin({ top: this.resolveListItemIndex(item.id) === 0 ? this.resolveListStackMetrics().spacer : 0 })
         .clip(false)
       }, (item: BrowserTabsFloatingItem) => this.resolveCardIdentityKey(item))
     }
     .width('100%')
     .height('100%')
-    .cachedCount(8)
+    .cachedCount(4)
     .padding({
       left: FLOATING_TABS_HORIZONTAL_PADDING,
       right: FLOATING_TABS_HORIZONTAL_PADDING
@@ -1105,12 +1114,23 @@ export struct BrowserTabsFloatingOverlay {
     .zIndex(FLOATING_TABS_CARDS_Z_INDEX)
   }
 
+  private resolveItemPresentation(item: BrowserTabsFloatingItem): BrowserTabOverviewItemPresentation {
+    // Keyed nodes retain their original item across icon and preview updates.
+    if (this.isStackLayout()) {
+      const current = this.deckItems[this.deckSlotIndexById[item.id]];
+      return current?.id === item.id ? current.presentation : item.presentation;
+    }
+    const collection = this.resolveCollection();
+    const index = collection.indexOf(item.id);
+    return index < 0 ? item.presentation : collection.items[index].presentation;
+  }
+
   private resolveCardSnapshotImageUri(item: BrowserTabsFloatingItem): string {
-    const previewUri = item.presentation.preview.sharedSnapshotImageUri.trim();
+    const previewUri = this.resolveItemPresentation(item).preview.sharedSnapshotImageUri.trim();
     if (previewUri.length > 0) {
       return previewUri;
     }
-    return sharedBrowserTabsOverviewThumbnailStore.getThumbnail(item.tab.id)?.imageUri?.trim() ?? '';
+    return sharedBrowserTabsOverviewThumbnailStore.getThumbnail(item.id)?.imageUri?.trim() ?? '';
   }
 
   private resolveCardSnapshotPixelMap(_item: BrowserTabsFloatingItem): image.PixelMap | undefined {
@@ -1119,9 +1139,23 @@ export struct BrowserTabsFloatingOverlay {
 
   @Builder
   private buildCard(item: BrowserTabsFloatingItem) {
+    // Keep the entry spring independent of the deck, swipe and shared-snapshot transforms.
+    Stack() {
+      this.buildCardContent(item)
+    }
+    .translate({ x: this.resolveHomeCardsEntryOffsetX(item.id) })
+    .scale({ x: this.resolveHomeCardsEntryScale(item.id), y: this.resolveHomeCardsEntryScale(item.id) })
+    .animation(this.resolveHomeCardAnimation(item.id))
+    .width(this.layoutState.cardWidth)
+    .height(this.layoutState.itemHeight)
+  }
+
+  @Builder
+  private buildCardContent(item: BrowserTabsFloatingItem) {
     BrowserTabOverviewItem({
-      tab: item.tab,
-      presentation: item.presentation,
+      tabId: item.id,
+      syncSnapshotLoad: !this.isStackLayout() || item.id === this.activeTabId,
+      presentation: this.resolveItemPresentation(item),
       snapshotImageUri: this.resolveCardSnapshotImageUri(item),
       snapshotPixelMap: this.resolveCardSnapshotPixelMap(item),
       snapshotAspectFitEnabled: false,
@@ -1141,19 +1175,13 @@ export struct BrowserTabsFloatingOverlay {
       previewCardOpacity: 1,
       snapshotImageOpacity: 1,
       decorationOpacity: 1,
-      coveredByMorph: this.shouldHideCardSurfaceUnderMorph(item.tab.id),
+      coveredByMorph: this.shouldHideCardSurfaceUnderMorph(item.id),
       tabEnabled: this.interactionEnabled && !this.exiting && !this.closeAllExitActive &&
         !this.isSelectionDisplacementActive() && !this.isEntryDisplacementActive() &&
-        !this.isMorphCoveredTab(item.tab.id),
+        !this.isMorphCoveredTab(item.id),
       trackPreviewRectChanges: true,
       motionDurationMs: this.resolveCardMotionDurationMs(),
       motionCurve: this.resolveCardMotionCurve(),
-      motionDelayMs: this.resolveCardMotionDelayMs(this.resolveDeckIndex(item)),
-      entryMountAnimationEnabled: this.shouldRunLateMountEntryAnimation(item),
-      entryMountOffsetX: this.resolveLateMountEntryOffsetX(item),
-      entryMountDurationMs: this.animationViewModel.getFloatingCardEntryDurationMs(),
-      entryMountCurve: this.animationViewModel.getFloatingCardEntryCurve(),
-      entryMountDelayMs: this.resolveCardMotionDelayMs(this.resolveDeckIndex(item)),
       swipeDismissThreshold: this.resolveSwipeDismissThreshold(),
       swipeFlyoutOffset: this.usesUpwardCardDismiss() ? this.resolveRootHeight() : this.resolveRootWidth(),
       swipeDismissMode: this.usesUpwardCardDismiss() ? 'upward' : 'horizontal',
@@ -1206,27 +1234,31 @@ export struct BrowserTabsFloatingOverlay {
   }
 
   private startEntryAnimation(): void {
-    this.clearEntryAnimationTimer();
-    if (!this.sideEntryAnimationEnabled) {
-      this.entryProgress = 1;
+    if (this.resolveEntryProgress() >= 1) {
       return;
     }
-    this.entryAnimationTimer = setTimeout(() => {
-      this.entryAnimationTimer = 0;
-      if (this.exiting) {
+    const version = this.entryAnimationVersion;
+    // Commit the scroll and the initial card transforms before starting the native springs.
+    this.getUIContext().postFrameCallback(new BrowserTabsStackFrameCallback(() => {
+      if (version !== this.entryAnimationVersion || this.exiting || this.homeExitProgress > 0 || this.closeAllExitActive ||
+        !this.sideEntryAnimationEnabled) {
         return;
       }
-      this.startLateMountEntryAnimationWindow();
-      animateTo({
-        duration: this.animationViewModel.getFloatingCardEntryDurationMs(),
-        curve: this.animationViewModel.getFloatingCardEntryCurve()
+      this.getUIContext().animateTo({
+        curve: this.animationViewModel.getHomeEntrySideCardCurve(),
+        expectedFrameRateRange: { min: 60, max: 120, expected: 120 }
       }, () => {
         this.entryProgress = 1;
       });
-    }, FLOATING_TABS_ENTRY_START_DELAY_MS);
+      // Let animateTo flush the starting position before switching the card transforms.
+      if (this.homeCardEntry !== undefined) {
+        this.homeCardEntryPhase = 'launched';
+      }
+    }));
   }
 
   private prepareBottomEntryAnimation(): void {
+    this.entryAnimationVersion += 1;
     this.clearBottomScrollTimer();
     this.bottomScrollTimer = setTimeout(() => {
       this.bottomScrollTimer = 0;
@@ -1283,7 +1315,7 @@ export struct BrowserTabsFloatingOverlay {
     if (this.isStackLayout()) {
       this.seedDeckPosition(targetIndex);
     } else if (this.isListLayout()) {
-      this.scrollListToBottomAnchor(targetTabId);
+      this.scroller.scrollToIndex(targetIndex, false, ScrollAlign.END);
     } else {
       this.scroller.scrollToIndex(targetIndex, false, ScrollAlign.CENTER);
     }
@@ -1291,33 +1323,72 @@ export struct BrowserTabsFloatingOverlay {
   }
 
   private scrollToBottomForEntry(): void {
-    const lastItemIndex = this.resolveVisibleItems().length - 1;
+    const items = this.isStackLayout() ? this.deckItems : this.resolveVisibleItems();
+    const lastItemIndex = items.length - 1;
     if (lastItemIndex < 0) {
       return;
     }
-    if (this.isStackLayout()) {
-      // The deck has no scroll position to restore, so opening on a tab means placing the deck on
-      // that tab. When the active tab is not in the selected section there is nothing to centre
-      // on, and the last card is the honest default.
+    let focus = lastItemIndex;
+    if (this.isStackLayout() || this.isHorizontalCardsLayout()) {
       const activeTabIndex = this.resolveDisplacementTargetIndex(this.activeTabId);
-      this.seedDeckPosition(activeTabIndex >= 0 ? activeTabIndex : lastItemIndex);
-      return;
-    }
-    if (this.isListLayout()) {
-      const items = this.resolveListItems();
-      if (items.length > 0) {
-        this.scrollListToBottomAnchor(items[items.length - 1].tab.id);
+      focus = activeTabIndex >= 0 ? activeTabIndex : lastItemIndex;
+      if (this.isStackLayout()) {
+        this.seedDeckPosition(focus);
+      } else {
+        this.scroller.scrollToIndex(focus, false, activeTabIndex >= 0 ? ScrollAlign.CENTER : ScrollAlign.END);
       }
-      return;
+    } else {
+      // Jump directly to the destination. Scrolling by a pixel offset can
+      // require measuring every intermediate row in a lazy list.
+      this.scroller.scrollToIndex(lastItemIndex, false, ScrollAlign.END);
     }
-    if (this.isHorizontalCardsLayout()) {
-      // The strip centres the active tab; without one the last card is the honest default.
-      const activeTabIndex = this.resolveDisplacementTargetIndex(this.activeTabId);
-      this.scroller.scrollToIndex(activeTabIndex >= 0 ? activeTabIndex : lastItemIndex, false,
-        activeTabIndex >= 0 ? ScrollAlign.CENTER : ScrollAlign.END);
-      return;
+    if (this.resolveEntryProgress() < 1) {
+      this.homeCardEntry = this.buildHomeCardEntry(items, focus);
+      this.homeCardEntryPhase = 'positioned';
     }
-    this.scroller.scrollToIndex(lastItemIndex, false, ScrollAlign.END);
+  }
+
+  // Freeze only the slots intersecting the initial viewport. Cached neighbours and tabs
+  // reached by scrolling later never get a spring, a delay or a per-card timer.
+  private buildHomeCardEntry(items: BrowserTabsFloatingItem[], focus: number): BrowserTabsHomeCardEntry {
+    const width = this.resolveRootWidth();
+    let distance = width;
+    const ordered: BrowserTabsFloatingItem[] = [];
+    if (this.isStackLayout() || this.isHorizontalCardsLayout()) {
+      const cardWidth = this.layoutState.cardWidth;
+      const stride = Math.max(1, cardWidth + this.layoutState.gridGap);
+      const radius = Math.max(0, Math.ceil((width + cardWidth) / (2 * stride)) - 1);
+      const candidates = this.isStackLayout() ? this.resolveDeckItems() :
+        items.slice(Math.max(0, focus - radius), focus + radius + 1);
+      for (let index = candidates.length - 1; index >= 0; index--) {
+        const item = candidates[index];
+        const metrics = this.isStackLayout() ? this.resolveDeckMetrics(item) : undefined;
+        const offset = metrics?.offsetX ?? (item.index - focus) * stride;
+        const scale = metrics?.scale ?? 1;
+        const reach = (width + cardWidth * scale) / 2;
+        if ((metrics?.opacity ?? 1) <= 0 || Math.abs(offset) >= reach) {
+          continue;
+        }
+        // A right-hand peek starts fully outside the left edge, even in a scaled deck slot.
+        distance = Math.max(distance, (reach + offset) / scale);
+        ordered.push(item);
+      }
+    } else {
+      const order = this.animationViewModel.resolveHomeGridEntryOrder(items.length,
+        this.layoutState.columnCount, this.resolveVisibleRowCount(true));
+      for (const index of order) {
+        ordered.push(items[index]);
+      }
+    }
+    const cards: Record<string, BrowserTabsHomeCardSlot> = {};
+    for (let rank = 0; rank < ordered.length; rank++) {
+      const item = ordered[rank];
+      cards[item.id] = {
+        key: this.buildCardIdentityKey(item),
+        delayMs: this.animationViewModel.resolveHomeCardEntryDelayMs(rank, ordered.length)
+      };
+    }
+    return { cards: cards, distance: distance };
   }
 
   private clearBottomScrollTimer(): void {
@@ -1327,35 +1398,11 @@ export struct BrowserTabsFloatingOverlay {
     }
   }
 
-  private clearEntryAnimationTimer(): void {
-    if (this.entryAnimationTimer !== 0) {
-      clearTimeout(this.entryAnimationTimer);
-      this.entryAnimationTimer = 0;
-    }
-  }
-
   private clearEntryTargetReadyTimer(): void {
     if (this.entryTargetReadyTimer !== 0) {
       clearTimeout(this.entryTargetReadyTimer);
       this.entryTargetReadyTimer = 0;
     }
-  }
-
-  private startLateMountEntryAnimationWindow(): void {
-    this.clearLateMountEntryAnimationTimer();
-    this.lateMountEntryAnimationEnabled = true;
-    this.lateMountEntryAnimationTimer = setTimeout(() => {
-      this.lateMountEntryAnimationTimer = 0;
-      this.lateMountEntryAnimationEnabled = false;
-    }, this.resolveLateMountEntryAnimationWindowMs());
-  }
-
-  private clearLateMountEntryAnimationTimer(): void {
-    if (this.lateMountEntryAnimationTimer !== 0) {
-      clearTimeout(this.lateMountEntryAnimationTimer);
-      this.lateMountEntryAnimationTimer = 0;
-    }
-    this.lateMountEntryAnimationEnabled = false;
   }
 
   private syncEntryDisplacementFromProps(): void {
@@ -1648,11 +1695,11 @@ export struct BrowserTabsFloatingOverlay {
     this.deckPositionSeeded = false;
     this.selectedSection = section;
     this.syncSiteIcons();
-    this.clearEntryAnimationTimer();
-    this.clearLateMountEntryAnimationTimer();
+    this.entryAnimationVersion += 1;
+    this.resetHomeCardEntry();
     this.entryProgress = 1;
     this.removalState = this.shadowViewModel.buildInitialLocalRemovalState();
-    this.refreshDeckPresentation();
+    this.refreshOverviewItems();
     this.positionCardsForCurrentSection();
     this.prepareSectionSwitchPosition();
     this.refreshBottomChromeCounts();
@@ -1693,6 +1740,7 @@ export struct BrowserTabsFloatingOverlay {
       curve: this.animationViewModel.getFloatingCardEntryCurve()
     }, () => {
       this.removalState = this.shadowViewModel.markLocalRemoval(this.removalState, tabId);
+      this.refreshOverviewItems();
     });
     this.refreshBottomChromeCounts();
     this.onCloseTab(tabId);
@@ -1709,8 +1757,7 @@ export struct BrowserTabsFloatingOverlay {
     }
     this.stopDeckMotion();
     this.handledCloseAllRequestVersion = requestVersion;
-    const tabIds = this.resolveSelectedSectionVisibleTabIds();
-    if (tabIds.length <= 0) {
+    if (this.countSectionItems() === 0) {
       this.onCloseAllAnimationFinished();
       return;
     }
@@ -1729,18 +1776,6 @@ export struct BrowserTabsFloatingOverlay {
     });
   }
 
-  private resolveSelectedSectionVisibleTabIds(): string[] {
-    const visibleTabs = this.sectionPolicy.resolveTabsForSection(this.tabs, this.selectedSection);
-    const tabIds: string[] = [];
-    for (let index = 0; index < visibleTabs.length; index += 1) {
-      const tabId = visibleTabs[index].id;
-      if (!this.isLocallyRemovedTab(tabId)) {
-        tabIds.push(tabId);
-      }
-    }
-    return tabIds;
-  }
-
   private isCrossDeviceSectionSelected(): boolean {
     return this.selectedSection === 'devices';
   }
@@ -1749,12 +1784,13 @@ export struct BrowserTabsFloatingOverlay {
     if (this.isCrossDeviceSectionSelected()) {
       return false;
     }
-    // The deck already holds its item list; rebuilding every presentation here would run on every
-    // animation frame, because `horizontalDeckPosition` is a `@State` the deck writes each frame.
-    if (this.isStackLayout()) {
-      return this.deckItems.length <= 0;
-    }
-    return this.resolveVisibleItems().length <= 0;
+    return this.countSectionItems() === 0;
+  }
+
+  private countSectionItems(): number {
+    // The deck owns its order during a dismissal. Scroll layouts use the same
+    // projection for empty state, list alignment and real (non-filler) counts.
+    return this.isStackLayout() ? this.deckItems.length : this.resolveCollection().items.length;
   }
 
   private shouldAllowEmptyDismiss(): boolean {
@@ -1780,40 +1816,45 @@ export struct BrowserTabsFloatingOverlay {
     this.closeAllCommitTimer = 0;
   }
 
-  private resolveVisibleItems(): BrowserTabsFloatingItem[] {
-    const previews = this.buildPreviewMap();
-    const visibleTabs = this.sectionPolicy.resolveTabsForSection(this.tabs, this.selectedSection);
-    const items: BrowserTabsFloatingItem[] = [];
-    for (let index = 0; index < visibleTabs.length; index += 1) {
-      const tab = visibleTabs[index];
-      if (this.isLocallyRemovedTab(tab.id)) {
-        continue;
-      }
-      items.push({
-        id: tab.id,
-        tab: tab,
-        presentation: this.overlayViewModel.buildItemPresentation(
-          tab,
-          previews[tab.id],
-          this.resolveSiteIconState(tab.id),
-          this.blurPrivateTabPreviews
-        ),
-        index: items.length
-      });
+  private resolveCollection(): BrowserTabsOverviewCollection {
+    // Read the reactive inputs even on a cache hit so every layout observes the same changes.
+    const input: BrowserTabsOverviewCollectionInput = {
+      tabs: this.tabs,
+      section: this.selectedSection,
+      layout: this.layoutState.layoutStyle,
+      activeTabId: this.activeTabId,
+      removed: this.removalState.locallyRemovedTabIds,
+      previews: this.previewStates,
+      icons: this.siteIconStates,
+      blurPrivate: this.blurPrivateTabPreviews,
+      openVersion: this.openRequestVersion
+    };
+    if (this.collection === undefined || !this.collection.matches(input)) {
+      this.collection = new BrowserTabsOverviewCollection(input, this.sectionPolicy,
+        this.overlayViewModel, this.resolveStackTabs);
     }
-    return items;
+    return this.collection;
+  }
+
+  private resolveVisibleItems(): BrowserTabsFloatingItem[] {
+    return this.resolveCollection().items;
+  }
+
+  private resolveCardIdentityKey(item: BrowserTabsFloatingItem): string {
+    // A thumbnail arriving mid-flight must not replace the moving node.
+    return this.homeCardEntry?.cards[item.id]?.key ?? this.buildCardIdentityKey(item);
   }
 
   // The persisted URI must not be part of the card key. It arrives as the shrink
   // finishes, and a key that changed from the live frame to that file destroyed the
   // card in the handoff frame. A new file reaches the existing card through the
   // thumbnail store instead of by rebuilding it.
-  private resolveCardIdentityKey(item: BrowserTabsFloatingItem): string {
-    const preview = item.presentation.preview;
-    const hasImage = preview.sharedSnapshotImageUri.trim().length > 0 ||
-      preview.sharedSnapshotPixelMap !== undefined ||
+  private buildCardIdentityKey(item: BrowserTabsFloatingItem): string {
+    // A key never requires the full title, favicon or preview presentation.
+    const kind = item.previewKind;
+    const hasImage = kind === 'snapshot' ||
       (sharedBrowserTabsOverviewThumbnailStore.getThumbnail(item.id)?.imageUri.trim().length ?? 0) > 0;
-    return `${item.id}|${preview.previewKind}|${hasImage ? 'image' : 'none'}`;
+    return `${item.id}|${kind}|${hasImage ? 'image' : 'none'}`;
   }
 
   private isLocallyRemovedTab(tabId: string): boolean {
@@ -1824,9 +1865,21 @@ export struct BrowserTabsFloatingOverlay {
     this.removalState = this.shadowViewModel.reconcileLocalRemovalState(this.removalState, this.tabs);
   }
 
+  private handleActiveTabChanged(): void {
+    if (this.isListLayout()) {
+      this.refreshOverviewItems();
+    }
+  }
+
+  private handleCardContentChanged(): void {
+    this.collection = undefined;
+    this.refreshOverviewItems();
+  }
+
   private handleTabsChanged(): void {
+    this.collection = undefined;
     this.syncLocalRemovalStateFromTabs();
-    this.refreshDeckPresentation();
+    this.refreshOverviewItems();
     this.syncSiteIcons();
     this.refreshBottomChromeCounts();
   }
@@ -1853,21 +1906,6 @@ export struct BrowserTabsFloatingOverlay {
       section: this.selectedSection,
       iconStates: this.siteIconStates
     };
-  }
-
-  private resolveSiteIconState(tabId: string): SiteIconListRenderState | undefined {
-    return this.overlayViewModel.resolveIdentityIconState(this.siteIconStates, tabId);
-  }
-
-  private buildPreviewMap(): Record<string, BrowserTabPreviewState | undefined> {
-    const previewByTabId: Record<string, BrowserTabPreviewState | undefined> = {};
-    for (const state of this.previewStates) {
-      if (state.tabId.trim().length <= 0) {
-        continue;
-      }
-      previewByTabId[state.tabId] = state;
-    }
-    return previewByTabId;
   }
 
   private handlePreviewRectChange(tabId: string, left: number, top: number, width: number, height: number): void {
@@ -1968,10 +2006,9 @@ export struct BrowserTabsFloatingOverlay {
     if (this.isListLayout()) {
       return this.buildListEntryTargetPreviewRect(targetTabId);
     }
-    const visibleTabIds = this.resolveVisibleTabIds();
     if (this.isHorizontalCardsLayout()) {
       // The strip centres one card per page, so the predicted landing rect is that card's own box.
-      if (visibleTabIds.indexOf(targetTabId) < 0) {
+      if (this.resolveCollection().indexOf(targetTabId) < 0) {
         return undefined;
       }
       const targetWidth = this.layoutState.cardWidth;
@@ -1992,11 +2029,10 @@ export struct BrowserTabsFloatingOverlay {
       };
     }
     if (this.isStackLayout()) {
-      if (visibleTabIds.indexOf(targetTabId) < 0) {
+      if (this.deckSlotIndexById[targetTabId] === undefined) {
         return undefined;
       }
-      // Same geometry that paints the focused card, including its 0.98 rest scale. The unscaled
-      // layout slot was ~2% larger, so the morph landed full-size and the real card then shrank.
+      // Use the same geometry as the card that receives the shrinking page.
       const deckRect = this.resolveDeckPreviewRect(targetTabId);
       if (deckRect !== undefined) {
         return deckRect;
@@ -2004,6 +2040,7 @@ export struct BrowserTabsFloatingOverlay {
       return this.buildDeckPreviewRect(this.stackLayoutPolicy.resolveCard(
         0, 0, 1, this.layoutState.cardWidth));
     }
+    const visibleTabIds = this.resolveCollection().ids;
     const columnCount = Math.max(1, Math.floor(this.layoutState.columnCount));
     const slotCount = visibleTabIds.length + this.resolveBlankSlotCount(columnCount, visibleTabIds.length);
     const rectInput: BrowserTabsFloatingEntryTargetRectInput = {
@@ -2035,6 +2072,12 @@ export struct BrowserTabsFloatingOverlay {
     };
   }
 
+  private refreshGridSlots(): void {
+    if (this.layoutState.layoutStyle === 'grid') {
+      this.refreshOverviewItems();
+    }
+  }
+
   private syncLayoutState(): void {
     const width = this.resolveRootWidth();
     const height = this.resolveRootHeight();
@@ -2049,32 +2092,29 @@ export struct BrowserTabsFloatingOverlay {
     // object forces another grid re-render, so keep the current object when the
     // resolved geometry is unchanged.
     if (isSameTabsOverviewLayoutState(this.layoutState, nextState)) {
+      // A taller viewport can reveal another row of empty tap targets even
+      // when the cells have already reached their size limit.
+      this.refreshGridSlots();
       return;
     }
     this.layoutState = nextState;
-    if (this.isStackLayout()) {
-      // The deck needs its own item list and a starting card as soon as the style is known.
-      this.ensureDeckPositionForCurrentSection();
-    } else {
+    if (!this.isStackLayout()) {
       this.deckPositionSeeded = false;
     }
+    this.prepareOverviewItems();
   }
 
   /**
-   * Build the deck's item list and, once per entry, place it on the tab the overlay opened for.
-   * Called from both `initializeForOpen` and `syncLayoutState`, because either can be the first to
-   * observe the horizontal style.
+   * Refresh the active layout on open and resize. Seed the deck only once
+   * so geometry changes during a swipe do not jump back to the entry tab.
    */
-  private ensureDeckPositionForCurrentSection(): void {
-    if (!this.isStackLayout()) {
-      return;
-    }
-    this.refreshDeckPresentation();
-    if (this.deckPositionSeeded || this.deckItems.length <= 0) {
+  private prepareOverviewItems(): void {
+    this.refreshOverviewItems();
+    if (!this.isStackLayout() || this.deckPositionSeeded || this.deckItems.length <= 0) {
       return;
     }
     const targetId = this.shouldPrepareEntryTarget() ? this.resolveEntryTargetTabId() : this.activeTabId;
-    const target = this.deckItems.findIndex((item: BrowserTabsFloatingItem): boolean => item.id === targetId);
+    const target = this.deckSlotIndexById[targetId] ?? -1;
     this.seedDeckPosition(target >= 0 ? target : Math.max(0, this.deckItems.length - 1));
   }
 
@@ -2102,23 +2142,16 @@ export struct BrowserTabsFloatingOverlay {
       return;
     }
     this.stopDeckMotion();
-    this.refreshDeckPresentation();
     this.positionCardsForCurrentSection();
     this.entryTargetPreparationState =
       this.entryTargetCoordinator.clearPreviewRectCache(this.entryTargetPreparationState);
-    this.clearBottomScrollTimer();
-    this.bottomScrollTimer = setTimeout(() => {
-      this.bottomScrollTimer = 0;
-      if (!this.exiting) {
-        // Re-enters the same entry-target-aware path instead of forcing the deck onto the active
-        // tab, which would drop an in-flight entry target.
-        this.positionCardsForCurrentSection();
-      }
-    }, FLOATING_TABS_BOTTOM_POSITION_DELAY_MS);
+    // A style arriving before the first layout must also resume the pending flight.
+    // After landing, this only positions the new layout.
+    this.prepareBottomEntryAnimation();
   }
 
   private resolveCardTranslateX(item: BrowserTabsFloatingItem): number {
-    if (this.isMorphCoveredTab(item.tab.id)) {
+    if (this.isMorphCoveredTab(item.id)) {
       return 0;
     }
     if (this.isSelectionDisplacementActive()) {
@@ -2131,21 +2164,17 @@ export struct BrowserTabsFloatingOverlay {
       return this.resolveEntryDisplacement(item).x * (1 - this.resolveEntryDisplacementProgress());
     }
     if (this.exiting || this.closeAllExitActive) {
-      return this.resolveLeftFlyOffsetX(this.resolveDeckIndex(item));
+      return this.resolveLeftFlyOffsetX(this.resolveDisplacementTargetIndex(item.id));
     }
     const homeExitProgress = this.resolveHomeExitProgress();
     if (homeExitProgress > 0) {
-      return this.resolveLeftFlyOffsetX(this.resolveDeckIndex(item)) * homeExitProgress;
+      return this.resolveLeftFlyOffsetX(this.resolveDisplacementTargetIndex(item.id)) * homeExitProgress;
     }
-    if (!this.sideEntryAnimationEnabled) {
-      return 0;
-    }
-    const progress = this.resolveSurfaceProgress();
-    return this.resolveLeftFlyOffsetX(this.resolveDeckIndex(item)) * (1 - progress);
+    return 0;
   }
 
   private resolveCardTranslateY(item: BrowserTabsFloatingItem): number {
-    if (this.isMorphCoveredTab(item.tab.id)) {
+    if (this.isMorphCoveredTab(item.id)) {
       return 0;
     }
     if (this.isSelectionDisplacementActive()) {
@@ -2164,7 +2193,7 @@ export struct BrowserTabsFloatingOverlay {
   }
 
   private resolveCardScale(item: BrowserTabsFloatingItem): number {
-    if (this.isMorphCoveredTab(item.tab.id)) {
+    if (this.isMorphCoveredTab(item.id)) {
       return 1;
     }
     if (this.isSelectionDisplacementActive()) {
@@ -2182,11 +2211,11 @@ export struct BrowserTabsFloatingOverlay {
     if (homeExitProgress > 0) {
       return 1 - (1 - 0.96) * homeExitProgress;
     }
-    return 0.98 + this.resolveSurfaceProgress() * 0.02;
+    return 1;
   }
 
   private resolveCardOpacity(item: BrowserTabsFloatingItem): number {
-    if (this.isMorphCoveredTab(item.tab.id)) {
+    if (this.isMorphCoveredTab(item.id)) {
       return 1;
     }
     return 1 - this.resolveHomeExitProgress();
@@ -2194,9 +2223,9 @@ export struct BrowserTabsFloatingOverlay {
 
   private resolveIdentityMotion(item: BrowserTabsFloatingItem): BrowserTabsOverviewIdentityMotionState {
     return this.animationViewModel.buildIdentityMotionState({
-      coveredByMorph: this.isMorphCoveredTab(item.tab.id),
+      coveredByMorph: this.isMorphCoveredTab(item.id),
       transitionMounted: this.entrySharedSnapshotMounted &&
-        this.entrySharedSnapshotState.tabId === item.tab.id,
+        this.entrySharedSnapshotState.tabId === item.id,
       direction: this.entrySharedSnapshotState.direction,
       progress: this.entrySharedSnapshotState.progress
     });
@@ -2221,11 +2250,7 @@ export struct BrowserTabsFloatingOverlay {
     if (this.resolveHomeExitProgress() > 0 && !this.exiting && !this.closeAllExitActive) {
       return this.animationViewModel.getHomeRevealExitDurationMs();
     }
-    if (!this.sideEntryAnimationEnabled && !this.exiting) {
-      return 0;
-    }
-    return (this.exiting || this.closeAllExitActive) ? FLOATING_TABS_EXIT_DURATION_MS :
-      this.animationViewModel.getFloatingCardEntryDurationMs();
+    return (this.exiting || this.closeAllExitActive) ? FLOATING_TABS_EXIT_DURATION_MS : 0;
   }
 
   private resolveCardMotionCurve(): Curve | string | ICurve {
@@ -2238,61 +2263,59 @@ export struct BrowserTabsFloatingOverlay {
     if (this.resolveHomeExitProgress() > 0 && !this.exiting && !this.closeAllExitActive) {
       return this.animationViewModel.getHomeRevealExitCurve();
     }
-    return (this.exiting || this.closeAllExitActive) ? this.animationViewModel.getFloatingCardExitCurve() :
-      this.animationViewModel.getFloatingCardEntryCurve();
+    return (this.exiting || this.closeAllExitActive) ? this.animationViewModel.getFloatingCardExitCurve() : Curve.Linear;
   }
 
-  private resolveCardMotionDelayMs(index: number): number {
-    if (this.isSelectionDisplacementActive()) {
-      return 0;
+  private prefersReducedMotion(): boolean {
+    try {
+      return accessibility.isAnimationReduceEnabledSync();
+    } catch (_) {
+      return false;
     }
-    if (this.isEntryDisplacementActive()) {
-      return 0;
-    }
-    if (this.exiting || this.closeAllExitActive) {
-      return 0;
-    }
-    if (this.resolveHomeExitProgress() > 0) {
-      return 0;
-    }
-    if (!this.sideEntryAnimationEnabled) {
-      return 0;
-    }
-    return this.animationViewModel.resolveFloatingCardDelayMs(index, this.layoutState.columnCount);
   }
 
-  private shouldRunLateMountEntryAnimation(item: BrowserTabsFloatingItem): boolean {
-    return this.isFirstOpenInFlight &&
-      this.lateMountEntryAnimationEnabled &&
-      this.sideEntryAnimationEnabled &&
-      !this.exiting &&
-      !this.closeAllExitActive &&
-      !this.isMorphCoveredTab(item.tab.id) &&
-      !this.isSelectionDisplacementActive();
+  private resolveEntryProgress(): number {
+    return this.sideEntryAnimationEnabled ? this.entryProgress : 1;
   }
 
-  private resolveLateMountEntryOffsetX(item: BrowserTabsFloatingItem): number {
-    if (!this.shouldRunLateMountEntryAnimation(item)) {
+  private resetHomeCardEntry(): void {
+    this.homeCardEntry = undefined;
+    this.homeCardEntryPhase = 'idle';
+  }
+
+  private resolveHomeCardsEntryOffsetX(tabId: string): number {
+    if (this.homeCardEntryPhase !== 'positioned' || this.homeCardEntry?.cards[tabId] === undefined) {
       return 0;
     }
-    return this.resolveLeftFlyOffsetX(this.resolveDeckIndex(item)) * this.resolveSurfaceProgress();
+    return -this.homeCardEntry.distance;
   }
 
-  private resolveLateMountEntryAnimationWindowMs(): number {
-    return this.animationViewModel.getFloatingCardEntryDurationMs() +
-      this.animationViewModel.getFloatingCardMaxDelayMs() +
-      160;
+  private resolveHomeCardsEntryScale(tabId: string): number {
+    return this.resolveHomeCardsEntryOffsetX(tabId) < 0 ? this.animationViewModel.resolveHomeCardsEntryScale(0) : 1;
+  }
+
+  private resolveHomeCardAnimation(tabId: string): AnimateParam {
+    const slot = this.homeCardEntry?.cards[tabId];
+    if (this.homeCardEntryPhase !== 'launched' || slot === undefined || this.exiting ||
+      this.homeExitProgress > 0 || this.closeAllExitActive || !this.sideEntryAnimationEnabled) {
+      return HOME_CARD_ENTRY_RESET;
+    }
+    return {
+      curve: this.animationViewModel.getHomeEntrySideCardCurve(),
+      delay: slot.delayMs,
+      expectedFrameRateRange: { min: 60, max: 120, expected: 120 }
+    };
   }
 
   private resolveSurfaceProgress(): number {
     if (this.exiting && this.isSelectionDisplacementActive()) {
-      return Math.max(0, Math.min(1, this.entryProgress));
+      return this.resolveEntryProgress();
     }
     if (this.exiting) {
       return 0;
     }
     const exitProgress = this.closeAllExitActive ? 0 : this.resolveHomeExitProgress();
-    return Math.max(0, Math.min(1, this.entryProgress)) * (1 - exitProgress);
+    return this.resolveEntryProgress() * (1 - exitProgress);
   }
 
   private resolveBottomChromeOpacity(): number {
@@ -2314,10 +2337,6 @@ export struct BrowserTabsFloatingOverlay {
       return 0;
     }
     return Math.max(0, Math.min(1, this.homeExitProgress));
-  }
-
-  private resolveEntryInitialProgress(): number {
-    return this.sideEntryAnimationEnabled ? 0 : 1;
   }
 
   private resolveEntryDisplacementInitialProgress(): number {
@@ -2445,14 +2464,8 @@ export struct BrowserTabsFloatingOverlay {
     if (coveredTabId.length <= 0) {
       return -1;
     }
-    for (let position = 0; position < this.deckItems.length; position += 1) {
-      const item: BrowserTabsFloatingItem = this.deckItems[position];
-      if (item.id === coveredTabId) {
-        // The live position, not `item.index`: a reused card keeps the index it was built with.
-        return position;
-      }
-    }
-    return -1;
+    // The covered page is normally last. Use its recorded slot on every animation frame.
+    return this.deckSlotIndexById[coveredTabId] ?? -1;
   }
 
   /** The deck slot's own layer: strictly above the covered card, strictly below its successor. */
@@ -2527,8 +2540,8 @@ export struct BrowserTabsFloatingOverlay {
 
   private resolveSelectionDisplacement(item: BrowserTabsFloatingItem): BrowserTabsOverviewSelectionDisplacement {
     return this.selectionDisplacementCoordinator.resolveForLayout(this.layoutState.layoutStyle, {
-      tabId: item.tab.id,
-      itemIndex: item.index,
+      tabId: item.id,
+      itemIndex: this.resolveDisplacementTargetIndex(item.id),
       selectedTabId: this.selectionDisplacementTabId,
       selectedIndex: this.resolveSelectionDisplacementIndex(),
       columnCount: this.resolveDisplacementColumnCount(),
@@ -2544,8 +2557,8 @@ export struct BrowserTabsFloatingOverlay {
 
   private resolveEntryDisplacement(item: BrowserTabsFloatingItem): BrowserTabsOverviewSelectionDisplacement {
     return this.selectionDisplacementCoordinator.resolveForLayout(this.layoutState.layoutStyle, {
-      tabId: item.tab.id,
-      itemIndex: item.index,
+      tabId: item.id,
+      itemIndex: this.resolveDisplacementTargetIndex(item.id),
       selectedTabId: this.entryDisplacementTabId,
       selectedIndex: this.resolveEntryDisplacementIndex(),
       columnCount: this.resolveDisplacementColumnCount(),
@@ -2575,22 +2588,11 @@ export struct BrowserTabsFloatingOverlay {
     if (targetTabId.length <= 0) {
       return -1;
     }
-    const items = this.resolveVisibleItems();
-    for (const item of items) {
-      if (item.tab.id === targetTabId) {
-        return item.index;
-      }
+    // The deferred web-entry scroll must land on the same slot as the initial deck seed.
+    if (this.isStackLayout()) {
+      return this.deckSlotIndexById[targetTabId] ?? -1;
     }
-    return -1;
-  }
-
-  private resolveVisibleTabIds(): string[] {
-    const items = this.resolveVisibleItems();
-    const ids: string[] = [];
-    for (const item of items) {
-      ids.push(item.tab.id);
-    }
-    return ids;
+    return this.resolveCollection().indexOf(targetTabId);
   }
 
   /**
@@ -2675,57 +2677,13 @@ export struct BrowserTabsFloatingOverlay {
     };
   }
 
-  /**
-   * Oldest activity at the top, the tab you just left at the bottom. Equal times keep the
-   * current tab below the others so the shrink still lands on the bottom row.
-   */
-  private resolveListItems(): BrowserTabsFloatingItem[] {
-    const source = this.resolveVisibleItems();
-    const ordered = source.slice();
-    const activeTabId = this.activeTabId;
-    ordered.sort((left: BrowserTabsFloatingItem, right: BrowserTabsFloatingItem): number => {
-      if (left.tab.lastActiveAt !== right.tab.lastActiveAt) {
-        return left.tab.lastActiveAt - right.tab.lastActiveAt;
-      }
-      if (left.tab.id === activeTabId) {
-        return 1;
-      }
-      if (right.tab.id === activeTabId) {
-        return -1;
-      }
-      return left.index - right.index;
-    });
-    const items: BrowserTabsFloatingItem[] = [];
-    for (let index = 0; index < ordered.length; index += 1) {
-      const item = ordered[index];
-      items.push({
-        id: item.id,
-        tab: item.tab,
-        presentation: item.presentation,
-        index: index
-      });
-    }
-    return items;
-  }
-
   private resolveListItemIndex(tabId: string): number {
-    const targetTabId = tabId.trim();
-    if (targetTabId.length <= 0) {
-      return -1;
-    }
-    const items = this.resolveListItems();
-    for (let index = 0; index < items.length; index += 1) {
-      if (items[index].tab.id === targetTabId) {
-        return index;
-      }
-    }
-    return -1;
+    return this.resolveCollection().indexOf(tabId.trim());
   }
 
-  private resolveListStackMetrics(): BrowserTabsListStackMetrics {
+  private resolveListStackMetrics(count: number = this.countSectionItems()): BrowserTabsListStackMetrics {
     const itemHeight = Math.max(1, this.layoutState.itemHeight);
     const gap = Math.max(0, this.layoutState.gridGap);
-    const count = this.resolveListItems().length;
     const contentTop = this.resolveContentTopPadding();
     const contentBottom = this.resolveContentBottomPadding();
     const viewportHeight = Math.max(1, this.resolveRootHeight() - contentTop - contentBottom);
@@ -2751,14 +2709,6 @@ export struct BrowserTabsFloatingOverlay {
     return Math.min(metrics.maxScroll, Math.max(0, itemBottom - metrics.viewportHeight));
   }
 
-  private scrollListToBottomAnchor(tabId: string): void {
-    this.scroller.scrollTo({
-      xOffset: 0,
-      yOffset: this.resolveListEntryScrollOffset(tabId),
-      animation: false
-    });
-  }
-
   /**
    * The inset that centres one strip card in the viewport. Every card has the same width, so the
    * first and the last card use the same inset the layout state already computed.
@@ -2768,7 +2718,9 @@ export struct BrowserTabsFloatingOverlay {
   }
 
   private resolveDeckItems(): BrowserTabsFloatingItem[] {
-    const range = this.stackLayoutPolicy.resolveVisibleRange(this.horizontalDeckPosition,
+    // A half-slot covers the union of the two adjacent integer positions. Keep the
+    // next edge card mounted at rest so changing direction does not churn the list.
+    const range = this.stackLayoutPolicy.resolveVisibleRange(this.deckWindowIndex + 0.5,
       this.deckItems.length, this.resolveRootWidth(), this.layoutState.cardWidth);
     return this.deckItems.slice(range.first, range.last + 1);
   }
@@ -2808,40 +2760,40 @@ export struct BrowserTabsFloatingOverlay {
   }
 
   private resolveDeckMetrics(item: BrowserTabsFloatingItem): BrowserTabsOverviewStackCardMetrics {
-    // `build()` reads the metrics several times per card per display frame. They are pure in the
-    // deck scalar, the recorded slots and the card width, so one memo table serves the whole frame.
-    const slot = this.resolveDeckIndex(item);
-    const key = `${this.horizontalDeckPosition}|${this.layoutState.cardWidth}|` +
-      `${this.deckItemsSignature}|${this.deckSlotSignature}`;
-    if (key !== this.deckMetricsCacheKey) {
-      this.deckMetricsCacheKey = key;
-      this.deckMetricsCache = [];
-    }
-    const cached = this.deckMetricsCache[slot];
-    if (cached !== undefined) {
-      return cached;
-    }
-    const metrics = this.stackLayoutPolicy.resolveCard(slot, this.horizontalDeckPosition,
+    return this.stackLayoutPolicy.resolveCachedCard(this.resolveDeckIndex(item), this.horizontalDeckPosition,
       this.deckItems.length, this.layoutState.cardWidth);
-    this.deckMetricsCache[slot] = metrics;
-    return metrics;
   }
 
-  // Presentation construction is driven by data changes, never by an animation frame. The item
-  // list is rebuilt only when the tab list itself changes; the per-frame cost is the metrics, and
-  // `build()` reads `deckItems` instead of rebuilding presentations.
-  private refreshDeckPresentation(): void {
-    if (!this.isStackLayout()) { return; }
-    const next = this.resolveVisibleItems();
-    const previousIds = this.deckItems.map((item: BrowserTabsFloatingItem): string => item.id);
-    const nextIds = next.map((item: BrowserTabsFloatingItem): string => item.id);
-    const listChanged = previousIds.join('|') !== nextIds.join('|');
+  // Scroll containers own their render windows. The custom deck has its own
+  // window because overlapping cards cannot be laid out by List or Grid.
+  private refreshOverviewItems(): void {
+    if (!this.isStackLayout()) {
+      if (this.deckItems.length > 0) {
+        this.deckItems = [];
+        this.deckSlotIndexById = {};
+        this.deckSlotSignature = '';
+      }
+      const items = this.resolveVisibleItems();
+      const columns = Math.max(1, Math.floor(this.layoutState.columnCount));
+      const blanks = this.layoutState.layoutStyle === 'grid' ? this.resolveBlankSlotCount(columns, items.length) : 0;
+      this.scrollItems.replace(items, blanks);
+      return;
+    }
+    if (this.scrollItems.totalCount() > 0) {
+      this.scrollItems.replace([]);
+    }
+    const collection = this.resolveCollection();
+    const next = collection.items;
+    const nextIds = collection.ids;
+    const listChanged = this.deckItems.length !== nextIds.length ||
+      this.deckItems.some((item: BrowserTabsFloatingItem, index: number): boolean => item.id !== nextIds[index]);
     if (listChanged) {
+      const previousIds = this.deckItems.map((item: BrowserTabsFloatingItem): string => item.id);
       const position = this.stackLayoutPolicy.reconcilePosition(
         this.horizontalDeckPosition, previousIds, nextIds);
       // A snapshot or icon update can land mid-drag; adopting the position keeps the finger
       // attached instead of cancelling the gesture. Overscroll is preserved on purpose.
-      this.horizontalDeckPosition = this.deckMotion.setPosition(position);
+      this.publishDeckPosition(this.deckMotion.setPosition(position));
       if (!this.deckMotion.isDragging()) {
         this.deckDragActive = false;
       }
@@ -2851,11 +2803,10 @@ export struct BrowserTabsFloatingOverlay {
       }
     }
     this.deckItems = next;
-    this.deckItemsSignature = nextIds.join('|');
     // A fill-in owns the recorded slots until it commits. A preview or an icon can land during those
     // few hundred milliseconds, and re-recording the list that still holds the closed card would put
     // every card back on its old slot halfway through the animation.
-    if (this.pendingDeckDismissTabId.length <= 0) {
+    if (listChanged && this.pendingDeckDismissTabId.length <= 0) {
       this.recordDeckSlots(next);
     }
     // A non-gesture state change must not leave the deck between two cards with no frame left.
@@ -2917,7 +2868,7 @@ export struct BrowserTabsFloatingOverlay {
       duration: FLOATING_TABS_REORDER_DURATION_MS,
       curve: this.animationViewModel.getFloatingCardEntryCurve()
     }, () => {
-      this.horizontalDeckPosition = position;
+      this.publishDeckPosition(position);
       this.deckSlotIndexById = slots;
       this.deckSlotSignature = slotSignature;
     });
@@ -2933,10 +2884,11 @@ export struct BrowserTabsFloatingOverlay {
    */
   private hasDeckSlotChange(previousIds: string[], nextIds: string[], position: number): boolean {
     const previousPosition = this.horizontalDeckPosition;
-    for (let index = 0; index < nextIds.length; index += 1) {
-      const previousIndex = previousIds.indexOf(nextIds[index]);
-      if (previousIndex < 0) {
-        continue;
+    // nextIds is previousIds minus exactly the dismissed card.
+    let previousIndex = 0;
+    for (let index = 0; index < nextIds.length; index += 1, previousIndex += 1) {
+      if (previousIds[previousIndex] !== nextIds[index]) {
+        previousIndex += 1;
       }
       if (Math.abs((previousIndex - previousPosition) - (index - position)) > 0.000001) {
         return true;
@@ -2981,14 +2933,14 @@ export struct BrowserTabsFloatingOverlay {
     }
     this.stopDeckMotion();
     this.removalState = this.shadowViewModel.markLocalRemoval(this.removalState, tabId);
-    this.refreshDeckPresentation();
+    this.refreshOverviewItems();
     this.refreshBottomChromeCounts();
-    // `refreshDeckPresentation` anchors on the list that still held the closed card, so its position
+    // `refreshOverviewItems` anchors on the list that still held the closed card, so its position
     // is not the one the animation already reached. Re-publishing the settled values is a no-op for
     // the cards, because they are where the animation left them.
     if (this.deckItems.length > 0) {
-      this.horizontalDeckPosition = this.deckMotion.seed(
-        this.stackLayoutPolicy.clamp(position, this.deckItems.length), this.deckItems.length);
+      this.publishDeckPosition(this.deckMotion.seed(
+        this.stackLayoutPolicy.clamp(position, this.deckItems.length), this.deckItems.length));
     }
     this.recordDeckSlots(this.deckItems);
     this.onCloseTab(tabId);
@@ -3021,10 +2973,13 @@ export struct BrowserTabsFloatingOverlay {
     }
     this.deckMotion.settleToNearest(this.deckItems.length,
       (callback: (time: number) => void): void => { this.scheduleDeckFrame(callback); },
-      (position: number): void => { this.horizontalDeckPosition = position; });
+      (position: number): void => { this.publishDeckPosition(position); });
   }
 
   private handleDeckInteractionChanged(): void {
+    if (this.exiting || (this.interactionEnabled && this.homeCardEntryPhase === 'launched')) {
+      this.resetHomeCardEntry();
+    }
     if (!this.canInteractWithDeck()) {
       this.abortDeckMotion();
       this.segmentGuideStep = 0;
@@ -3082,9 +3037,17 @@ export struct BrowserTabsFloatingOverlay {
     this.deckDragActive = true;
   }
 
+  private publishDeckPosition(position: number): void {
+    const index = Math.floor(position);
+    if (index !== this.deckWindowIndex) {
+      this.deckWindowIndex = index;
+    }
+    this.horizontalDeckPosition = position;
+  }
+
   private updateDeckDrag(offsetX: number): void {
     if (!this.deckDragActive || !this.canInteractWithDeck()) { return; }
-    this.horizontalDeckPosition = this.deckMotion.drag(offsetX, this.layoutState.cardWidth, this.deckItems.length);
+    this.publishDeckPosition(this.deckMotion.drag(offsetX, this.layoutState.cardWidth, this.deckItems.length));
   }
 
   private scheduleDeckFrame(callback: (time: number) => void): void {
@@ -3096,7 +3059,7 @@ export struct BrowserTabsFloatingOverlay {
     this.deckDragActive = false;
     this.deckMotion.release(velocityX, this.layoutState.cardWidth, this.deckItems.length,
       (callback: (time: number) => void): void => { this.scheduleDeckFrame(callback); },
-      (position: number): void => { this.horizontalDeckPosition = position; });
+      (position: number): void => { this.publishDeckPosition(position); });
   }
 
   private cancelDeckDrag(): void {
@@ -3104,13 +3067,13 @@ export struct BrowserTabsFloatingOverlay {
     this.deckDragActive = false;
     this.deckMotion.cancel(this.deckItems.length,
       (callback: (time: number) => void): void => { this.scheduleDeckFrame(callback); },
-      (position: number): void => { this.horizontalDeckPosition = position; });
+      (position: number): void => { this.publishDeckPosition(position); });
   }
 
   private seedDeckPosition(index: number): void {
     if (!this.isStackLayout()) { return; }
     this.stopDeckMotion();
-    this.horizontalDeckPosition = this.deckMotion.seed(index, this.deckItems.length);
+    this.publishDeckPosition(this.deckMotion.seed(index, this.deckItems.length));
     this.deckPositionSeeded = true;
   }
 
@@ -3144,8 +3107,15 @@ export struct BrowserTabsFloatingOverlay {
   // onAreaChange reports layout bounds, not the wrapper's live scale/translation. The same
   // geometry that paints the preview supplies the morph rectangle, including the scaled header.
   private resolveDeckPreviewRect(tabId: string): BrowserTabsOverlayRect | undefined {
-    const item = this.deckItems.find((candidate: BrowserTabsFloatingItem): boolean => candidate.id === tabId);
-    if (item === undefined) { return undefined; }
+    const slot = this.deckSlotIndexById[tabId];
+    let item = this.deckItems[slot];
+    // During a close the new slots are published before the ghost leaves the old array.
+    if (item?.id !== tabId && this.pendingDeckDismissTabId.length > 0) {
+      const original = this.deckItems.find((candidate: BrowserTabsFloatingItem): boolean => candidate.id === tabId);
+      if (original === undefined) { return undefined; }
+      item = original;
+    }
+    if (item?.id !== tabId) { return undefined; }
     return this.buildDeckPreviewRect(this.resolveDeckMetrics(item));
   }
 
@@ -3163,17 +3133,6 @@ export struct BrowserTabsFloatingOverlay {
     };
   }
 
-  private buildBlankSlotKeys(): string[] {
-    const safeColumnCount = Math.max(1, Math.floor(this.layoutState.columnCount));
-    const itemCount = this.resolveVisibleItems().length;
-    const blankSlotCount = this.resolveBlankSlotCount(safeColumnCount, itemCount);
-    const keys: string[] = [];
-    for (let index = 0; index < blankSlotCount; index += 1) {
-      keys.push(`floating-blank-${this.selectedSection}-${itemCount}-${index}`);
-    }
-    return keys;
-  }
-
   private resolveBlankSlotCount(safeColumnCount: number, itemCount: number): number {
     const remainder = itemCount % safeColumnCount;
     const trailingRowSlotCount = remainder === 0 ? 0 : safeColumnCount - remainder;
@@ -3182,11 +3141,13 @@ export struct BrowserTabsFloatingOverlay {
     return Math.max(trailingRowSlotCount, visibleSlotCount - itemCount);
   }
 
-  private resolveVisibleRowCount(): number {
+  private resolveVisibleRowCount(forEntry: boolean = false): number {
     const safeItemHeight = Math.max(1, this.layoutState.itemHeight);
-    const safeGridGap = Math.max(0, FLOATING_TABS_GRID_GAP);
-    const visibleHeight = Math.max(1, this.resolveRootHeight() -
-      this.resolveContentTopPadding() - this.resolveContentBottomPadding());
-    return Math.max(1, Math.ceil((visibleHeight + safeGridGap) / (safeItemHeight + safeGridGap)));
+    const gap = Math.max(0, this.layoutState.gridGap);
+    // List rows can show through the top inset. A grid clips at its padding.
+    const top = this.isListLayout() ? 0 : this.resolveContentTopPadding();
+    const visibleHeight = Math.max(1, this.resolveRootHeight() - top - this.resolveContentBottomPadding());
+    // Blank grid slots fill the last gap too. A gap alone does not expose another card.
+    return Math.max(1, Math.ceil((visibleHeight + (forEntry ? 0 : gap)) / (safeItemHeight + gap)));
   }
 }

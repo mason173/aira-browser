@@ -69,17 +69,17 @@ const TABS_OVERLAY_HOME_REVEAL_SETTLE_GRACE_MS: number = 260;
 const TABS_OVERLAY_HOME_REVEAL_CURVE: string = 'cubic-bezier(0.2, 0, 0, 1)';
 const TABS_OVERLAY_HOME_REVEAL_EXIT_DURATION_MS: number = 360;
 const TABS_OVERLAY_HOME_REVEAL_EXIT_COMPLETION_GRACE_MS: number = 48;
-const TABS_OVERLAY_HOME_ENTRY_SPRING_RESPONSE: number = 0.5;
-const TABS_OVERLAY_HOME_ENTRY_SIDE_CARD_SPRING_DAMPING: number = 0.86;
+// One small overshoot (~10 vp across a 390 vp phone) before the gallery settles.
+const TABS_OVERLAY_HOME_ENTRY_SPRING_RESPONSE: number = 0.38;
+const TABS_OVERLAY_HOME_ENTRY_SIDE_CARD_SPRING_DAMPING: number = 0.76;
+const TABS_OVERLAY_HOME_CARDS_INITIAL_SCALE: number = 0.97;
+const TABS_OVERLAY_HOME_CARD_STAGGER_MS: number = 20;
+const TABS_OVERLAY_HOME_CARD_MAX_DELAY_MS: number = 96;
 const TABS_OVERLAY_HOME_REVEAL_INITIAL_SCALE: number = 1;
 const TABS_OVERLAY_BACKDROP_SCALE: number = 1;
 const TABS_OVERLAY_BACKDROP_SETTLE_MAX_DURATION_MS: number = 220;
 const TABS_OVERLAY_BACKDROP_SETTLE_MIN_DURATION_MS: number = 72;
 const TABS_OVERLAY_BACKDROP_ENTRY_DURATION_MS: number = 250;
-const TABS_OVERLAY_FLOATING_CARD_ENTRY_DURATION_MS: number = 360;
-const TABS_OVERLAY_FLOATING_CARD_COLUMN_DELAY_MS: number = 24;
-const TABS_OVERLAY_FLOATING_CARD_ROW_DELAY_MS: number = 6;
-const TABS_OVERLAY_FLOATING_CARD_MAX_DELAY_MS: number = 80;
 const TABS_OVERLAY_FLOATING_CARD_SPRING_RESPONSE: number = 0.48;
 const TABS_OVERLAY_FLOATING_CARD_SPRING_DAMPING: number = 0.74;
 const TABS_OVERLAY_IDENTITY_ENTRY_START_PROGRESS: number = 0.55;
@@ -272,14 +272,6 @@ export class BrowserTabsOverlayAnimationViewModel {
     return TABS_OVERLAY_HOME_REVEAL_CURVE;
   }
 
-  getFloatingCardEntryDurationMs(): number {
-    return TABS_OVERLAY_FLOATING_CARD_ENTRY_DURATION_MS;
-  }
-
-  getFloatingCardMaxDelayMs(): number {
-    return TABS_OVERLAY_FLOATING_CARD_MAX_DELAY_MS;
-  }
-
   getFloatingCardEntryCurve(): Curve | string | ICurve {
     return curves.springMotion(
       TABS_OVERLAY_FLOATING_CARD_SPRING_RESPONSE,
@@ -289,18 +281,6 @@ export class BrowserTabsOverlayAnimationViewModel {
 
   getFloatingCardExitCurve(): Curve | string | ICurve {
     return 'cubic-bezier(0.32, 0, 0.67, 0)';
-  }
-
-  resolveFloatingCardDelayMs(index: number, columnCount: number): number {
-    const safeColumnCount = Math.max(1, Math.floor(columnCount));
-    const safeIndex = Math.max(0, Math.floor(index));
-    const column = safeIndex % safeColumnCount;
-    const row = Math.floor(safeIndex / safeColumnCount);
-    return Math.min(
-      TABS_OVERLAY_FLOATING_CARD_MAX_DELAY_MS,
-      (column * TABS_OVERLAY_FLOATING_CARD_COLUMN_DELAY_MS) +
-        (row * TABS_OVERLAY_FLOATING_CARD_ROW_DELAY_MS)
-    );
   }
 
   getHomeRevealCurve(): Curve | string {
@@ -316,6 +296,30 @@ export class BrowserTabsOverlayAnimationViewModel {
       TABS_OVERLAY_HOME_ENTRY_SPRING_RESPONSE,
       TABS_OVERLAY_HOME_ENTRY_SIDE_CARD_SPRING_DAMPING
     );
+  }
+
+  resolveHomeCardsEntryScale(progress: number): number {
+    return TABS_OVERLAY_HOME_CARDS_INITIAL_SCALE + (1 - TABS_OVERLAY_HOME_CARDS_INITIAL_SCALE) * progress;
+  }
+
+  resolveHomeCardEntryDelayMs(rank: number, visibleCount: number): number {
+    const step = Math.min(TABS_OVERLAY_HOME_CARD_STAGGER_MS,
+      TABS_OVERLAY_HOME_CARD_MAX_DELAY_MS / Math.max(1, visibleCount - 1));
+    return Math.round(rank * step);
+  }
+
+  // The first screen is anchored at the bottom. Lead with the right card of each
+  // row so the card travelling behind it never catches it on the way across.
+  resolveHomeGridEntryOrder(count: number, columns: number, visibleRows: number): number[] {
+    const order: number[] = [];
+    const stride = Math.max(1, columns);
+    const first = Math.max(0, Math.ceil(count / stride) - visibleRows) * stride;
+    for (let row = first; row < count; row += stride) {
+      for (let slot = Math.min(count, row + stride) - 1; slot >= row; slot--) {
+        order.push(slot);
+      }
+    }
+    return order;
   }
 
   resolveHomeRevealScale(progress: number): number {

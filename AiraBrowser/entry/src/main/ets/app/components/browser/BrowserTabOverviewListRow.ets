@@ -1,6 +1,5 @@
 import { resolveAppResourceText } from '../../../core/resources/AppResourceText';
 import { BrowserTabOverviewItemPresentation } from '../../../core/browser/BrowserTabsOverlayViewModel';
-import { BrowserTabState } from '../../../core/tabs/TabManager';
 import {
   BROWSER_THEME_STORAGE_ACCENT_KEY,
   BROWSER_THEME_STORAGE_CONTROL_BACKGROUND_KEY,
@@ -38,7 +37,7 @@ export struct BrowserTabOverviewListRow {
   @StorageProp(BROWSER_THEME_STORAGE_TEXT_PRIMARY_KEY) private storedPrimaryTextColor: string = '#111318';
   @StorageProp(BROWSER_THEME_STORAGE_TEXT_SECONDARY_KEY) private storedSecondaryTextColor: string = '#5F6875';
 
-  @Prop tab: BrowserTabState;
+  @Prop tabId: string;
   @Prop presentation: BrowserTabOverviewItemPresentation;
   @Prop active: boolean = false;
   @Prop rowEnabled: boolean = true;
@@ -50,7 +49,6 @@ export struct BrowserTabOverviewListRow {
   @Prop frameScale: number = 1;
   @Prop motionDurationMs: number = 0;
   @Prop motionCurve: Curve | string | ICurve = Curve.Linear;
-  @Prop motionDelayMs: number = 0;
 
   @State private isPressed: boolean = false;
   private suppressNextSelection: boolean = false;
@@ -154,8 +152,7 @@ export struct BrowserTabOverviewListRow {
     .opacity(this.rowOpacity)
     .animation({
       duration: this.motionDurationMs,
-      curve: this.motionCurve,
-      delay: this.motionDelayMs
+      curve: this.motionCurve
     })
     .enabled(this.rowEnabled)
     .hitTestBehavior(this.rowEnabled ? HitTestMode.Default : HitTestMode.None)
@@ -170,7 +167,7 @@ export struct BrowserTabOverviewListRow {
       if (!this.rowEnabled) {
         return;
       }
-      this.onSelect(this.tab.id, this.lastPreviewRect);
+      this.onSelect(this.tabId, this.lastPreviewRect);
     })
     .onTouch((event: TouchEvent) => {
       if (!this.rowEnabled) {
@@ -207,7 +204,7 @@ export struct BrowserTabOverviewListRow {
     .onClick(() => {
       this.suppressNextSelection = true;
       this.isPressed = false;
-      this.onCloseTab(this.tab.id);
+      this.onCloseTab(this.tabId);
     })
   }
 
@@ -230,7 +227,7 @@ export struct BrowserTabOverviewListRow {
       return;
     }
     this.lastPreviewRect = rect;
-    this.onPreviewRectChange(this.tab.id, rect.left, rect.top, rect.width, rect.height);
+    this.onPreviewRectChange(this.tabId, rect.left, rect.top, rect.width, rect.height);
   }
 
   private parseAreaDimension(value: Length): number {

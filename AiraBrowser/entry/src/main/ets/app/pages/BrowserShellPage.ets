@@ -7593,8 +7593,10 @@ struct BrowserShellPage {
       this.splitAddressBarImmersionScrollCoordinator.reset();
     }
     this.browserAddressBarTabSwipeCoordinator.reconcile();
-    this.browserWebBottomSafeAreaCoordinator.retainTabs(this.tabs.map((tab: BrowserTabState): string => tab.id));
-    this.browserWebToolbarClearanceCoordinator.retainTabs(this.tabs.map((tab: BrowserTabState): string => tab.id));
+    const tabIds = this.tabs.map((tab: BrowserTabState): string => tab.id);
+    this.tabsOverviewSessionCoordinator.stackOrder.reconcile(tabIds, this.activeTabId);
+    this.browserWebBottomSafeAreaCoordinator.retainTabs(tabIds);
+    this.browserWebToolbarClearanceCoordinator.retainTabs(tabIds);
     this.browserWebBottomSafeAreaCoordinator.reconcile();
     if (this.showHomePage) {
       this.homeSurfacePaintedOnce = true;
@@ -9224,8 +9226,9 @@ struct BrowserShellPage {
   private buildTabsFloatingOverlay() {
     BrowserTabsFloatingOverlay({
       tabs: this.tabs,
+      resolveStackTabs: (tabs: BrowserTabState[]): BrowserTabState[] =>
+        this.tabsOverviewSessionCoordinator.stackOrder.project(tabs),
       previewStates: this.getTabPreviewStates(),
-      openRequestVersion: this.tabsOverviewOpenRequestVersion,
       activeTabId: this.activeTabId,
       activeSection: this.resolveTabsSheetActiveSection(),
       morphCoveredTabId: this.tabsOverviewSessionCoordinator
@@ -9260,6 +9263,8 @@ struct BrowserShellPage {
         this.tabsSharedSnapshotState
       ),
       entrySharedSnapshotState: this.tabsSharedSnapshotState,
+      // The resident overlay's open watcher needs the new section and entry mode.
+      openRequestVersion: this.tabsOverviewOpenRequestVersion,
       entrySharedSnapshotBackgroundColor: this.getWebViewportTopSafeAreaBackgroundColor(),
       onDismiss: () => {
         this.dispatchTabsOverviewSession({ type: 'dismiss_to_home' });

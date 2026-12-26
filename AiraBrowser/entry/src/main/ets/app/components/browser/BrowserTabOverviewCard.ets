@@ -4,7 +4,6 @@ import {
   BrowserTabsOverlayRect,
   BrowserTabsOverlayViewModel
 } from '../../../core/browser/BrowserTabsOverlayViewModel';
-import { BrowserTabState } from '../../../core/tabs/TabManager';
 import {
   BROWSER_THEME_STORAGE_ACCENT_KEY,
   BROWSER_THEME_STORAGE_CONTROL_BACKGROUND_KEY,
@@ -48,11 +47,13 @@ export struct BrowserTabOverviewCard {
   @StorageProp(BROWSER_THEME_STORAGE_SURFACE_BACKGROUND_KEY) private storedSurfaceBackgroundColor: string = '#FFFFFF';
   @StorageProp(BROWSER_THEME_STORAGE_TEXT_PRIMARY_KEY) private storedPrimaryTextColor: string = '#111318';
   @StorageProp(BROWSER_THEME_STORAGE_TEXT_SECONDARY_KEY) private storedSecondaryTextColor: string = '#5F6875';
-  @Prop tab: BrowserTabState;
+  @Watch('syncRenderableSnapshotFromProps')
+  @Prop tabId: string;
   @Watch('syncRenderableSnapshotFromProps')
   @Prop presentation: BrowserTabOverviewCardPresentation;
   @Watch('syncRenderableSnapshotFromProps')
   @Prop snapshotImageUri: string = '';
+  @Prop syncSnapshotLoad: boolean = true;
   @Watch('syncRenderableSnapshotFromProps')
   @Prop snapshotPixelMap: image.PixelMap | undefined = undefined;
   @Watch('syncRenderableSnapshotFromProps')
@@ -93,9 +94,10 @@ export struct BrowserTabOverviewCard {
   }
 
   aboutToReuse(params: Record<string, Object>): void {
-    this.tab = params.tab as BrowserTabState;
+    this.tabId = params.tabId as string;
     this.presentation = params.presentation as BrowserTabOverviewCardPresentation;
     this.snapshotImageUri = params.snapshotImageUri as string;
+    this.syncSnapshotLoad = (params.syncSnapshotLoad as boolean) !== false;
     this.snapshotPixelMap = params.snapshotPixelMap as image.PixelMap | undefined;
     this.snapshotAspectFitEnabled = (params.snapshotAspectFitEnabled as boolean) === true;
     this.snapshotCoverEnabled = (params.snapshotCoverEnabled as boolean) === true;
@@ -188,7 +190,7 @@ export struct BrowserTabOverviewCard {
         return;
       }
       this.onPreviewRectChange(
-        this.tab.id,
+        this.tabId,
         this.parseAreaPosition(newArea.globalPosition.x),
         this.parseAreaPosition(newArea.globalPosition.y),
         this.parseAreaDimension(newArea.width),
@@ -262,7 +264,7 @@ export struct BrowserTabOverviewCard {
       curve: Curve.EaseOut
     })
     .onClick(() => {
-      this.onCloseTab(this.tab.id);
+      this.onCloseTab(this.tabId);
     })
   }
 
@@ -377,15 +379,20 @@ export struct BrowserTabOverviewCard {
         .blur(this.resolveSharedSnapshotBlurRadius())
         .position({ x: this.resolveSnapshotImageLeft(), y: this.resolveSnapshotImageTop() })
     } else if (this.resolveRenderableSnapshotImageUri().trim().length > 0) {
-      Image(this.resolveRenderableSnapshotImageUri())
-        .width(this.resolveSnapshotImageRenderWidth())
-        .height(this.resolveSnapshotImageRenderHeight())
-        .objectFit(this.resolveSnapshotImageFit())
-        .syncLoad(true)
-        .interpolation(ImageInterpolation.Medium)
-        .opacity(this.resolveEffectiveSnapshotImageOpacity())
-        .blur(this.resolveSharedSnapshotBlurRadius())
-        .position({ x: this.resolveSnapshotImageLeft(), y: this.resolveSnapshotImageTop() })
+      // A recycled Image can retain its last decoded file while the next file loads.
+      // Keep the card reusable but give each tab its own image node.
+      ForEach([this.tabId], (_id: string) => {
+        Image(this.resolveRenderableSnapshotImageUri())
+          .width(this.resolveSnapshotImageRenderWidth())
+          .height(this.resolveSnapshotImageRenderHeight())
+          .objectFit(this.resolveSnapshotImageFit())
+          .autoResize(true)
+          .syncLoad(this.syncSnapshotLoad)
+          .interpolation(ImageInterpolation.Medium)
+          .opacity(this.resolveEffectiveSnapshotImageOpacity())
+          .blur(this.resolveSharedSnapshotBlurRadius())
+          .position({ x: this.resolveSnapshotImageLeft(), y: this.resolveSnapshotImageTop() })
+      }, (id: string): string => id)
     }
   }
 
@@ -451,9 +458,9 @@ export struct BrowserTabOverviewCard {
   }
 
   private syncRenderableSnapshotFromProps(): void {
-    const storedUri = sharedBrowserTabsOverviewThumbnailStore.getThumbnail(this.tab.id)?.imageUri?.trim() ?? '';
+    const storedUri = sharedBrowserTabsOverviewThumbnailStore.getThumbnail(this.tabId)?.imageUri?.trim() ?? '';
     const nextUri = storedUri.length > 0 ? storedUri : this.snapshotImageUri.trim();
-    const cachedPixelMap = nextUri.length > 0 ? undefined : BrowserTabSnapshotPixelMapCache.get(this.tab.id);
+    const cachedPixelMap = nextUri.length > 0 ? undefined : BrowserTabSnapshotPixelMapCache.get(this.tabId);
     this.renderSnapshotImageWidth = Math.max(1, Math.floor(this.presentation.sharedSnapshotImageWidth));
     this.renderSnapshotImageHeight = Math.max(1, Math.floor(this.presentation.sharedSnapshotImageHeight));
     // The card keeps the saved picture. The memory copy only covers the moment before that

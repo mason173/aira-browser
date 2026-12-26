@@ -398,6 +398,155 @@ function loadComponentMethods(relative, names, globals = {}) {
   return vm.runInNewContext(`${compiled.outputText}\nBoundary;`, globals);
 }
 
+test('home opens slide visible cards from left to right on first mount and every reuse', () => {
+  const file = 'AiraBrowser/entry/src/main/ets/app/components/browser/BrowserTabsFloatingOverlay.ets';
+  const source = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
+  const collection = source.slice(source.indexOf('private buildTabCollectionLayers('),
+    source.indexOf('private buildCrossDeviceSectionLayer('));
+  assert.doesNotMatch(collection, /\.translate\(/);
+  assert.match(collection, /\.opacity\(this\.resolveEntryProgress\(\) < 1 && this\.homeCardEntryPhase === 'idle'/);
+  for (const name of ['buildListLayer', 'buildCard']) {
+    const start = source.indexOf('private ' + name + '(');
+    const builder = source.slice(start, source.indexOf('\n  }', start));
+    assert.match(builder, /\.translate\(\{ x: this\.resolveHomeCardsEntryOffsetX\(item\.id\)/);
+    assert.match(builder, /\.animation\(this\.resolveHomeCardAnimation\(item\.id\)\)/);
+  }
+
+  const frames = [], timers = [], springs = [], painted = [];
+  let positioned = false;
+  let reduced = false;
+  const Overlay = loadComponentMethods(file, [
+    'initializeForOpen', 'handleOpenRequested', 'prepareBottomEntryAnimation', 'clearBottomScrollTimer',
+    'startEntryAnimation', 'prefersReducedMotion', 'resolveEntryProgress', 'resolveHomeCardsEntryOffsetX',
+    'resolveHomeCardsEntryScale', 'buildCardsLayer', 'handleStoredTabsOverviewLayoutStyleChanged',
+    'resetHomeCardEntry', 'resolveHomeCardAnimation', 'resolveCardIdentityKey'
+  ], {
+    HOME_CARD_ENTRY_RESET: { duration: 0, delay: 0, curve: 'linear' },
+    FLOATING_TABS_BOTTOM_POSITION_DELAY_MS: 0, accessibility: { isAnimationReduceEnabledSync: () => reduced },
+    BrowserTabsStackFrameCallback: class { constructor(onFrame) { this.onFrame = onFrame; } },
+    setTimeout: callback => timers.push(callback), clearTimeout: id => timers.splice(id - 1, 1)
+  });
+  const { BrowserTabsOverlayAnimationViewModel } = load(
+    'AiraBrowser/entry/src/main/ets/core/browser/BrowserTabsOverlayAnimationViewModel.ets',
+    () => ({ curves: { springMotion: (response, damping) => ({ response, damping }) } }), { Curve: {} });
+  const overlay = Object.assign(new Overlay(), {
+    sideEntryAnimationEnabled: true, activeTabId: 'a', activeSection: 'tabs', entryDisplacementTabId: '',
+    entryAnimationVersion: 0, bottomScrollTimer: 0, homeExitProgress: 0,
+    animationViewModel: new BrowserTabsOverlayAnimationViewModel(),
+    entryTargetCoordinator: { clearPreviewRectCache() {} }, shadowViewModel: { buildInitialLocalRemovalState() {} },
+    commitPendingDeckDismiss() {}, stopDeckMotion() {}, syncLayoutState() {}, refreshSegmentGuidePending() {},
+    refreshOverviewItems() {},
+    resetEntryTargetPreparation() {}, beginEntryTargetPreparationIfNeeded() {}, resolveEntryDisplacementInitialProgress() {},
+    prepareOverviewItems() {}, syncEntryDisplacementFromProps() {}, armListEntryCrossfade() {},
+    refreshBottomChromeCounts() {}, syncSiteIcons() {}, buildCardIdentityKey: item => item.id + '-latest',
+    positionCardsForCurrentSection() {
+      positioned = true;
+      if (this.resolveEntryProgress() < 1) {
+        this.homeCardEntry = { distance: 390,
+          cards: { a: { key: 'a', delayMs: 20 }, b: { key: 'b', delayMs: 0 } } };
+        this.homeCardEntryPhase = 'positioned';
+      }
+    },
+    buildGridCardsLayer: () => painted.push('grid'), buildStackCardsLayer: () => painted.push('stack'),
+    buildHorizontalCardsLayer: () => painted.push('horizontal_cards'), buildListLayer: () => painted.push('list'),
+    resolveRootWidth: () => 390,
+    getUIContext: () => ({
+      postFrameCallback(callback) { assert.ok(positioned); frames.push(callback); },
+      animateTo: ({ curve, expectedFrameRateRange }, apply) => {
+        assert.equal(expectedFrameRateRange.expected, 120);
+        springs.push(curve);
+        apply();
+      }
+    })
+  });
+  for (const layoutStyle of ['grid', 'horizontal_cards', 'stack', 'list']) {
+    overlay.layoutState = { layoutStyle };
+    overlay.buildCardsLayer();
+    assert.equal(painted.shift(), layoutStyle);
+  }
+  const offset = () => overlay.resolveHomeCardsEntryOffsetX('a');
+  const open = first => {
+    positioned = false;
+    if (first) overlay.initializeForOpen();
+    else {
+      // The resident overlay can receive the new open request before its home mode prop.
+      overlay.sideEntryAnimationEnabled = false;
+      overlay.handleOpenRequested();
+      overlay.sideEntryAnimationEnabled = true;
+    }
+    assert.equal(overlay.homeCardEntryPhase, 'idle');
+    assert.equal(overlay.resolveEntryProgress(), 0);
+    timers.shift()();
+    assert.equal(offset(), -390, 'scroll positioning must finish before movement');
+    assert.ok(overlay.resolveHomeCardsEntryScale('a') < 1);
+    assert.equal(overlay.resolveHomeCardsEntryOffsetX('offscreen'), 0);
+    assert.equal(overlay.resolveHomeCardAnimation('a').duration, 0);
+    return frames.shift();
+  };
+  open(true).onFrame(0);
+  assert.equal(offset(), 0);
+  assert.equal(overlay.resolveHomeCardsEntryScale('a'), 1);
+  assert.equal(overlay.resolveHomeCardAnimation('a').delay, 20);
+  assert.equal(overlay.resolveHomeCardAnimation('b').delay, 0);
+  assert.equal(overlay.resolveHomeCardAnimation('offscreen').duration, 0);
+  assert.ok(overlay.resolveHomeCardAnimation('a').curve.damping < 1);
+  assert.equal(overlay.resolveCardIdentityKey({ id: 'a' }), 'a');
+  overlay.resetHomeCardEntry();
+  assert.equal(overlay.resolveCardIdentityKey({ id: 'a' }), 'a-latest');
+  const stale = open(false);
+  const current = open(false);
+  stale.onFrame(1);
+  assert.equal(offset(), -390, 'a callback from an earlier open cannot settle a later one');
+  current.onFrame(2);
+  assert.equal(offset(), 0);
+  assert.equal(springs.length, 2);
+  assert.ok(springs.every(({ response, damping }) => response > 0 && damping > 0 && damping < 1));
+
+  // A style preference can arrive between mounting and the deferred scroll.
+  overlay.handleOpenRequested();
+  overlay.syncLayoutState = () => { overlay.layoutState = { layoutStyle: 'grid' }; };
+  overlay.handleStoredTabsOverviewLayoutStyleChanged();
+  assert.equal(timers.length, 1);
+  timers.shift()();
+  frames.shift().onFrame(3);
+  assert.equal(offset(), 0);
+  const interrupted = open(false);
+  overlay.exiting = true;
+  interrupted.onFrame(4);
+  assert.equal(springs.length, 3, 'an interrupted entry must not restart during exit');
+  overlay.exiting = false;
+  const returningHome = open(false);
+  overlay.homeExitProgress = 1;
+  returningHome.onFrame(5);
+  assert.equal(springs.length, 3, 'back to home can precede the first frame without setting exiting');
+  overlay.homeExitProgress = 0;
+
+  for (const [fromHome, reduceMotion] of [[false, false], [true, true]]) {
+    overlay.sideEntryAnimationEnabled = fromHome;
+    reduced = reduceMotion;
+    overlay.handleOpenRequested();
+    assert.equal(offset(), 0);
+    assert.equal(overlay.resolveHomeCardsEntryScale('a'), 1);
+    timers.shift()();
+    assert.equal(frames.length, 0);
+  }
+});
+
+test('only an opening home gallery fades the glass in with the backdrop', () => {
+  const Session = loadComponentMethods(
+    'AiraBrowser/entry/src/main/ets/core/browser/BrowserTabsOverviewSessionCoordinator.ets',
+    ['resolveFloatingGlassOpacity', 'clampProgress']);
+  const session = new Session();
+  const opening = { showTabsSheet: true, scenePhase: 'openingHomeCards', openedFromHome: true,
+    backdropProgress: 0.25, homeExitProgress: 0 };
+  assert.equal(session.resolveFloatingGlassOpacity(opening), 0.25);
+  assert.equal(session.resolveFloatingGlassOpacity({ ...opening, backdropProgress: 1, homeExitProgress: 1 }), 0);
+  assert.equal(session.resolveFloatingGlassOpacity({ ...opening, openedFromHome: false }), 1);
+  assert.equal(session.resolveFloatingGlassOpacity({ ...opening, scenePhase: 'settled' }), 1);
+  assert.equal(session.resolveFloatingGlassOpacity({ ...opening, scenePhase: 'closing', homeExitProgress: 0.4 }), 0.6);
+  assert.equal(session.resolveFloatingGlassOpacity({ ...opening, showTabsSheet: false }), 0);
+});
+
 for (const style of ['grid', 'horizontal_cards', 'stack', 'list']) {
   test(`${style}: close buttons register removal before changing the local presentation`, () => {
     const accepted = [];
@@ -417,6 +566,7 @@ for (const style of ['grid', 'horizontal_cards', 'stack', 'list']) {
       beginDeckDismiss: () => assert.equal(accepted.length, 1),
       animationViewModel: { getFloatingCardEntryCurve: () => 'linear' },
       shadowViewModel: { markLocalRemoval: () => ({ locallyRemovedTabIds: ['closing'] }) },
+      refreshOverviewItems() { assert.deepEqual(this.removalState.locallyRemovedTabIds, ['closing']); },
       refreshBottomChromeCounts() {}, onCloseTab() {}
     });
     boundary.closeTabFromOverlay('closing');
@@ -597,7 +747,7 @@ test('swipe acceptance and fallback are armed even if the animation cannot start
       clearTimeout() {}, animateTo() { throw new Error('animation unavailable'); }
     });
   const boundary = Object.assign(new Boundary(), {
-    tab: { id: 'closing' }, swipeDismissMode: 'upward', swipeDismissTimer: 0,
+    tabId: 'closing', swipeDismissMode: 'upward', swipeDismissTimer: 0,
     resolveLocalSwipeFlyoutOffset: () => -800,
     swipeDismissPolicy: { resolveFlyoutDurationMs: () => 350 },
     onSwipeDismissAccepted: (id, duration) => accepted.push([id, duration]),
@@ -738,6 +888,33 @@ test('cancel uses the softer StiffnessLow spring, not the release stiffness', ()
   close(policy.sampleSpring(3, 2, 0, .12).position, 2.70881196649359);
   assert.ok(cancelled.position < policy.sampleSpring(3, 2, 0, .12).position);
 });
+test('stack visits promote only the page brought to the foreground and leave the tab strip intact', () => {
+  const { BrowserTabsOverviewStackOrder } = load(
+    'AiraBrowser/entry/src/main/ets/core/browser/tabsOverview/BrowserTabsOverviewStackOrder.ets', () => ({}));
+  const order = new BrowserTabsOverviewStackOrder();
+  const ids = ['a', 'b', 'c', 'd', 'e'];
+  const tabs = ids.map((id, index) => ({ id, lastActiveAt: [5, 4, 3, 6, 6][index] }));
+  const projected = (source = tabs) => Array.from(order.project(source), tab => tab.id);
+  // A restored page in the middle wins over newer or equal timestamps.
+  order.beginOpen('b');
+  assert.deepEqual(projected(), ['c', 'a', 'd', 'e', 'b']);
+  for (const id of ['b', 'a', 'c', 'a']) order.reconcile(ids, id);
+  tabs[1].lastActiveAt = 100;
+  tabs[4].lastActiveAt = 200;
+  order.beginOpen('a');
+  assert.deepEqual(projected(), ['d', 'e', 'b', 'c', 'a']);
+  order.reconcile(ids, 'b');
+  assert.deepEqual(projected(), ['d', 'e', 'b', 'c', 'a'], 'the exit animation keeps its original slot');
+  order.beginOpen('b');
+  assert.deepEqual(projected(), ['d', 'e', 'c', 'a', 'b']);
+  const added = { id: 'new', lastActiveAt: 300 };
+  assert.deepEqual(projected([...tabs, added]), ['new', 'd', 'e', 'c', 'a', 'b']);
+  assert.deepEqual(tabs.map(tab => tab.id), ids);
+  order.reconcile([], '');
+  order.beginOpen('');
+  assert.deepEqual(projected(), ['c', 'a', 'd', 'b', 'e'], 'clearing tabs drops the old foreground history');
+});
+
 test('the visible window covers the viewport and never exceeds the deck', () => {
   for (const position of [-1, 0, 2.5, 5, 19, 25]) {
     const range = policy.resolveVisibleRange(position, 20, 390, 250);
@@ -977,13 +1154,14 @@ test('the four styles are offered 卡片平铺 first, and every normaliser names
   assert.match(overlay, /BrowserTabOverviewListRow/);
   const listLayer = overlay.slice(overlay.indexOf('private buildListLayer'),
     overlay.indexOf('private resolveCardSnapshotImageUri'));
-  assert.match(listLayer, /resolveListItems\(\)/);
-  assert.match(overlay, /lastActiveAt/);
+  assert.match(listLayer, /LazyForEach\(this\.scrollItems,/);
+  assert.match(read('AiraBrowser/entry/src/main/ets/core/browser/tabsOverview/BrowserTabsOverviewCollection.ets'),
+    /lastActiveAt/);
   assert.match(listLayer, /contentStartOffset\(this\.resolveContentTopPadding\(\)\)/);
   assert.match(listLayer, /clipContent\(ContentClipMode\.BOUNDARY\)/);
   assert.match(listLayer, /FLOATING_TABS_TOP_BLUR_STOPS/);
-  assert.match(listLayer, /contentOpacity: this\.resolveListRowContentOpacity\(item\.tab\.id\)/);
-  assert.match(listLayer, /frameScale: this\.resolveListRowFrameScale\(item\.tab\.id\)/);
+  assert.match(listLayer, /contentOpacity: this\.resolveListRowContentOpacity\(item\.id\)/);
+  assert.match(listLayer, /frameScale: this\.resolveListRowFrameScale\(item\.id\)/);
   assert.match(overlay, /getListEntryDissolveCurve\(\)/);
   assert.match(overlay, /listEntrySnapshotSuppressed/);
   assert.doesNotMatch(listLayer, /top: this\.resolveContentTopPadding\(\)/);
@@ -1139,7 +1317,15 @@ test('the overlay deck wires the policy, per-frame motion and the reference visu
   // The deck item key must not include the index, or every later card is rebuilt on a removal.
   assert.doesNotMatch(overlay, /resolveCardIdentityKey\(item\)\}\|\$\{item\.index\}/);
   // The per-frame scalar must not re-run presentation construction.
-  assert.match(overlay, /if \(this\.isStackLayout\(\)\) \{\s*return this\.deckItems\.length <= 0;/);
+  const Counts = loadComponentMethods('AiraBrowser/entry/src/main/ets/app/components/browser/BrowserTabsFloatingOverlay.ets',
+    ['isSelectedSectionEmpty', 'countSectionItems', 'isStackLayout', 'isCrossDeviceSectionSelected']);
+  const counts = Object.assign(new Counts(), {
+    selectedSection: 'tabs', layoutState: { layoutStyle: 'stack' }, deckItems: [],
+    resolveCollection() { throw new Error('checking deck emptiness must not project every tab'); }
+  });
+  assert.equal(counts.isSelectedSectionEmpty(), true);
+  counts.deckItems.push({ id: 'focus' });
+  assert.equal(counts.isSelectedSectionEmpty(), false);
   // Shade and cover are the reference's dark overlay and card-filling screenshot.
   assert.match(overlay, /deckShadeOpacity: this\.isStackLayout\(\)/);
   assert.match(overlay, /snapshotCoverEnabled: this\.isStackLayout\(\)/);
@@ -1170,7 +1356,7 @@ test('the overlay deck wires the policy, per-frame motion and the reference visu
   assert.match(overlay, /private beginDeckDrag\(\): void \{\s*if \(this\.pendingDeckDismissTabId\.length > 0\) \{\s*\/\//);
   assert.match(overlay, /if \(!this\.canInteractWithDeck\(\) \|\| this\.deckSwipeTabId\.length > 0\) \{ return; \}/);
   const latchReleases = item.match(
-    /if \(this\.localSwipePhase === 'dismissing'\) \{[\s\S]{0,600}?this\.onSwipeCancel\(this\.tab\.id\);/g) || [];
+    /if \(this\.localSwipePhase === 'dismissing'\) \{[\s\S]{0,600}?this\.onSwipeCancel\(this\.tabId\);/g) || [];
   assert.equal(latchReleases.length, 2, 'both gesture ends must release the deck latch while leaving');
   assert.match(deck, /this\.buildDeckEntryMorphSlot\(\)/);
   // A card's slot, geometry and layer order come from recorded state, never from the `ForEach` item:
@@ -1183,9 +1369,16 @@ test('the overlay deck wires the policy, per-frame motion and the reference visu
   assert.match(overlay, /@State private deckSlotIndexById: Record<string, number> = \{\};/);
   assert.match(overlay, /private recordDeckSlots\(items: BrowserTabsFloatingItem\[\]\): void/);
   assert.match(overlay, /this\.recordDeckSlots\(next\);/);
-  // The metrics memo follows the recorded slots, not the list order.
-  assert.match(overlay, /const slot = this\.resolveDeckIndex\(item\);[\s\S]{0,400}?const key = `\$\{this\.horizontalDeckPosition\}\|\$\{this\.layoutState\.cardWidth\}\|` \+\s*`\$\{this\.deckItemsSignature\}\|\$\{this\.deckSlotSignature\}`;/);
-  assert.match(overlay, /this\.stackLayoutPolicy\.resolveCard\(slot, this\.horizontalDeckPosition,/);
+  // Neither the cache key nor the collection diff should scale with tab count during a drag.
+  assert.match(overlay, /resolveCachedCard\(this\.resolveDeckIndex\(item\), this\.horizontalDeckPosition,/);
+  assert.doesNotMatch(overlay, /deckItemsSignature|deckMetricsCacheKey/);
+  assert.match(overlay, /syncSnapshotLoad: !this\.isStackLayout\(\) \|\| item\.id === this\.activeTabId/);
+  assert.match(card, /Image\(this\.resolveRenderableSnapshotImageUri\(\)\)[\s\S]*?\.syncLoad\(this\.syncSnapshotLoad\)/);
+  for (const component of [item, card]) {
+    assert.match(component, /@Prop tabId: string/);
+    assert.doesNotMatch(component, /@Prop tab: BrowserTabState/);
+    assert.match(component, /this\.tabId = params\.tabId/);
+  }
   // Clip stays on except during a vertical dismiss flight. Toggling it at the morph handover
   // re-rasterises every card in the same frame the current card is revealed.
   assert.match(deck, /\.clip\(this\.deckSwipeTabId\.length <= 0\)/);
@@ -1219,7 +1412,7 @@ test('the overlay deck wires the policy, per-frame motion and the reference visu
   // at opacity 0 until that overlay unmounted — the card flashed as the shrink finished. Once the
   // overlay is covering the card, the preview stays painted, including the frame the overlay drops
   // before the covered-tab id clears.
-  assert.match(overlay, /coveredByMorph: this\.shouldHideCardSurfaceUnderMorph\(item\.tab\.id\)/);
+  assert.match(overlay, /coveredByMorph: this\.shouldHideCardSurfaceUnderMorph\(item\.id\)/);
   assert.match(overlay, /if \(this\.shouldMountSharedSnapshotInDeck\(\)\) \{\s*this\.entryMorphPreviewLatchedTabId = '';\s*return false;/);
   assert.match(overlay, /private isEntryMorphOverlayCovering\(tabId: string\): boolean \{[\s\S]*?state\.tabId === tabId/);
   assert.match(overlay, /this\.entryMorphPreviewLatchedTabId === tabId \|\| this\.isEntryMorphOverlayCovering\(tabId\)/);
@@ -1272,7 +1465,7 @@ test('the overlay deck wires the policy, per-frame motion and the reference visu
   assert.match(overlay, /private beginDeckDismiss\(tabId: string\): void/);
   assert.match(overlay, /private hasDeckSlotChange\(previousIds: string\[\], nextIds: string\[\], position: number\): boolean/);
   assert.match(overlay, /if \(nextIds\.length <= 0 \|\| !this\.hasDeckSlotChange\(previousIds, nextIds, position\)\) \{\s*this\.commitPendingDeckDismiss\(\);/);
-  assert.match(overlay, /animateTo\(\{\s*duration: FLOATING_TABS_REORDER_DURATION_MS,\s*curve: this\.animationViewModel\.getFloatingCardEntryCurve\(\)\s*\}, \(\) => \{\s*this\.horizontalDeckPosition = position;\s*this\.deckSlotIndexById = slots;\s*this\.deckSlotSignature = slotSignature;/);
+  assert.match(overlay, /animateTo\(\{\s*duration: FLOATING_TABS_REORDER_DURATION_MS,\s*curve: this\.animationViewModel\.getFloatingCardEntryCurve\(\)\s*\}, \(\) => \{\s*this\.publishDeckPosition\(position\);\s*this\.deckSlotIndexById = slots;\s*this\.deckSlotSignature = slotSignature;/);
   assert.match(overlay, /private commitPendingDeckDismiss\(\): void/);
   assert.match(overlay, /this\.scheduleDeckDismissCommit\(\);/);
   assert.match(overlay, /private scheduleDeckDismissCommit\(\): void/);
@@ -1522,3 +1715,513 @@ for (const surface of ['large_screen', 'phone']) {
     if (surface === 'large_screen') assert.equal(h.state.tabs[0].isHome, true);
   });
 }
+
+const { BrowserTabsOverlayAnimationViewModel } = load(
+  'AiraBrowser/entry/src/main/ets/core/browser/BrowserTabsOverlayAnimationViewModel.ets',
+  () => ({}), { Curve: {} });
+const homeEntryMotion = new BrowserTabsOverlayAnimationViewModel();
+const { BrowserTabsOverviewCollection, BrowserTabsOverviewDataSource } = load(
+  'AiraBrowser/entry/src/main/ets/core/browser/tabsOverview/BrowserTabsOverviewCollection.ets', () => ({}));
+
+test('large tab collections count rows without building previews and look up each icon in one pass', () => {
+  const { BrowserTabsOverlayViewModel } = load(
+    'AiraBrowser/entry/src/main/ets/core/browser/BrowserTabsOverlayViewModel.ets', () => ({}));
+  const { BrowserTabsOverviewSectionPolicy } = load(
+    'AiraBrowser/entry/src/main/ets/core/browser/tabsOverview/BrowserTabsOverviewSectionPolicy.ets', () => ({}));
+  const Overlay = loadComponentMethods(
+    'AiraBrowser/entry/src/main/ets/app/components/browser/BrowserTabsFloatingOverlay.ets',
+    ['countSectionItems', 'resolveVisibleItems', 'resolveListStackMetrics', 'resolveVisibleRowCount',
+      'isListLayout', 'isStackLayout', 'resolveCollection'], { BrowserTabsOverviewCollection });
+  const tabs = Array.from({ length: 503 }, (_, i) => ({ id: 't' + i, isHome: i === 0, private: i === 1 }));
+  let reads = 0, builds = 0;
+  const icons = tabs.map(tab => ({ get id() { reads++; return tab.id; } }));
+  const overlay = Object.assign(new Overlay(), {
+    tabs, selectedSection: 'tabs', removalState: { locallyRemovedTabIds: ['t2'] },
+    sectionPolicy: Object.assign(Object.create(BrowserTabsOverviewSectionPolicy.prototype),
+      { isPrivateTab: tab => tab.private }),
+    previewStates: [], siteIconStates: icons,
+    overlayViewModel: {
+      indexIdentityIcons: BrowserTabsOverlayViewModel.prototype.indexIdentityIcons,
+      buildItemPresentation(tab, _, icon) { builds++; assert.equal(icon.id, tab.id); return { id: tab.id }; }
+    },
+    layoutState: { layoutStyle: 'list', itemHeight: 52, gridGap: 10 },
+    resolveRootHeight: () => 844, resolveContentTopPadding: () => 60, resolveContentBottomPadding: () => 100
+  });
+  assert.equal(overlay.countSectionItems(), 500);
+  assert.equal(overlay.resolveListStackMetrics().maxScroll, 500 * 62 - 10 - 684);
+  assert.equal(overlay.resolveVisibleRowCount(true), 12, 'no extra row when the top falls in a gap');
+  assert.equal(builds, 0);
+  const initialReads = reads;
+  assert.ok(initialReads <= 2 * tabs.length);
+  const items = overlay.resolveVisibleItems();
+  assert.equal(reads, initialReads, 'alignment and rendering share the same index');
+  assert.equal(items.length, 500);
+  assert.equal(builds, 0, 'positioning needs no card content');
+  for (const item of items) {
+    assert.equal(item.presentation.id, item.id);
+    assert.equal(item.presentation.id, item.id);
+  }
+  assert.equal(overlay.resolveVisibleItems(), items);
+  assert.equal(builds, 500);
+  assert.ok(reads <= 3 * tabs.length);
+});
+
+test('all layouts reuse one projection for keys and positions while late updates reach retained cards', () => {
+  const Overlay = loadComponentMethods(
+    'AiraBrowser/entry/src/main/ets/app/components/browser/BrowserTabsFloatingOverlay.ets',
+    ['resolveCollection', 'resolveVisibleItems', 'resolveItemPresentation', 'buildCardIdentityKey', 'isStackLayout',
+      'refreshOverviewItems', 'publishDeckPosition', 'recordDeckSlots', 'buildDeckSlotMap'], {
+      BrowserTabsOverviewCollection, sharedBrowserTabsOverviewThumbnailStore: { getThumbnail() {} }
+    });
+  for (const layoutStyle of ['grid', 'horizontal_cards', 'stack', 'list']) {
+    let projections = 0, builds = 0;
+    const tabs = Array.from({ length: 1000 }, (_, n) => ({ id: 't' + n, lastActiveAt: n, section: 'tabs' }));
+    const overlay = Object.assign(new Overlay(), {
+      tabs, layoutState: { layoutStyle }, selectedSection: 'tabs', activeTabId: 't1', openRequestVersion: 1,
+      scrollItems: new BrowserTabsOverviewDataSource(), resolveBlankSlotCount: () => 0,
+      deckItems: [], deckSwipeTabId: '', horizontalDeckPosition: 0, pendingDeckDismissTabId: '',
+      stackLayoutPolicy: policy, deckMotion: { isDragging: () => false, setPosition: x => x },
+      settleDeckToNearestCard() {},
+      sectionPolicy: { resolveTabsForSection(source, section) {
+        projections++;
+        return source.filter(tab => tab.section === section);
+      } },
+      resolveStackTabs: source => source.slice().reverse(),
+      previewStates: [], siteIconStates: [], removalState: { locallyRemovedTabIds: [] }, blurPrivateTabPreviews: true,
+      overlayViewModel: {
+        indexIdentityIcons: icons => new Map(icons.map(icon => [icon.id, icon])),
+        resolvePreviewKind: (_, preview) => preview ? 'snapshot' : 'pending',
+        buildItemPresentation(tab, preview, icon, blur) {
+          builds++;
+          return { id: tab.id, preview, icon, blur };
+        }
+      }
+    });
+    overlay.refreshOverviewItems();
+    const items = overlay.resolveVisibleItems();
+    for (const item of items) {
+      assert.equal(overlay.resolveCollection().indexOf(item.id), item.index);
+      assert.equal(overlay.buildCardIdentityKey(item), item.id + '|pending|none');
+    }
+    assert.equal(projections, 1);
+    assert.equal(builds, 0, 'keying and positioning must skip title and preview construction');
+    const retained = items[30];
+    assert.equal(overlay.resolveItemPresentation(retained).blur, true);
+    assert.equal(overlay.resolveItemPresentation(retained).id, retained.id);
+    assert.equal(builds, 1);
+    overlay.previewStates = [{ tabId: retained.id }];
+    overlay.refreshOverviewItems();
+    assert.equal(overlay.resolveItemPresentation(retained).preview, overlay.previewStates[0]);
+    overlay.siteIconStates = [{ id: retained.id }];
+    overlay.refreshOverviewItems();
+    assert.equal(overlay.resolveItemPresentation(retained).icon, overlay.siteIconStates[0]);
+    overlay.blurPrivateTabPreviews = false;
+    overlay.refreshOverviewItems();
+    assert.equal(overlay.resolveItemPresentation(retained).blur, false);
+    overlay.removalState = { locallyRemovedTabIds: [retained.id] };
+    assert.equal(overlay.resolveCollection().indexOf(retained.id), -1);
+    overlay.selectedSection = 'privacy';
+    assert.equal(overlay.resolveVisibleItems().length, 0);
+    assert.equal(projections, 6);
+  }
+});
+
+test('thumbnail subscribers see the published image immediately and stale writes stay silent', () => {
+  const observed = [];
+  const { BrowserTabsOverviewThumbnailStore } = load(
+    'AiraBrowser/entry/src/main/ets/core/browser/tabsOverview/BrowserTabsOverviewThumbnailStore.ets',
+    () => ({ hilog: { info() {} } }),
+    { AppStorage: { setOrCreate(_, version) { observed.push([version, store.getThumbnail('a')?.imageUri]); } } });
+  const store = new BrowserTabsOverviewThumbnailStore();
+  store.rememberUri('a', 'file://one', 100, 200, 1);
+  store.rememberUri('a', 'file://two', 100, 200, 2);
+  store.rememberUri('a', 'file://one', 100, 200, 1);
+  assert.deepEqual(observed, [[1, 'file://one'], [2, 'file://two']]);
+});
+
+test('home card stagger starts on the visible bottom rows, leading with each row’s rightmost card', () => {
+  const order = (count, columns, rows) => Array.from(homeEntryMotion.resolveHomeGridEntryOrder(count, columns, rows));
+  assert.deepEqual(order(0, 3, 2), []);
+  assert.deepEqual(order(1, 3, 2), [0]);
+  assert.deepEqual(order(120, 3, 2), [116, 115, 114, 119, 118, 117]);
+  assert.deepEqual(order(121, 3, 2), [119, 118, 117, 120]);
+  assert.deepEqual(order(122, 3, 2), [119, 118, 117, 121, 120]);
+  assert.deepEqual(order(135, 1, 5), [130, 131, 132, 133, 134]);
+});
+
+test('home card stagger compresses the gap on tall screens without grouping later cards together', () => {
+  const delay = (rank, count) => homeEntryMotion.resolveHomeCardEntryDelayMs(rank, count);
+  assert.equal(delay(0, 0), 0);
+  assert.equal(delay(0, 1), 0);
+  for (const count of [2, 5, 12, 24]) {
+    assert.equal(delay(0, count), 0);
+    for (let rank = 1; rank < count; rank++) {
+      assert.ok(delay(rank, count) > delay(rank - 1, count));
+    }
+    assert.ok(delay(count - 1, count) <= 96);
+  }
+  assert.ok(delay(1, 24) < delay(1, 2));
+});
+
+test('home card stagger inspects only the visible window for 503 tabs in every layout', () => {
+  const Overlay = loadComponentMethods(
+    'AiraBrowser/entry/src/main/ets/app/components/browser/BrowserTabsFloatingOverlay.ets',
+    ['buildHomeCardEntry', 'isStackLayout', 'isHorizontalCardsLayout', 'isListLayout',
+      'resolveDeckItems', 'resolveDeckMetrics', 'resolveDeckIndex']);
+  const items = Array.from({ length: 503 }, (_, index) => ({ id: `tab${index}`, index }));
+  const focus = 260;
+  for (const [layoutStyle, expected, rightEdge] of [
+    ['grid', [500, 499, 498, 502, 501], 390],
+    ['list', [501, 502], 390],
+    ['horizontal_cards', [261, 260, 259], 633],
+    ['stack', [261, 260, 259, 258], 573]
+  ]) {
+    let keys = 0, metrics = 0;
+    const overlay = Object.assign(new Overlay(), {
+      layoutState: { layoutStyle, columnCount: layoutStyle === 'grid' ? 3 : 1, cardWidth: 280, gridGap: 18 },
+      animationViewModel: homeEntryMotion, resolveRootWidth: () => 390, resolveVisibleRowCount: () => 2,
+      horizontalDeckPosition: focus, deckWindowIndex: focus, deckItems: items, deckSlotIndexById: {},
+      stackLayoutPolicy: {
+        resolveVisibleRange: (...args) => policy.resolveVisibleRange(...args),
+        resolveCachedCard(...args) { metrics++; return policy.resolveCachedCard(...args); }
+      },
+      buildCardIdentityKey(item) { keys++; return item.id; }
+    });
+    const { cards, distance } = overlay.buildHomeCardEntry(items, focus);
+    const ordered = Object.keys(cards).sort((a, b) => cards[a].delayMs - cards[b].delayMs);
+    assert.deepEqual(ordered, expected.map(index => items[index].id), layoutStyle);
+    assert.equal(keys, expected.length, layoutStyle);
+    assert.ok(metrics <= 7, 'only the render window including one warm slot should need metrics');
+    assert.ok(distance >= rightEdge, 'the rightmost peek should start beyond the left edge');
+    ordered.forEach((id, rank) =>
+      assert.equal(cards[id].delayMs, homeEntryMotion.resolveHomeCardEntryDelayMs(rank, expected.length)));
+  }
+});
+
+test('web stack entries keep the active card on top through both positioning passes and resident reopens', () => {
+  const root = 'AiraBrowser/entry/src/main/ets';
+  const core = root + '/core/browser';
+  const { BrowserTabsOverviewStackOrder } = load(core + '/tabsOverview/BrowserTabsOverviewStackOrder.ets', () => ({}));
+  const { BrowserTabsOverviewStackMotion } = load(core + '/tabsOverview/BrowserTabsOverviewStackMotion.ets',
+    () => exportsUnderTest);
+  const { BrowserTabsOverviewShadowViewModel } = load(core + '/BrowserTabsOverviewShadowViewModel.ets', () => ({}));
+  const { BrowserTabsFloatingEntryTargetCoordinator } = load(
+    core + '/tabsOverview/BrowserTabsFloatingEntryTargetCoordinator.ets', () => ({}));
+  const { BrowserTabsOverviewSectionPolicy } = load(core + '/tabsOverview/BrowserTabsOverviewSectionPolicy.ets',
+    () => ({}));
+  const Overlay = loadComponentMethods(root + '/app/components/browser/BrowserTabsFloatingOverlay.ets', [
+    'initializeForOpen', 'handleOpenRequested', 'prepareOverviewItems', 'seedDeckPosition',
+    'positionCardsForCurrentSection', 'scrollToEntryTargetForEntry', 'resolveDisplacementTargetIndex',
+    'resolveEntryTargetTabId', 'shouldPrepareEntryTarget', 'isEntryDisplacementActive', 'beginEntryTargetPreparationIfNeeded',
+    'resolveVisibleItems', 'resolveCollection', 'publishDeckPosition', 'isStackLayout', 'refreshOverviewItems', 'recordDeckSlots',
+    'buildDeckSlotMap', 'resolveDeckIndex', 'resolveDeckMetrics', 'resolveDeckCardLayerZIndex',
+    'resolveDeckEntryMorphSlot', 'resolveMorphCoveredTabId', 'resolveDeckPreviewRect', 'buildDeckPreviewRect',
+    'resolveItemHeight', 'isLocallyRemovedTab', 'selectOverviewTab', 'toSelectRect', 'stopDeckMotion',
+    'beginDeckDismiss', 'hasDeckSlotChange', 'commitPendingDeckDismiss', 'handleTabsChanged', 'syncLocalRemovalStateFromTabs'
+  ], { BrowserTabsOverviewCollection, FLOATING_TABS_REORDER_DURATION_MS: 360, animateTo: (_, apply) => apply() });
+  const order = new BrowserTabsOverviewStackOrder();
+  const original = ['a', 'b', 'home', 'c', 'private', 'd'];
+  const tabs = original.map((id, index) => ({ id, lastActiveAt: index, isHome: id === 'home' }));
+  const ids = items => Array.from(items, item => item.id);
+  const entryTargetCoordinator = new BrowserTabsFloatingEntryTargetCoordinator();
+  let selected, closed;
+  let projections = 0;
+  const overlay = Object.assign(new Overlay(), {
+    scrollItems: new BrowserTabsOverviewDataSource(),
+    tabs, activeSection: 'tabs', sideEntryAnimationEnabled: false, horizontalDeckPosition: 0, deckItems: [],
+    layoutState: { layoutStyle: 'stack', cardWidth: 280, previewHeight: 460, identityHeaderHeight: 34, identityPreviewGap: 8 },
+    entryTargetCoordinator, entryTargetPreparationState: entryTargetCoordinator.buildIdleState(),
+    stackLayoutPolicy: policy, deckMotion: new BrowserTabsOverviewStackMotion(), pendingDeckDismissTabId: '',
+    shadowViewModel: new BrowserTabsOverviewShadowViewModel(), sectionPolicy: Object.assign(
+      Object.create(BrowserTabsOverviewSectionPolicy.prototype), { isPrivateTab: tab => tab.id === 'private' }),
+    resolveStackTabs(source) { projections++; return order.project(source); }, previewStates: [], siteIconStates: [],
+    overlayViewModel: { indexIdentityIcons: () => new Map(), buildItemPresentation: tab => tab.title },
+    resolveRootLeft: () => 0, resolveRootTop: () => 0, resolveRootWidth: () => 390, resolveRootHeight: () => 844,
+    resolveHorizontalContentPadding: () => ({ top: 60, bottom: 100 }), paintsMorphInDeck: () => true,
+    animationViewModel: { getFloatingCardEntryCurve() {} }, onCloseTab: id => { closed = id; },
+    onSelectTab(id, rect) { selected = id; close(rect.left + rect.width / 2, 195); },
+    clearDeckDismissCommitTimer() {}, scheduleDeckDismissCommit() {}, settleDeckToNearestCard() {},
+    syncLayoutState() {}, refreshSegmentGuidePending() {}, resetHomeCardEntry() {}, prefersReducedMotion: () => false,
+    resetEntryTargetPreparation() {}, resolveEntryDisplacementInitialProgress() {}, syncEntryDisplacementFromProps() {},
+    armListEntryCrossfade() {}, prepareBottomEntryAnimation() {}, refreshBottomChromeCounts() {}, syncSiteIcons() {},
+    scheduleEntryTargetReady() {}
+  });
+  const open = (id, first) => {
+    overlay.activeTabId = overlay.entryDisplacementTabId = overlay.morphCoveredTabId = id;
+    order.reconcile(ids(overlay.tabs), id);
+    order.beginOpen(id);
+    if (first) overlay.initializeForOpen();
+    else overlay.handleOpenRequested();
+    const last = overlay.deckItems.length - 1;
+    assert.equal(overlay.deckItems[last].id, id);
+    assert.equal(overlay.horizontalDeckPosition, last, 'initial layout seeds the top card');
+    const beforeScroll = projections;
+    overlay.positionCardsForCurrentSection();
+    assert.equal(projections, beforeScroll, 'the second positioning pass should reuse recorded deck slots');
+    assert.equal(overlay.horizontalDeckPosition, last, 'deferred web positioning must not restore storage order');
+    assert.equal(overlay.entryTargetPreparationState.scrollIssuedTabId, id);
+    assert.equal(overlay.resolveDeckEntryMorphSlot(), last);
+    assert.equal(overlay.resolveDeckCardLayerZIndex(overlay.deckItems[last]), last * 2);
+    assert.ok(overlay.deckItems.slice(0, last).every(item => overlay.resolveDeckMetrics(item).offsetX < 0));
+    overlay.entryDisplacementTabId = overlay.morphCoveredTabId = '';
+  };
+  open('b', true);
+  const firstOrder = ids(overlay.deckItems);
+  assert.deepEqual(firstOrder, ['a', 'c', 'd', 'b']);
+  overlay.seedDeckPosition(1);
+  overlay.selectOverviewTab('c');
+  assert.equal(selected, 'c');
+  order.reconcile(ids(tabs), selected);
+  overlay.refreshOverviewItems();
+  assert.deepEqual(ids(overlay.deckItems), firstOrder, 'selection must not move the outgoing snapshot');
+  open(selected, false);
+  const secondOrder = ['a', 'd', 'b', 'c'];
+  assert.deepEqual(ids(overlay.deckItems), secondOrder);
+  assert.deepEqual(ids(tabs), original);
+
+  // Background metadata can change without the user choosing a different card.
+  overlay.tabs = tabs.map(tab => tab.id === 'a' ? { ...tab, title: 'updated', lastActiveAt: 100 } : tab);
+  overlay.handleTabsChanged();
+  assert.deepEqual(ids(overlay.deckItems), secondOrder);
+  assert.equal(overlay.deckItems[0].presentation, 'updated');
+  overlay.beginDeckDismiss('c');
+  overlay.refreshOverviewItems();
+  overlay.commitPendingDeckDismiss();
+  assert.equal(closed, 'c');
+  overlay.tabs = overlay.tabs.filter(tab => tab.id !== closed);
+  overlay.activeTabId = 'a';
+  order.reconcile(ids(overlay.tabs), overlay.activeTabId);
+  overlay.handleTabsChanged();
+  assert.deepEqual(ids(overlay.deckItems), ['a', 'd', 'b']);
+  assert.equal(overlay.deckItems[overlay.horizontalDeckPosition].id, 'b');
+  assert.equal(overlay.resolveDisplacementTargetIndex(closed), -1);
+
+  for (const layoutStyle of ['grid', 'horizontal_cards', 'list']) {
+    overlay.layoutState.layoutStyle = layoutStyle;
+    const expected = layoutStyle === 'list' ? ['b', 'd', 'a'] : ['a', 'b', 'd'];
+    overlay.resolveBlankSlotCount = () => 0;
+    overlay.refreshOverviewItems();
+    assert.equal(overlay.deckItems.length, 0);
+    assert.deepEqual(ids(overlay.resolveVisibleItems()), expected);
+    assert.equal(overlay.resolveDisplacementTargetIndex('b'), expected.indexOf('b'));
+  }
+  overlay.layoutState.layoutStyle = 'stack';
+  overlay.refreshOverviewItems();
+  assert.equal(overlay.scrollItems.totalCount(), 0);
+  assert.equal(overlay.resolveDisplacementTargetIndex('b'), 2, 'same-order reentry must restore cleared slots');
+});
+
+test('dragging and settling 1000 stacked tabs updates the render window only at slot boundaries', () => {
+  const { BrowserTabsOverviewStackMotion } = load(
+    'AiraBrowser/entry/src/main/ets/core/browser/tabsOverview/BrowserTabsOverviewStackMotion.ets',
+    () => exportsUnderTest);
+  const Overlay = loadComponentMethods(
+    'AiraBrowser/entry/src/main/ets/app/components/browser/BrowserTabsFloatingOverlay.ets',
+    ['publishDeckPosition', 'resolveDeckItems']);
+  const items = Array.from({ length: 1000 }, (_, index) => ({ index, id: 'tab' + index }));
+  const overlay = Object.assign(new Overlay(), {
+    deckItems: items, layoutState: { cardWidth: 280 }, resolveRootWidth: () => 390,
+    stackLayoutPolicy: new exportsUnderTest.BrowserTabsOverviewStackLayoutPolicy()
+  });
+  let position = 0, windowIndex = 0, windowWrites = 0, positionReads = 0;
+  Object.defineProperties(overlay, {
+    horizontalDeckPosition: { get() { positionReads++; return position; }, set(value) { position = value; } },
+    deckWindowIndex: { get() { return windowIndex; }, set(value) { windowWrites++; windowIndex = value; } }
+  });
+  const publish = value => {
+    const expected = Math.floor(value);
+    const writes = windowWrites + Number(windowIndex !== expected);
+    overlay.publishDeckPosition(value);
+    assert.equal(position, value, 'card transforms keep the fractional position');
+    assert.equal(windowIndex, expected);
+    assert.equal(windowWrites, writes, 'a fractional step must not write the same window again');
+    const reads = positionReads;
+    const visible = overlay.resolveDeckItems();
+    assert.equal(positionReads, reads, 'ForEach must not subscribe to the per-frame position');
+    const { first, last } = policy.resolveVisibleRange(value, items.length, 390, 280);
+    assert.equal(visible[0].index, first);
+    assert.ok(visible.at(-1).index >= last && visible.at(-1).index <= last + 1);
+    if (value === 500) assert.equal(visible.at(-1).index, last + 1, 'keep the next edge card warm at rest');
+  };
+  for (const value of [-0.3, 0, 0.01, 0.99, 1, 998.99, 999, 999.2]) publish(value);
+  const motion = new BrowserTabsOverviewStackMotion();
+  publish(motion.seed(500, items.length));
+  motion.begin();
+  const before = windowWrites;
+  for (let x = -1; x >= -84; x--) publish(motion.drag(x, 280, items.length));
+  assert.equal(windowWrites, before);
+  const frames = [];
+  const target = policy.release(position, -1500, 280, items.length).target;
+  motion.release(-1500, 280, items.length, callback => frames.push(callback), publish);
+  for (let frame = 0; frames.length && frame < 600; frame++) frames.shift()(frame * 1e9 / 120);
+  assert.equal(frames.length, 0);
+  assert.equal(position, target);
+  assert.equal(windowWrites - before, target - 500);
+});
+
+test('stack geometry caches each visible slot once and follows the live slot, position, width and count', () => {
+  const Overlay = loadComponentMethods(
+    'AiraBrowser/entry/src/main/ets/app/components/browser/BrowserTabsFloatingOverlay.ets',
+    ['resolveDeckMetrics', 'resolveDeckIndex']);
+  const layout = new exportsUnderTest.BrowserTabsOverviewStackLayoutPolicy();
+  const calculate = layout.resolveCard.bind(layout);
+  let calculations = 0;
+  layout.resolveCard = (...args) => { calculations++; return calculate(...args); };
+  const overlay = Object.assign(new Overlay(), {
+    deckItems: Array.from({ length: 1000 }, (_, index) => ({ index, id: 'tab' + index })),
+    deckSlotIndexById: {}, horizontalDeckPosition: 998.25, layoutState: { cardWidth: 280 },
+    stackLayoutPolicy: layout
+  });
+  const item = overlay.deckItems[996];
+  const check = (card, slot) => {
+    const expected = policy.resolveCard(slot, overlay.horizontalDeckPosition,
+      overlay.deckItems.length, overlay.layoutState.cardWidth);
+    for (let i = 0; i < 8; i++) assert.deepEqual(overlay.resolveDeckMetrics(card), expected);
+  };
+  check(item, 996);
+  check(overlay.deckItems[995], 995);
+  check(item, 996);
+  assert.equal(calculations, 2);
+  overlay.deckSlotIndexById[item.id] = 997;
+  check(item, 997);
+  assert.equal(calculations, 3, 'a reused card must follow its recorded slot');
+  overlay.horizontalDeckPosition = 998.5;
+  check(item, 997);
+  assert.equal(calculations, 4);
+  overlay.layoutState.cardWidth = 360;
+  check(item, 997);
+  assert.equal(calculations, 5);
+  overlay.deckItems.length = 998;
+  check(item, 997);
+  assert.equal(calculations, 6, 'removing tabs changes the overscroll bound even at the same position');
+});
+
+test('scrolling styles use one lazy source, including the grid dismissal cells', () => {
+  const browser = path.resolve(__dirname, '../AiraBrowser/entry/src/main/ets/app/components/browser');
+  const overlay = fs.readFileSync(path.join(browser, 'BrowserTabsFloatingOverlay.ets'), 'utf8');
+  for (const [builder, cache] of [['buildGridCardsLayer', 1], ['buildHorizontalCardsLayer', 2], ['buildListLayer', 4]]) {
+    const start = overlay.indexOf('private ' + builder + '(');
+    const body = overlay.slice(start, overlay.indexOf('\n  }', start));
+    assert.equal(body.match(/LazyForEach\(this\.scrollItems,/g)?.length, 1);
+    assert.doesNotMatch(body, /\bForEach\(/);
+    assert.ok(body.includes('.cachedCount(' + cache + ')'));
+  }
+  assert.match(overlay, /if \(typeof item === 'string'\) \{\s*this\.buildBlankGridItem\(\)/);
+  assert.match(overlay, /this\.resolveListItemIndex\(item\.id\) === 0/);
+  const card = fs.readFileSync(path.join(browser, 'BrowserTabOverviewCard.ets'), 'utf8');
+  assert.match(card, /Image\(this\.resolveRenderableSnapshotImageUri\(\)\)[\s\S]*?\.autoResize\(true\)/);
+});
+
+test('a thousand tabs can jump to a small render window and refresh it without reloading for icons', () => {
+  const Overlay = loadComponentMethods(
+    'AiraBrowser/entry/src/main/ets/app/components/browser/BrowserTabsFloatingOverlay.ets', [
+      'refreshOverviewItems', 'resolveCollection', 'resolveVisibleItems', 'resolveItemPresentation',
+      'prepareOverviewItems', 'countSectionItems', 'handleCardContentChanged', 'handleActiveTabChanged',
+      'isStackLayout', 'isListLayout', 'isHorizontalCardsLayout', 'resolveBlankSlotCount', 'resolveVisibleRowCount',
+      'scrollToBottomForEntry', 'resolveDisplacementTargetIndex', 'resolveSelectionDisplacement',
+      'resolveSelectionDisplacementIndex', 'resolveDisplacementColumnCount', 'resolveListItemIndex',
+      'resolveCardTranslateX', 'refreshGridSlots'
+    ], { BrowserTabsOverviewCollection, ScrollAlign: { END: 'end', CENTER: 'center' } });
+  const tabs = Array.from({ length: 1001 }, (_, i) => ({ id: 'tab' + i, lastActiveAt: 1, section: 'tabs' }));
+  for (const layoutStyle of ['grid', 'horizontal_cards', 'list']) {
+    let builds = 0;
+    const jumps = [], reloads = [];
+    const source = new BrowserTabsOverviewDataSource();
+    const listener = { onDataReloaded: () => reloads.push(source.totalCount()) };
+    source.registerDataChangeListener(listener);
+    source.registerDataChangeListener(listener);
+    const overlay = Object.assign(new Overlay(), {
+      tabs, selectedSection: 'tabs', activeTabId: 'tab750', selectionDisplacementTabId: 'tab850',
+      layoutState: { layoutStyle, columnCount: 3, itemHeight: 120, gridGap: 10, cardWidth: 105 },
+      scrollItems: source, deckItems: [], siteIconStates: [], previewStates: [],
+      removalState: { locallyRemovedTabIds: [] },
+      resolveContentTopPadding: () => 60, resolveContentBottomPadding: () => 100, resolveRootHeight: () => 810,
+      sectionPolicy: { resolveTabsForSection: (all, section) => all.filter(tab => tab.section === section) },
+      overlayViewModel: {
+        indexIdentityIcons: states => new Map(states.map(icon => [icon.id, icon])),
+        buildItemPresentation(tab, _preview, icon) { builds++; return { id: tab.id, icon }; }
+      },
+      selectionDisplacementCoordinator: { resolveForLayout: (_style, input) => input },
+      scroller: { scrollToIndex: (...args) => jumps.push(args) }, resolveEntryProgress: () => 1
+    });
+    overlay.prepareOverviewItems();
+    overlay.scrollToBottomForEntry();
+    assert.deepEqual(jumps, [layoutStyle === 'horizontal_cards' ? [750, false, 'center'] : [1000, false, 'end']]);
+    assert.equal(overlay.countSectionItems(), 1001);
+    assert.deepEqual(reloads, [layoutStyle === 'grid' ? 1002 : 1001]);
+    if (layoutStyle === 'grid') assert.equal(typeof source.getData(1001), 'string');
+    if (layoutStyle === 'list') assert.equal(source.getData(1000).id, 'tab750');
+    assert.equal(builds, 0, 'a jump must not generate skipped previews');
+    const end = jumps[0][0];
+    for (let i = end - 5; i <= end; i++) {
+      const item = source.getData(i);
+      assert.equal(overlay.resolveItemPresentation(item).id, item.id);
+    }
+    assert.equal(builds, 6);
+    const retained = source.getData(end - 1);
+    const icon = { id: retained.id };
+    overlay.siteIconStates = [icon];
+    overlay.handleCardContentChanged();
+    assert.equal(reloads.length, 1, 'updating content must leave the lazy window mounted');
+    assert.equal(overlay.resolveItemPresentation(retained).icon, icon);
+    assert.equal(source.getData(end - 1).presentation.icon, icon);
+    assert.equal(builds, 7);
+    overlay.removalState = { locallyRemovedTabIds: ['tab0'] };
+    overlay.refreshOverviewItems();
+    assert.equal(reloads.length, 2, 'same-sized grids must notify when a card becomes a filler');
+    assert.equal(overlay.resolveSelectionDisplacement(retained).itemIndex, end - 2);
+    Object.assign(overlay, {
+      exiting: true, isMorphCoveredTab: () => false, isSelectionDisplacementActive: () => false,
+      isSelectionMorphWaitingForDisplacement: () => false, isEntryDisplacementActive: () => false,
+      resolveLeftFlyOffsetX: slot => slot
+    });
+    assert.equal(overlay.resolveCardTranslateX(retained), end - 2, 'exit must follow the new column');
+    assert.equal(overlay.resolveListItemIndex('tab1'), 0);
+    if (layoutStyle === 'list') {
+      overlay.activeTabId = 'tab22';
+      overlay.handleActiveTabChanged();
+      assert.equal(source.getData(999).id, 'tab22');
+    } else if (layoutStyle === 'grid') {
+      overlay.layoutState.columnCount = 4;
+      overlay.prepareOverviewItems();
+      assert.equal(source.totalCount(), 1000);
+    }
+    source.unregisterDataChangeListener(listener);
+    const before = reloads.length;
+    overlay.selectedSection = 'privacy';
+    overlay.refreshOverviewItems();
+    assert.equal(overlay.countSectionItems(), 0);
+    assert.equal(source.totalCount(), layoutStyle === 'grid' ? 24 : 0);
+    overlay.resolveRootHeight = () => 1000;
+    overlay.refreshGridSlots();
+    assert.equal(source.totalCount(), layoutStyle === 'grid' ? 28 : 0, 'same cell size, taller viewport');
+    assert.equal(reloads.length, before);
+  }
+});
+
+test('a recycled card or a new gesture cancels the previous swipe rebound', () => {
+  const timers = new Map();
+  let next = 0;
+  const Card = loadComponentMethods(
+    'AiraBrowser/entry/src/main/ets/app/components/browser/BrowserTabOverviewItem.ets',
+    ['settleLocalSwipe', 'clearSwipeSettleTimer', 'resetLocalInteractionStateForReuse', 'beginLocalSwipe'], {
+      TAB_OVERVIEW_ITEM_SWIPE_SNAP_BACK_DURATION_MS: 260,
+      setTimeout(fn) { timers.set(next, fn); return next++; },
+      clearTimeout(id) { timers.delete(id); }
+    });
+  const card = Object.assign(new Card(), {
+    tabEnabled: true, swipeSettleTimer: -1, onSwipeStart() {},
+    clearSwipeDismissTimer() {}, clearCloseSelectionSuppressionTimer() {}
+  });
+  card.settleLocalSwipe();
+  assert.equal(timers.size, 1);
+  card.resetLocalInteractionStateForReuse();
+  assert.equal(timers.size, 0);
+  card.settleLocalSwipe();
+  card.beginLocalSwipe();
+  assert.equal(timers.size, 0);
+  assert.equal(card.localSwipePhase, 'dragging');
+  card.settleLocalSwipe();
+  timers.get(2)();
+  assert.equal(card.localSwipePhase, 'idle');
+});

@@ -51,6 +51,7 @@ function load(relative) {
 }
 const policy = load('core/browser/BrowserToolbarChromeStylePolicy');
 const { BrowserWebViewportCoordinator } = load('core/browser/BrowserWebViewportCoordinator');
+const { BrowserTabsOverviewStackOrder } = load('core/browser/tabsOverview/BrowserTabsOverviewStackOrder');
 const { BrowserWindowAvoidAreaCoordinator } = load('core/browser/BrowserWindowAvoidAreaCoordinator');
 const { BrowserWebTopImmersionSessionCoordinator } = load('core/browser/BrowserWebTopImmersionSessionCoordinator');
 const source = fs.readFileSync(path.join(root, 'app/pages/BrowserShellPage.ets'), 'utf8');
@@ -143,6 +144,7 @@ function fixture(style = 'split', safeInset = 39, quickSearchHeight = 0, home = 
       }
     },
     browserAddressBarTabSwipeCoordinator: { reconcile() {} },
+    tabsOverviewSessionCoordinator: { stackOrder: new BrowserTabsOverviewStackOrder() },
     browserWebBottomSafeAreaCoordinator: { retainTabs() {}, reconcile() {} },
     browserWebToolbarClearanceCoordinator: { retainTabs() {} },
     browserShellRouteCoordinator: { reconcilePhoneNativeTabHandoff() {} },

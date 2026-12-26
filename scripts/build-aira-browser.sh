@@ -83,6 +83,7 @@ SHARED_HTML_VIEWER_GUARD_SCRIPT="${REPO_ROOT}/scripts/check-aira-shared-html-vie
 QQ_WEB_LOGIN_GUARD_SCRIPT="${REPO_ROOT}/scripts/check-aira-qq-web-login.cjs"
 WEB_SWIPE_NAVIGATION_GUARD_SCRIPT="${REPO_ROOT}/scripts/check-aira-web-swipe-navigation.cjs"
 TABS_STACK_GUARD_SCRIPT="${REPO_ROOT}/scripts/check-aira-tabs-stack.cjs"
+TABS_OVERVIEW_ICONS_GUARD_SCRIPT="${REPO_ROOT}/scripts/check-aira-tabs-overview-icons.cjs"
 VERTICAL_TABS_CLOSE_GUARD_SCRIPT="${REPO_ROOT}/scripts/check-aira-vertical-tabs-close.cjs"
 RENDERER_RECOVERY_GUARD_SCRIPT="${REPO_ROOT}/scripts/check-aira-renderer-recovery.cjs"
 SAME_DOCUMENT_RESTORABLE_STATE_GUARD_SCRIPT="${REPO_ROOT}/scripts/check-aira-same-document-restorable-state.cjs"
@@ -485,6 +486,7 @@ for swipe_guard in \
   "${CLOSED_TAB_SESSION_RESTORE_GUARD_SCRIPT}" \
   "${HOME_FORWARD_RETURN_GUARD_SCRIPT}" \
   "${TABS_STACK_GUARD_SCRIPT}" \
+  "${TABS_OVERVIEW_ICONS_GUARD_SCRIPT}" \
   "${VERTICAL_TABS_CLOSE_GUARD_SCRIPT}" \
   "${RENDERER_RECOVERY_GUARD_SCRIPT}" \
   "${WEB_SWIPE_NAVIGATION_GUARD_SCRIPT}"; do

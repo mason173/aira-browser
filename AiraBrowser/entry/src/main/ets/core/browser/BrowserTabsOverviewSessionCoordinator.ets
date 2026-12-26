@@ -54,6 +54,7 @@ import {
   buildBrowserTabsSharedSnapshotIdleState
 } from './BrowserTabsSharedSnapshotTransitionCoordinator';
 import { BrowserTabsOverviewStyleEntryPolicy } from './tabsOverview/BrowserTabsOverviewStyleEntryPolicy';
+import { BrowserTabsOverviewStackOrder } from './tabsOverview/BrowserTabsOverviewStackOrder';
 import { BrowserTabsOverviewDismissCoordinator } from './tabsOverview/BrowserTabsOverviewDismissCoordinator';
 import {
   BrowserTabsOverviewSnapshotMorphSource,
@@ -648,6 +649,7 @@ export class BrowserTabsOverviewSessionCoordinator {
   private readonly hostedWebLayerPresentationViewModel: BrowserHostedWebLayerPresentationViewModel;
   private selectionPolicy: BrowserTabSharedSnapshotSelectionPolicy = new BrowserTabSharedSnapshotSelectionPolicy();
   private keyboardCoordinator: BrowserTabsOverviewKeyboardCoordinator = new BrowserTabsOverviewKeyboardCoordinator();
+  readonly stackOrder: BrowserTabsOverviewStackOrder = new BrowserTabsOverviewStackOrder();
   private actionPolicy: BrowserTabsOverviewActionBarPolicy = new BrowserTabsOverviewActionBarPolicy();
   private profileBoundaryService: BrowserProfileBoundaryService = new BrowserProfileBoundaryService();
   private readonly tabManager: BrowserTabManagerPort;
@@ -662,7 +664,10 @@ export class BrowserTabsOverviewSessionCoordinator {
   private readonly fixedDependencies: BrowserTabsOverviewFixedDependencies;
   private resolveHost: () => BrowserTabsOverviewSessionHost;
   private keyboardHost: BrowserTabsOverviewKeyboardApplicationHost = {
-    getTabs: (): BrowserTabState[] => this.resolveHost().readSessionFacts().tabs,
+    getTabs: (): BrowserTabState[] => {
+      const facts = this.resolveHost().readSessionFacts();
+      return facts.tabOverviewLayoutStyle === 'stack' ? this.stackOrder.project(facts.tabs) : facts.tabs;
+    },
     isPrivacySectionActive: (): boolean => this.presentationState.activeSection === 'privacy',
     getActiveTabId: (): string => this.resolveHost().readSessionFacts().activeTabId,
     getSelectedTabId: (): string => this.presentationState.keyboardSelectedTabId,
@@ -1503,6 +1508,7 @@ export class BrowserTabsOverviewSessionCoordinator {
     if (!openedFromHome) {
       host.executeEffect({ type: 'flush_scroll_deferred_page_metadata', tabId: activeTabIdAtOpen });
     }
+    this.stackOrder.beginOpen(activeTabIdAtOpen);
     this.updatePresentationState({ activeSection: initialSection }, host);
     this.resetKeyboardSelectionForOpening();
     host.executeEffect({ type: 'refresh_tabs_sheet_appearance' });
@@ -3272,8 +3278,13 @@ export class BrowserTabsOverviewSessionCoordinator {
     if (!input.showTabsSheet) {
       return 0;
     }
+    // Back can start revealing Home before the opening phase has settled.
     const homeExitProgress = this.clampProgress(input.homeExitProgress);
-    return homeExitProgress > 0 ? 1 - homeExitProgress : 1;
+    if (homeExitProgress > 0) {
+      return 1 - homeExitProgress;
+    }
+    return input.openedFromHome && input.scenePhase === 'openingHomeCards' ?
+      this.clampProgress(input.backdropProgress) : 1;
   }
 
   private clampProgress(value: number): number {

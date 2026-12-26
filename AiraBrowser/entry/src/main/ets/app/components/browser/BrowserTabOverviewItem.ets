@@ -1,7 +1,6 @@
 import { image } from '@kit.ImageKit';
 import { DEFAULT_THEME_PALETTE } from '../../../features/theme/palettes/DefaultThemePalette';
 import { BrowserTabOverviewItemPresentation } from '../../../core/browser/BrowserTabsOverlayViewModel';
-import { BrowserTabState } from '../../../core/tabs/TabManager';
 import {
   BROWSER_THEME_STORAGE_TEXT_PRIMARY_KEY,
   BROWSER_THEME_STORAGE_TEXT_SECONDARY_KEY
@@ -46,10 +45,11 @@ export struct BrowserTabOverviewItem {
   @StorageProp(BROWSER_THEME_STORAGE_TEXT_SECONDARY_KEY)
   private storedSecondaryTextColor: string = DEFAULT_THEME_PALETTE.light.textSecondary;
 
-  @Prop tab: BrowserTabState;
+  @Prop tabId: string;
   @Watch('handlePresentationChanged')
   @Prop presentation: BrowserTabOverviewItemPresentation;
   @Prop snapshotImageUri: string = '';
+  @Prop syncSnapshotLoad: boolean = true;
   @Prop snapshotPixelMap: image.PixelMap | undefined = undefined;
   @Prop snapshotAspectFitEnabled: boolean = false;
   @Prop snapshotCoverEnabled: boolean = false;
@@ -72,12 +72,6 @@ export struct BrowserTabOverviewItem {
   @Prop trackPreviewRectChanges: boolean = false;
   @Prop motionDurationMs: number = 0;
   @Prop motionCurve: Curve | string | ICurve = Curve.Linear;
-  @Prop motionDelayMs: number = 0;
-  @Prop entryMountAnimationEnabled: boolean = false;
-  @Prop entryMountOffsetX: number = 0;
-  @Prop entryMountDurationMs: number = 0;
-  @Prop entryMountCurve: Curve | string | ICurve = Curve.Linear;
-  @Prop entryMountDelayMs: number = 0;
   @Prop swipeDismissThreshold: number = 96;
   @Prop swipeFlyoutOffset: number = 480;
   @Prop swipeDismissMode: BrowserTabOverviewItemSwipeDismissMode = 'horizontal';
@@ -91,15 +85,14 @@ export struct BrowserTabOverviewItem {
   @State private localSwipeOffsetY: number = 0;
   @State private localSwipePhase: BrowserTabOverviewItemSwipePhase = 'idle';
   @State private localSwipeThresholdReached: boolean = false;
-  @State private mountEntryOffsetX: number = 0;
   @State private identityIconOpacity: number = 1;
-  private mountEntryTimer: number = 0;
   private closeSelectionSuppressionTimer: number = 0;
   private suppressNextSelection: boolean = false;
   private swipeDismissPolicy: BrowserTabsOverviewSwipeDismissPolicy = new BrowserTabsOverviewSwipeDismissPolicy();
   private identityIconKey: string = '';
   private lastPreviewRect: BrowserTabOverviewCardSelectRect | undefined = undefined;
   private swipeDismissTimer: number = 0;
+  private swipeSettleTimer: number = -1;
   private swipeFlyoutDurationMs: number = 0;
   private pendingSwipeDismissTabId: string = '';
   private pendingSwipeDismissOffset: number = 0;
@@ -127,14 +120,14 @@ export struct BrowserTabOverviewItem {
   aboutToAppear(): void {
     this.identityIconKey = this.resolveIdentityIconKey();
     this.identityIconOpacity = 1;
-    this.prepareMountEntryAnimation();
   }
 
   aboutToReuse(params: Record<string, Object>): void {
     this.completePendingSwipeDismiss();
-    this.tab = params.tab as BrowserTabState;
+    this.tabId = params.tabId as string;
     this.presentation = params.presentation as BrowserTabOverviewItemPresentation;
     this.snapshotImageUri = params.snapshotImageUri as string;
+    this.syncSnapshotLoad = (params.syncSnapshotLoad as boolean) !== false;
     this.snapshotPixelMap = params.snapshotPixelMap as image.PixelMap | undefined;
     this.snapshotAspectFitEnabled = (params.snapshotAspectFitEnabled as boolean) === true;
     this.snapshotCoverEnabled = (params.snapshotCoverEnabled as boolean) === true;
@@ -163,13 +156,6 @@ export struct BrowserTabOverviewItem {
     this.trackPreviewRectChanges = params.trackPreviewRectChanges as boolean;
     this.motionDurationMs = params.motionDurationMs as number;
     this.motionCurve = params.motionCurve as Curve | string | ICurve;
-    this.motionDelayMs = params.motionDelayMs as number;
-    this.entryMountAnimationEnabled = (params.entryMountAnimationEnabled as boolean) === true;
-    this.entryMountOffsetX = this.resolveReusableNumber(params.entryMountOffsetX as number, 0);
-    this.entryMountDurationMs = this.resolveReusableNumber(params.entryMountDurationMs as number, 0);
-    this.entryMountCurve = params.entryMountCurve !== undefined ?
-      params.entryMountCurve as Curve | string | ICurve : Curve.Linear;
-    this.entryMountDelayMs = this.resolveReusableNumber(params.entryMountDelayMs as number, 0);
     this.swipeDismissThreshold = params.swipeDismissThreshold as number;
     this.swipeFlyoutOffset = params.swipeFlyoutOffset as number;
     this.swipeDismissMode = params.swipeDismissMode === 'upward' ? 'upward' : 'horizontal';
@@ -202,13 +188,12 @@ export struct BrowserTabOverviewItem {
     this.resetLocalInteractionStateForReuse();
     this.identityIconKey = this.resolveIdentityIconKey();
     this.identityIconOpacity = 1;
-    this.prepareMountEntryAnimation();
   }
 
   aboutToDisappear(): void {
     this.completePendingSwipeDismiss();
+    this.clearSwipeSettleTimer();
     this.clearSwipeDismissTimer();
-    this.clearMountEntryTimer();
     this.clearCloseSelectionSuppressionTimer();
   }
 
@@ -218,9 +203,10 @@ export struct BrowserTabOverviewItem {
         this.buildIdentityHeader()
 
         BrowserTabOverviewCard({
-          tab: this.tab,
+          tabId: this.tabId,
           presentation: this.presentation.preview,
           snapshotImageUri: this.snapshotImageUri,
+          syncSnapshotLoad: this.syncSnapshotLoad,
           snapshotPixelMap: this.snapshotPixelMap,
           snapshotAspectFitEnabled: this.snapshotAspectFitEnabled,
           snapshotCoverEnabled: this.snapshotCoverEnabled,
@@ -264,7 +250,7 @@ export struct BrowserTabOverviewItem {
     .width('100%')
     .height(this.resolveItemHeight())
     .translate({
-      x: this.tabTranslateX + this.mountEntryOffsetX + this.localSwipeOffsetX,
+      x: this.tabTranslateX + this.localSwipeOffsetX,
       y: this.tabTranslateY + this.localSwipeOffsetY
     })
     .scale({ x: this.tabScale, y: this.tabScale })
@@ -277,7 +263,7 @@ export struct BrowserTabOverviewItem {
         return;
       }
       if (this.tabEnabled && this.localSwipePhase === 'idle') {
-        this.onSelect(this.tab.id, this.buildPreviewRectFromClickEvent(event) ?? this.lastPreviewRect);
+        this.onSelect(this.tabId, this.buildPreviewRectFromClickEvent(event) ?? this.lastPreviewRect);
       }
     })
     .onTouch((event: TouchEvent) => {
@@ -304,8 +290,7 @@ export struct BrowserTabOverviewItem {
     )
     .animation({
       duration: this.resolveRootMotionDurationMs(),
-      curve: this.resolveRootMotionCurve(),
-      delay: this.motionDelayMs
+      curve: this.resolveRootMotionCurve()
     })
   }
 
@@ -429,6 +414,7 @@ export struct BrowserTabOverviewItem {
   }
 
   private resetLocalInteractionStateForReuse(): void {
+    this.clearSwipeSettleTimer();
     this.clearSwipeDismissTimer();
     this.pendingSwipeDismissTabId = '';
     this.clearCloseSelectionSuppressionTimer();
@@ -465,32 +451,6 @@ export struct BrowserTabOverviewItem {
     this.suppressNextSelection = false;
   }
 
-  private prepareMountEntryAnimation(): void {
-    this.clearMountEntryTimer();
-    if (!this.entryMountAnimationEnabled || Math.abs(this.entryMountOffsetX) < 1) {
-      this.mountEntryOffsetX = 0;
-      return;
-    }
-    this.mountEntryOffsetX = this.entryMountOffsetX;
-    const delayMs = Math.max(0, Math.floor(this.entryMountDelayMs));
-    this.mountEntryTimer = setTimeout(() => {
-      this.mountEntryTimer = 0;
-      animateTo({
-        duration: Math.max(0, Math.floor(this.entryMountDurationMs)),
-        curve: this.entryMountCurve
-      }, () => {
-        this.mountEntryOffsetX = 0;
-      });
-    }, delayMs);
-  }
-
-  private clearMountEntryTimer(): void {
-    if (this.mountEntryTimer !== 0) {
-      clearTimeout(this.mountEntryTimer);
-      this.mountEntryTimer = 0;
-    }
-  }
-
   private resolveReusableNumber(value: number, fallback: number): number {
     return Number.isFinite(value) ? value : fallback;
   }
@@ -500,15 +460,16 @@ export struct BrowserTabOverviewItem {
   }
 
   private beginLocalSwipe(): void {
-    if (!this.tabEnabled) {
+    if (!this.tabEnabled || this.localSwipePhase === 'dismissing') {
       return;
     }
+    this.clearSwipeSettleTimer();
     this.isPressed = false;
     this.localSwipePhase = 'dragging';
     this.localSwipeOffsetX = 0;
     this.localSwipeOffsetY = 0;
     this.localSwipeThresholdReached = false;
-    this.onSwipeStart(this.tab.id);
+    this.onSwipeStart(this.tabId);
   }
 
   private updateLocalSwipe(event: GestureEvent): void {
@@ -531,7 +492,7 @@ export struct BrowserTabOverviewItem {
     if (this.hasReachedLocalSwipeDismissThreshold(swipeOffset)) {
       this.markLocalSwipeThresholdReached();
     }
-    this.onSwipeUpdate(this.tab.id, swipeOffset);
+    this.onSwipeUpdate(this.tabId, swipeOffset);
   }
 
   private endLocalSwipe(event: GestureEvent): void {
@@ -540,7 +501,7 @@ export struct BrowserTabOverviewItem {
       // still has to hear that the touch is over. Its "a card owns the gesture" latch is what stops
       // the deck from being panned, and swallowing the end here used to leave that latch set for
       // good, so a swipe that was followed by any second gesture killed panning until reopen.
-      this.onSwipeCancel(this.tab.id);
+      this.onSwipeCancel(this.tabId);
       return;
     }
     if (this.localSwipePhase === 'idle') {
@@ -558,26 +519,35 @@ export struct BrowserTabOverviewItem {
       return;
     }
     this.settleLocalSwipe();
-    this.onSwipeCancel(this.tab.id);
+    this.onSwipeCancel(this.tabId);
   }
 
   private cancelLocalSwipe(): void {
     if (this.localSwipePhase === 'dismissing') {
-      this.onSwipeCancel(this.tab.id);
+      this.onSwipeCancel(this.tabId);
       return;
     }
     if (this.localSwipePhase === 'idle') {
       return;
     }
     this.settleLocalSwipe();
-    this.onSwipeCancel(this.tab.id);
+    this.onSwipeCancel(this.tabId);
+  }
+
+  private clearSwipeSettleTimer(): void {
+    if (this.swipeSettleTimer >= 0) {
+      clearTimeout(this.swipeSettleTimer);
+      this.swipeSettleTimer = -1;
+    }
   }
 
   private settleLocalSwipe(): void {
+    this.clearSwipeSettleTimer();
     this.localSwipePhase = 'settling';
     this.localSwipeOffsetX = 0;
     this.localSwipeOffsetY = 0;
-    setTimeout(() => {
+    this.swipeSettleTimer = setTimeout(() => {
+      this.swipeSettleTimer = -1;
       if (this.localSwipePhase === 'settling') {
         this.localSwipePhase = 'idle';
         this.localSwipeThresholdReached = false;
@@ -587,7 +557,7 @@ export struct BrowserTabOverviewItem {
 
   private dismissLocalSwipe(direction: number, swipeOffset: number, releaseVelocity: number): void {
     this.localSwipePhase = 'dismissing';
-    this.pendingSwipeDismissTabId = this.tab.id;
+    this.pendingSwipeDismissTabId = this.tabId;
     this.pendingSwipeDismissOffset = swipeOffset;
     this.pendingSwipeDismissDirection = direction < 0 ? -1 : 1;
     const flyout = this.swipeDismissMode === 'upward' ?
@@ -599,7 +569,7 @@ export struct BrowserTabOverviewItem {
       Math.abs(flyout - swipeOffset), releaseVelocity);
     // Register the user's accepted close before animation, recycling, or navigation can hide us.
     // The session preserves this intent; the timer below only finishes the visual flight.
-    this.onSwipeDismissAccepted(this.tab.id, this.swipeFlyoutDurationMs);
+    this.onSwipeDismissAccepted(this.tabId, this.swipeFlyoutDurationMs);
     this.clearSwipeDismissTimer();
     this.swipeDismissTimer = setTimeout(() => {
       this.swipeDismissTimer = 0;
@@ -651,7 +621,7 @@ export struct BrowserTabOverviewItem {
       return;
     }
     this.localSwipeThresholdReached = true;
-    this.onSwipeThresholdReached(this.tab.id);
+    this.onSwipeThresholdReached(this.tabId);
   }
 
   private resolveLocalSwipeOpacity(): number {
