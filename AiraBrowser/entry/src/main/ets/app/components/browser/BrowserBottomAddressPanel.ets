@@ -765,7 +765,7 @@ export struct BrowserBottomAddressPanel {
             this.floatingActionContentSettled) {
             this.beginFloatingActionContentExit();
           }
-          this.panelDragHeight = frame.panelHeight;
+          this.syncPanelDragHeight(frame);
           if (!this.tabsOverviewMiddleBarGestureTriggered &&
             !this.preserveExpandedBackdropForActiveToolbarGesture &&
             !this.suppressBackdropForActiveToolbarSheetGesture &&
@@ -4926,6 +4926,20 @@ export struct BrowserBottomAddressPanel {
     return this.shouldRenderUnifiedQuickActionsContent() &&
       !this.isToolbarFullyExpanded() &&
       !this.shouldRenderSecondaryActionsContent();
+  }
+
+  private syncPanelDragHeight(frame: BrowserDetentBottomPanelGestureFrame): void {
+    // The detent panel already tracks every pixel. The native toolbar sheet opens on release,
+    // so its parent only needs the transition across the content reveal threshold.
+    if (frame.phase === 'update' && this.activeChromeGestureSource === 'center-capsule' &&
+      this.shouldUseThreeBlockBottomChrome() && !this.isAddressInputPresentationActive() &&
+      !this.shouldRenderLegacyFloatingActionSurface()) {
+      const threshold = this.resolveLowPanelDragHeight() + WEB_BOTTOM_DRAG_EXPANDED_CONTENT_REVEAL_THRESHOLD;
+      if ((frame.panelHeight > threshold) === (this.panelDragHeight > threshold)) {
+        return;
+      }
+    }
+    this.panelDragHeight = frame.panelHeight;
   }
 
   private shouldRevealExpandedContentFromDrag(): boolean {

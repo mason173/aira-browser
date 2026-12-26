@@ -129,6 +129,8 @@ export struct BrowserBottomChromeRenderer {
    * gesture-driven collapse.
    */
   @State private animatedScrollCompactProgress: number = 0;
+  // Keep both layouts mounted, but only paint both sets of glass during a cross-fade.
+  @State private railCrossfadeActive: boolean = false;
   @State private outgoingDisplayText: ResourceStr = DEFAULT_BROWSER_BOTTOM_CHROME_PRESENTATION.centerContent.displayText;
   @State private incomingDisplayText: ResourceStr = DEFAULT_BROWSER_BOTTOM_CHROME_PRESENTATION.centerContent.displayText;
   @State private outgoingDisplayUsesSecondaryTone: boolean =
@@ -225,6 +227,7 @@ export struct BrowserBottomChromeRenderer {
     this.compactFrame = this.presentation.compactFrame;
     this.targetScrollCompactProgress = this.presentation.scrollCompactProgress;
     this.animatedScrollCompactProgress = this.presentation.scrollCompactProgress;
+    this.railCrossfadeActive = false;
     this.initializeDisplayContent(this.presentation);
     this.applyPresentationMetadata(this.presentation);
     this.webProtectionFeedbackCrossfadeProgress =
@@ -275,6 +278,8 @@ export struct BrowserBottomChromeRenderer {
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Top)
     .opacity(1 - this.resolveScrollCompactProgress())
+    .visibility(this.railCrossfadeActive || this.animatedScrollCompactProgress < 1 ?
+      Visibility.Visible : Visibility.Hidden)
     // Faded out, this rail is still mounted and still spans the full width. Disowning the subtree
     // keeps the invisible rail from claiming taps beside the capsule; siblings are untouched, so the
     // capsule fades in over it and stays live.
@@ -349,6 +354,8 @@ export struct BrowserBottomChromeRenderer {
     .height(BROWSER_BOTTOM_CHROME_RENDER_HEIGHT)
     .translate({ y: this.compactFrame.centerTranslateY })
     .opacity(this.resolveScrollCompactProgress())
+    .visibility(this.railCrossfadeActive || this.animatedScrollCompactProgress > 0 ?
+      Visibility.Visible : Visibility.Hidden)
     // This rail stays above the address field even at zero opacity. None only excludes the rail
     // itself; its material/layout descendants can still swallow the address field's center touches.
     .hitTestBehavior(this.isCompactChromePresented() ? HitTestMode.Transparent : HitTestMode.BLOCK_DESCENDANTS)
@@ -1197,7 +1204,10 @@ export struct BrowserBottomChromeRenderer {
     const directive = this.presentation.resolveMotionFrom(previous);
     if (directive.kind !== 'animated' || directive.durationMs <= 0 || directive.curve === undefined) {
       this.invalidateActiveMotion();
-      this.animatedFrame = this.presentation.frame;
+      this.railCrossfadeActive = false;
+      if (frameChanged) {
+        this.animatedFrame = this.presentation.frame;
+      }
       this.animatedScrollCompactProgress = this.targetScrollCompactProgress;
       if (displaySwapNeeded) {
         this.commitDisplayContent(this.presentation);
@@ -1207,7 +1217,10 @@ export struct BrowserBottomChromeRenderer {
       this.maybeScheduleImmediateFocusReady(directive);
       return;
     }
-    this.startMotion(directive);
+    if (compactChanged) {
+      this.railCrossfadeActive = true;
+    }
+    this.startMotion(directive, frameChanged);
   }
 
   private isCompactProgressSettled(): boolean {
@@ -1243,7 +1256,7 @@ export struct BrowserBottomChromeRenderer {
     this.trailingOuterVisualEnabled = presentation.trailingOuterVisualEnabled;
   }
 
-  private startMotion(directive: BrowserBottomChromeMotionDirective): void {
+  private startMotion(directive: BrowserBottomChromeMotionDirective, frameChanged: boolean): void {
     this.invalidateActiveMotion();
     const version = this.motionVersion;
     const targetFrame = this.presentation.frame;
@@ -1257,13 +1270,16 @@ export struct BrowserBottomChromeRenderer {
         if (this.motionVersion !== version) {
           return;
         }
+        this.railCrossfadeActive = false;
         this.dispatchFocusReadyIfNeeded(directive, 1);
       }
     }, () => {
       if (this.motionVersion !== version) {
         return;
       }
-      this.animatedFrame = targetFrame;
+      if (frameChanged) {
+        this.animatedFrame = targetFrame;
+      }
       this.animatedScrollCompactProgress = targetScrollCompactProgress;
       this.displaySwapProgress = 1;
     });

@@ -14,6 +14,11 @@ export function resolveBrowserBottomPanelMotionCurve(): ICurve {
   return curves.springMotion(0.5, 0.72);
 }
 
+export function resolveBrowserBottomChromeCrossfadeCurve(): ICurve {
+  // Opacity must reach its endpoint once, even when the user reverses a scroll.
+  return curves.cubicBezierCurve(0.2, 0, 0.2, 1);
+}
+
 export function resolveBrowserBottomPanelMiddleSnapCurve(): ICurve {
   return curves.springMotion(0.38, 0.78);
 }

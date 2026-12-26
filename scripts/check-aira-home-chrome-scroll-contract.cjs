@@ -401,6 +401,10 @@ function checkFloatingToolbarMaterial() {
 
   const renderer = fs.readFileSync(path.join(path.dirname(addressPanelPath), 'BrowserBottomChromeRenderer.ets'), 'utf8');
   const bar = fs.readFileSync(path.join(path.dirname(accessPath), 'ArkUiFloatingMaterialSurface.ets'), 'utf8');
+  assert(renderer.includes("this.adaptiveForeground ? $r('sys.color.icon_primary')") &&
+    renderer.includes("this.adaptiveForeground ? $r('sys.color.font_primary')") &&
+    fs.readFileSync(addressPanelPath, 'utf8').includes('adaptiveForeground: true'),
+    'the floating toolbar must keep the system colors that support native inversion');
   assert(bar.includes('Tabs({ barPosition: BarPosition.End })') && bar.includes('.barOverlap(true)') &&
     bar.includes('.vertical(false)') && bar.includes('.barFloatingStyle(this.barStyle)') &&
     bar.includes('.tabBar(this.buildControls)') && bar.includes('.barWidth(this.resolveBarWidth())') &&
@@ -739,12 +743,10 @@ function evaluateChromePresentationModule() {
       };
     }
     if (request === './BrowserBottomPanelMotionTokens') {
-      return {
-        BROWSER_BOTTOM_PANEL_MIDDLE_SNAP_DURATION_MS: 220,
-        BROWSER_BOTTOM_PANEL_MOTION_DURATION_MS: 180,
-        resolveBrowserBottomPanelMiddleSnapCurve: () => ({}),
-        resolveBrowserBottomPanelMotionCurve: () => ({})
-      };
+      return evaluateCommonJs(bottomPanelMotionTokensPath, () => ({ curves: {
+        springMotion: () => ({ spring: true }),
+        cubicBezierCurve: (x1, y1, x2, y2) => ({ x1, y1, x2, y2 })
+      } }));
     }
     if (request === './BrowserBottomPanelText') {
       return {
@@ -778,6 +780,13 @@ function checkCollapseIsAnOpacityCrossFade() {
     'Scroll-Compact must leave the expanded rail at resting geometry so the collapse animates opacity only');
   assert(compact.scrollCompactProgress === 1 && resting.scrollCompactProgress === 0,
     'Scroll-Compact must drive the capsule cross-fade through presentation-owned progress');
+  for (const motion of [compact.resolveMotionFrom(resting), resting.resolveMotionFrom(compact)]) {
+    const { x1, y1, x2, y2 } = motion.curve;
+    assert(motion.durationMs === 180 && 0 <= x1 && x1 <= x2 && x2 <= 1 && 0 <= y1 && y1 <= y2 && y2 <= 1,
+      'both directions of the toolbar fade must finish without spring overshoot');
+  }
+  const tools = viewModel.buildPresentation(buildChromePresentationFacts('middle'));
+  assert(tools.resolveMotionFrom(resting).curve.spring, 'opening tools must keep its existing spring motion');
   assert(compact.floatingSurfaceTranslateY === resting.floatingSurfaceTranslateY + 16,
     'Scroll-Compact must still translate the floating surface with the collapsed capsule');
 
@@ -949,6 +958,60 @@ function checkUnifiedToolbarPageContract() {
   'the one complete toolbar tree must prepare only for its gesture session and stay non-interactive while hidden');
   assert(panelSource.includes('nextDetent !== previousDetent || this.panelDragHeight <= 0'),
     'same-detent preview/full release must not overwrite the current visual height with the target height');
+}
+
+function checkToolbarGlassDrag() {
+  const panel = fs.readFileSync(panelPath, 'utf8');
+  const address = fs.readFileSync(addressPanelPath, 'utf8');
+  const header = panel.slice(panel.indexOf('private buildFloatingOverlayHeaderSurface()'),
+    panel.indexOf('private buildFloatingOverlayHeaderMaterialBackground()'));
+  assert(header.includes('y: this.resolveFloatingHeaderLayoutTop()') &&
+    header.includes('.translate({ y: this.resolveFloatingHeaderTranslateY() })') &&
+    header.includes('this.shouldTranslateToolbarDrag() ? Curve.Linear') &&
+    address.includes('this.syncPanelDragHeight(frame)'),
+    'move the glass by translation without springing between finger positions');
+  const method = (source, name) => {
+    const start = source.indexOf('  private ' + name + '(');
+    const end = source.indexOf('\n  }', start);
+    assert(start >= 0 && end > start, 'missing drag method ' + name);
+    return source.slice(start, end + 4);
+  };
+  const methods = ['shouldTranslateToolbarDrag', 'resolveFloatingHeaderLayoutTop',
+    'resolveFloatingHeaderTranslateY', 'resolveFloatingSurfaceMotionDuration'].map(name => method(panel, name));
+  methods.push(method(address, 'syncPanelDragHeight'));
+  const code = ts.transpileModule('class DragProbe {\n' + methods.join('\n') + '\n}\nnew DragProbe()', {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 }
+  }).outputText;
+  const drag = vm.runInNewContext(code, { WEB_BOTTOM_DRAG_EXPANDED_CONTENT_REVEAL_THRESHOLD: 2 });
+  Object.assign(drag, {
+    isDraggingPanel: true, panelDetent: 'low', floatingHeaderChromeVisible: false,
+    floatingHostResizeTranslateY: 3, floatingHeaderPresentationTranslateY: 16,
+    activeChromeGestureSource: 'center-capsule', shouldUseThreeBlockBottomChrome: () => true,
+    isFloatingInputLayout: () => false, isAddressInputPresentationActive: () => false,
+    shouldRenderLegacyFloatingActionSurface: () => false, resolveLowPanelDragHeight: () => 68,
+    resolveFixedFloatingHeaderGlobalTop: () => 700, resolveFloatingHeaderGlobalTop: () => 700 - drag.travel,
+    getPanelAnimationDuration: () => 180
+  });
+  for (const density of [1, 2.75, 3]) {
+    drag.getUIContext = () => ({ vp2px: n => n * density, px2vp: n => n / density });
+    drag.syncPanelDragHeight({ phase: 'start', panelHeight: 68 });
+    let changes = 0;
+    for (let step = 0; step <= 600; step++) {
+      drag.travel = Math.min(step, 600 - step) / 3;
+      const previous = drag.panelDragHeight;
+      drag.syncPanelDragHeight({ phase: 'update', panelHeight: 68 + drag.travel });
+      if (previous !== drag.panelDragHeight) changes++;
+      const y = drag.resolveFloatingHeaderLayoutTop() + drag.resolveFloatingHeaderTranslateY();
+      assert(drag.resolveFloatingHeaderLayoutTop() === 700 && drag.resolveFloatingSurfaceMotionDuration() === 0 &&
+        Math.abs(y - (719 - drag.travel)) * density <= 0.500001,
+        'a slow drag must retain the same layout and follow the finger within half a pixel');
+    }
+    assert(changes === 2, 'the address panel should only react when crossing the reveal threshold');
+  }
+  drag.travel = 41;
+  drag.isDraggingPanel = false;
+  assert(drag.resolveFloatingHeaderLayoutTop() === 659 && drag.resolveFloatingHeaderTranslateY() === 19 &&
+    drag.resolveFloatingSurfaceMotionDuration() === 180, 'release must restore the settling animation');
 }
 
 function checkToolbarGestureFrameContract() {
@@ -1135,6 +1198,7 @@ const checks = [
   checkExpansionHintContract,
   checkToolbarResponsiveGridContract,
   checkUnifiedToolbarPageContract,
+  checkToolbarGlassDrag,
   checkToolbarGestureFrameContract,
   checkRoutedToolbarBackdropContract,
   checkExpandedSearchPageBackgroundContract

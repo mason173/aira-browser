@@ -11,6 +11,7 @@ import { BrowserBottomChromeScrollPresentation } from './BrowserBottomChromeScro
 import {
   BROWSER_BOTTOM_PANEL_MIDDLE_SNAP_DURATION_MS,
   BROWSER_BOTTOM_PANEL_MOTION_DURATION_MS,
+  resolveBrowserBottomChromeCrossfadeCurve,
   resolveBrowserBottomPanelMiddleSnapCurve,
   resolveBrowserBottomPanelMotionCurve
 } from './BrowserBottomPanelMotionTokens';
@@ -534,10 +535,12 @@ export class BrowserBottomChromePresentation {
         focusReadyProgress
       );
     }
+    const crossfade = (previous.mode === 'resting-three-block' && this.mode === 'scroll-compact') ||
+      (previous.mode === 'scroll-compact' && this.mode === 'resting-three-block');
     return new BrowserBottomChromeMotionDirective(
       'animated',
       BROWSER_BOTTOM_PANEL_MOTION_DURATION_MS,
-      resolveBrowserBottomPanelMotionCurve(),
+      crossfade ? resolveBrowserBottomChromeCrossfadeCurve() : resolveBrowserBottomPanelMotionCurve(),
       focusReadyProgress
     );
   }

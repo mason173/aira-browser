@@ -324,7 +324,9 @@ export struct BrowserDetentBottomPanel {
       if (this.shouldPrepareFloatingExpandedContent()) {
         this.buildFloatingOverlayExpandedSurface()
       }
-      this.buildFloatingOverlayHeaderShadowSurface()
+      if (this.floatingHeaderChromeVisible) {
+        this.buildFloatingOverlayHeaderShadowSurface()
+      }
       this.buildFloatingOverlayHeaderSurface()
     }
     .width('100%')
@@ -455,8 +457,10 @@ export struct BrowserDetentBottomPanel {
   @Builder
   private buildFloatingOverlayHeaderSurface() {
     Stack({ alignContent: Alignment.Center }) {
-      this.buildFloatingOverlayHeaderMaterialBackground()
-      this.buildFloatingOverlayHeaderColorOverlay()
+      if (this.floatingHeaderChromeVisible) {
+        this.buildFloatingOverlayHeaderMaterialBackground()
+        this.buildFloatingOverlayHeaderColorOverlay()
+      }
       Column({ space: 0 }) {
         if (this.showDragHandle) {
           this.buildDragHandle()
@@ -481,14 +485,12 @@ export struct BrowserDetentBottomPanel {
     .height(this.getFloatingHeaderHeight())
     .borderRadius(BROWSER_DETENT_FLOATING_HEADER_RADIUS)
     .shadow(this.resolveEmptyFloatingShadow())
-    .position({ x: this.resolveFloatingHeaderSurfaceOffsetX(), y: this.resolveFloatingHeaderGlobalTop() })
-    .translate({
-      y: this.floatingHostResizeTranslateY + this.floatingHeaderPresentationTranslateY
-    })
+    .position({ x: this.resolveFloatingHeaderSurfaceOffsetX(), y: this.resolveFloatingHeaderLayoutTop() })
+    .translate({ y: this.resolveFloatingHeaderTranslateY() })
     .opacity(this.resolveFloatingHeaderPresentationOpacity())
     .animation({
       duration: this.resolveFloatingSurfaceMotionDuration(),
-      curve: this.getPanelAnimationCurve()
+      curve: this.shouldTranslateToolbarDrag() ? Curve.Linear : this.getPanelAnimationCurve()
     })
     .responseRegion({
       x: this.resolveFloatingHeaderInteractionOffsetX(),
@@ -1787,6 +1789,28 @@ export struct BrowserDetentBottomPanel {
   private hasHostGeometryChangedSinceLastSync(): boolean {
     return Math.abs(this.hostWidth - this.lastGeometrySyncHostWidth) >= 1 ||
       Math.abs(this.hostHeight - this.lastGeometrySyncHostHeight) >= 1;
+  }
+
+  // Moving the layout bounds of three native glass bars can expose unfiltered web content for a frame.
+  // Keep the resting layout during a drag. The gesture and release logic still use the full panel height.
+  private shouldTranslateToolbarDrag(): boolean {
+    return this.isDraggingPanel && !this.floatingHeaderChromeVisible &&
+      !this.isFloatingInputLayout() && this.panelDetent === 'low';
+  }
+
+  private resolveFloatingHeaderLayoutTop(): number {
+    return this.shouldTranslateToolbarDrag() ?
+      this.resolveFixedFloatingHeaderGlobalTop() : this.resolveFloatingHeaderGlobalTop();
+  }
+
+  private resolveFloatingHeaderTranslateY(): number {
+    const offset = this.floatingHostResizeTranslateY + this.floatingHeaderPresentationTranslateY;
+    if (!this.shouldTranslateToolbarDrag()) {
+      return offset;
+    }
+    const travel = this.resolveFloatingHeaderGlobalTop() - this.resolveFixedFloatingHeaderGlobalTop();
+    const context = this.getUIContext();
+    return offset + context.px2vp(Math.round(context.vp2px(travel)));
   }
 
   private resolveFloatingHeaderGlobalTop(): number {
