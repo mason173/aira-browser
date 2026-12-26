@@ -20829,6 +20829,22 @@
       "value": "分享檔案"
     },
     {
+      "name": "download_share_limit",
+      "value": "一次最多可分享 %1$d 個檔案。"
+    },
+    {
+      "name": "download_share_unreadable",
+      "value": "無法讀取「%1$s」，請取消勾選後重試。"
+    },
+    {
+      "name": "download_share_batch_failed",
+      "value": "暫時無法分享所選檔案，請嘗試分批分享。"
+    },
+    {
+      "name": "download_share_unavailable",
+      "value": "所選下載中有項目尚未完成或已移除，請重新選擇。"
+    },
+    {
       "name": "download_share_failed",
       "value": "暫時無法分享此檔案。"
     },

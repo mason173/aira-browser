@@ -158,6 +158,7 @@ export struct BrowserDownloadManagementScreen {
   @StorageProp(BROWSER_THEME_STORAGE_TEXT_PRIMARY_KEY) private storedPrimaryTextColor: string = '#111318';
   @StorageProp(BROWSER_THEME_STORAGE_TEXT_SECONDARY_KEY) private storedSecondaryTextColor: string = '#5F6875';
   @Prop presentationMode: 'page' | 'native_tab' = 'page';
+  onBackHandlerChange?: (handler?: () => boolean) => void;
   @Prop embeddedDataScope: string = '';
   @Prop embeddedPrivacyMode: string = '';
   private downloadManagerViewModel: DownloadManagerViewModel = new DownloadManagerViewModel();
@@ -226,6 +227,7 @@ export struct BrowserDownloadManagementScreen {
   private optimisticControlByGuid: Map<string, OptimisticControlSnapshot> = new Map();
 
   aboutToAppear(): void {
+    this.onBackHandlerChange?.((): boolean => this.handleScreenBack());
     try {
       let routeParams: BrowserPrivateBoundaryRouteParams | undefined;
       if (this.presentationMode === 'native_tab') {
@@ -261,6 +263,7 @@ export struct BrowserDownloadManagementScreen {
   }
 
   aboutToDisappear(): void {
+    this.onBackHandlerChange?.(undefined);
     this.pageActive = false;
     this.closeDownloadSettingsDialog();
     this.logDownloadManagementLifecycle('about_to_disappear');
@@ -353,8 +356,13 @@ export struct BrowserDownloadManagementScreen {
         this.buildDesktopBatchButton('cancel', $r('app.string.download_batch_cancel'))
       } else {
         ManagementLargeScreenTextButton({
+          label: resolveAppResourceText($r('app.string.ui_share')),
+          isEnabled: this.canShareSelectedRows(),
+          onAction: (): void => { void this.shareSelectedRows(); }
+        })
+        ManagementLargeScreenTextButton({
           label: resolveAppResourceText($r('app.string.settings_delete')),
-          isEnabled: this.selectedGuids.length > 0,
+          isEnabled: !this.batchActionBusy && this.selectedGuids.length > 0,
           onAction: (): void => {
             this.confirmDeleteSelectedRows();
           }
@@ -438,6 +446,18 @@ export struct BrowserDownloadManagementScreen {
     .height('100%')
   }
 
+  private handleScreenBack(): boolean {
+    if (this.downloadSettingsDialogOpen) {
+      this.closeDownloadSettingsDialog();
+      return true;
+    }
+    if (this.isSelectionMode) {
+      this.exitSelectionMode();
+      return true;
+    }
+    return false;
+  }
+
   @Builder
   private buildManagementScaffold() {
     Column() {
@@ -453,11 +473,9 @@ export struct BrowserDownloadManagementScreen {
         immersiveContent: this.presentationMode !== 'native_tab',
         menuActions: this.buildHeaderMenuActions(),
         onBack: () => {
-          if (this.isSelectionMode) {
-            this.exitSelectionMode();
-            return;
+          if (!this.handleScreenBack()) {
+            router.back();
           }
-          router.back();
         }
       }) {
         Stack({ alignContent: Alignment.TopStart }) {
@@ -498,8 +516,15 @@ export struct BrowserDownloadManagementScreen {
               }
             },
             {
+              airaIconId: 'browser.toolbar.shareDocument',
+              title: resolveAppResourceText($r('app.string.ui_share')),
+              enabled: this.canShareSelectedRows(),
+              action: (): void => { void this.shareSelectedRows(); }
+            },
+            {
               airaIconId: 'browser.tabs.delete',
               title: resolveAppResourceText($r('app.string.settings_delete')),
+              enabled: !this.batchActionBusy && this.selectedGuids.length > 0,
               action: (): void => {
                 this.confirmDeleteSelectedRows();
               }
@@ -1716,6 +1741,35 @@ export struct BrowserDownloadManagementScreen {
     this.selectedGuids = [];
     if (initialGuid !== undefined && initialGuid.length > 0) {
       this.setRowSelected(initialGuid, true);
+    }
+  }
+
+  private canShareSelectedRows(): boolean {
+    return this.isSelectionMode && this.selectedGroup === 'completed' &&
+      this.selectedGuids.length > 0 && !this.batchActionBusy;
+  }
+
+  private async shareSelectedRows(): Promise<void> {
+    if (!this.canShareSelectedRows()) {
+      return;
+    }
+    const guids = this.selectedGuids.slice();
+    const isCurrent = (): boolean => this.pageActive && this.isSelectionMode && this.selectedGroup === 'completed' &&
+      guids.length === this.selectedGuids.length &&
+      guids.every((guid: string, index: number): boolean => guid === this.selectedGuids[index]);
+    this.batchActionBusy = true;
+    try {
+      const result = await sharedDownloadRuntimeService.shareFilesForBoundary(
+        guids, this.getCurrentDownloadBoundary(), isCurrent);
+      if (isCurrent() && !result.success) {
+        this.showToast(result.userMessage ?? resolveAppResourceText($r('app.string.download_share_batch_failed')));
+      }
+    } catch (_error) {
+      if (isCurrent()) {
+        this.showToast(resolveAppResourceText($r('app.string.download_share_batch_failed')));
+      }
+    } finally {
+      this.batchActionBusy = false;
     }
   }
 

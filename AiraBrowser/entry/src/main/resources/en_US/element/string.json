@@ -20829,6 +20829,22 @@
       "value": "Share file"
     },
     {
+      "name": "download_share_limit",
+      "value": "You can share up to %1$d files at once."
+    },
+    {
+      "name": "download_share_unreadable",
+      "value": "Can’t read “%1$s”. Deselect it and try again."
+    },
+    {
+      "name": "download_share_batch_failed",
+      "value": "Couldn’t share the selected files. Try sharing fewer files at once."
+    },
+    {
+      "name": "download_share_unavailable",
+      "value": "Some downloads are unfinished or have been removed. Select files again."
+    },
+    {
       "name": "download_share_failed",
       "value": "Couldn't share this file."
     },

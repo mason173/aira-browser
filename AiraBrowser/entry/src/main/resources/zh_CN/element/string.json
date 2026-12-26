@@ -20829,6 +20829,22 @@
       "value": "分享文件"
     },
     {
+      "name": "download_share_limit",
+      "value": "一次最多可分享 %1$d 个文件。"
+    },
+    {
+      "name": "download_share_unreadable",
+      "value": "无法读取“%1$s”，请取消勾选后重试。"
+    },
+    {
+      "name": "download_share_batch_failed",
+      "value": "暂时无法分享所选文件，请尝试分批分享。"
+    },
+    {
+      "name": "download_share_unavailable",
+      "value": "所选下载中有项目尚未完成或已移除，请重新选择。"
+    },
+    {
       "name": "download_share_failed",
       "value": "暂时无法分享此文件。"
     },

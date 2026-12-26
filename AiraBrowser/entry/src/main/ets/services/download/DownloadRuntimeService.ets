@@ -365,6 +365,25 @@ export class DownloadRuntimeService {
     return this.executeFileFollowupForBoundary(guid, boundary, 'share_file');
   }
 
+  async shareFilesForBoundary(
+    guids: string[],
+    boundary: DownloadTaskBoundary,
+    isCurrent: () => boolean
+  ): Promise<DownloadFollowupExecutionResult> {
+    if (guids.length === 0 || !this.downloadPolicyService.canReadSessionTasks(boundary)) {
+      return { success: false };
+    }
+    const tasks: DownloadFollowupTask[] = [];
+    for (const guid of guids) {
+      const task = this.resolveV2FollowupTask(guid, boundary, 'share_file');
+      if (task === undefined) {
+        return { success: false, userMessage: resolveAppResourceText($r('app.string.download_share_unavailable')) };
+      }
+      tasks.push(task);
+    }
+    return this.downloadFollowupService.shareFiles(tasks, isCurrent);
+  }
+
   private async executeFileFollowupForBoundary(
     guid: string, boundary: DownloadTaskBoundary, action: DownloadTaskFollowupAction
   ): Promise<boolean> {
