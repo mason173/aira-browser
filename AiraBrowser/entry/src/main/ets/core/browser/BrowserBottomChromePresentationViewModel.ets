@@ -3,6 +3,7 @@ import {
 } from './BrowserBottomAddressPanelViewModel';
 import {
   BROWSER_BOTTOM_ADDRESS_PANEL_PHONE_HEADER_HORIZONTAL_PADDING,
+  BROWSER_BOTTOM_CHROME_LAYOUT_HEIGHT,
   BROWSER_BOTTOM_CHROME_PHONE_OUTER_GAP,
   BROWSER_BOTTOM_CHROME_PHONE_OUTER_SIZE
 } from './BrowserBottomAddressPanelMetrics';
@@ -114,7 +115,6 @@ interface BrowserBottomChromeFrameValues {
   trailingOuterWidth: number;
   centerHeight: number;
   centerRadius: number;
-  centerTranslateY: number;
   centerDisplayScale: number;
   centerHorizontalPadding: number;
   centerVerticalPadding: number;
@@ -143,7 +143,6 @@ interface BrowserBottomChromeFrameOverrides {
   trailingOuterWidth?: number;
   centerHeight?: number;
   centerRadius?: number;
-  centerTranslateY?: number;
   centerDisplayScale?: number;
   centerHorizontalPadding?: number;
   centerVerticalPadding?: number;
@@ -168,7 +167,6 @@ interface BrowserBottomChromePresentationValues {
   scene: BrowserBottomChromePresentationScene;
   mode: BrowserBottomChromePresentationMode;
   panelWidth: number;
-  floatingSurfaceTranslateY: number;
   scrollCompactProgress: number;
   frame: BrowserBottomChromeFrame;
   compactFrame: BrowserBottomChromeFrame;
@@ -207,15 +205,6 @@ const BROWSER_BOTTOM_CHROME_ACCESSORY_GAP: number = 2;
 const BROWSER_BOTTOM_CHROME_COMPACT_WIDTH: number = 96;
 const BROWSER_BOTTOM_CHROME_COMPACT_HEIGHT: number = 32;
 const BROWSER_BOTTOM_CHROME_COMPACT_RADIUS: number = 16;
-// Scroll-Compact: the capsule is bottom-aligned inside the chrome render rail, so the floating
-// surface still travels that rail's height minus the compact capsule (48 - 32). The capsule then
-// rides BROWSER_BOTTOM_CHROME_COMPACT_LIFT_Y clear of that bottom edge, since sitting flush on it
-// reads too low next to the gesture bar. Keep all three in step with
-// BROWSER_BOTTOM_CHROME_RENDER_HEIGHT or the capsule leaves the rail.
-const BROWSER_BOTTOM_CHROME_COMPACT_LIFT_Y: number = 12;
-const BROWSER_BOTTOM_CHROME_COMPACT_FLOATING_SURFACE_TRANSLATE_Y: number = 16;
-const BROWSER_BOTTOM_CHROME_COMPACT_TRANSLATE_Y: number =
-  BROWSER_BOTTOM_CHROME_COMPACT_FLOATING_SURFACE_TRANSLATE_Y - BROWSER_BOTTOM_CHROME_COMPACT_LIFT_Y;
 const BROWSER_BOTTOM_CHROME_COMPACT_DISPLAY_SCALE: number = 14 / 15;
 const BROWSER_BOTTOM_CHROME_COMPACT_HORIZONTAL_PADDING: number = 10;
 const BROWSER_BOTTOM_CHROME_COMPACT_VERTICAL_PADDING: number = 4;
@@ -277,7 +266,6 @@ export class BrowserBottomChromeFrame {
   trailingOuterWidth: number;
   centerHeight: number;
   centerRadius: number;
-  centerTranslateY: number;
   centerDisplayScale: number;
   centerHorizontalPadding: number;
   centerVerticalPadding: number;
@@ -305,7 +293,6 @@ export class BrowserBottomChromeFrame {
     this.trailingOuterWidth = sanitizeSize(values.trailingOuterWidth);
     this.centerHeight = sanitizeSize(values.centerHeight);
     this.centerRadius = sanitizeSize(values.centerRadius);
-    this.centerTranslateY = sanitizeFinite(values.centerTranslateY);
     this.centerDisplayScale = Math.max(0.01, sanitizeFinite(values.centerDisplayScale));
     this.centerHorizontalPadding = sanitizeSize(values.centerHorizontalPadding);
     this.centerVerticalPadding = sanitizeSize(values.centerVerticalPadding);
@@ -334,7 +321,6 @@ export class BrowserBottomChromeFrame {
       approximatelyEqual(this.trailingOuterWidth, other.trailingOuterWidth) &&
       approximatelyEqual(this.centerHeight, other.centerHeight) &&
       approximatelyEqual(this.centerRadius, other.centerRadius) &&
-      approximatelyEqual(this.centerTranslateY, other.centerTranslateY) &&
       approximatelyEqual(this.centerDisplayScale, other.centerDisplayScale) &&
       approximatelyEqual(this.centerHorizontalPadding, other.centerHorizontalPadding) &&
       approximatelyEqual(this.centerVerticalPadding, other.centerVerticalPadding) &&
@@ -353,6 +339,48 @@ export class BrowserBottomChromeFrame {
       approximatelyEqual(this.displayOpacity, other.displayOpacity) &&
       approximatelyEqual(this.editingOpacity, other.editingOpacity) &&
       approximatelyEqual(this.returnHomeOpacity, other.returnHomeOpacity);
+  }
+}
+
+/**
+ * Both plates trace the same rectangle, even though their measured sizes stay fixed.
+ * Counter-scale the two labels so a changing aspect ratio doesn't stretch the address.
+ */
+export class BrowserBottomChromeMorph {
+  expandedScale: ScaleOptions;
+  compactScale: ScaleOptions;
+  expandedLabelScale: ScaleOptions;
+  compactLabelScale: ScaleOptions;
+  expandedY: number;
+  compactY: number;
+  outerTravel: number;
+  outerScale: ScaleOptions;
+  outerOpacity: number;
+  expandedOpacity: number;
+  compactOpacity: number;
+  compactLabelOpacity: number;
+
+  constructor(full: BrowserBottomChromeFrame, capsule: BrowserBottomChromeFrame, progress: number) {
+    const p = clampUnit(progress);
+    const width = full.centerWidth * (1 - p) + capsule.centerWidth * p;
+    const height = full.centerHeight * (1 - p) + capsule.centerHeight * p;
+    const dy = BROWSER_BOTTOM_CHROME_LAYOUT_HEIGHT - (full.centerHeight + capsule.centerHeight) / 2;
+    const label = full.centerDisplayScale * (1 - p) + capsule.centerDisplayScale * p;
+    this.expandedY = dy * p;
+    this.compactY = dy * (p - 1);
+    this.expandedScale = { x: width / full.centerWidth, y: height / full.centerHeight };
+    this.compactScale = { x: width / capsule.centerWidth, y: height / capsule.centerHeight };
+    this.expandedLabelScale = { x: label * full.centerWidth / width, y: label * full.centerHeight / height };
+    this.compactLabelScale = { x: label * capsule.centerWidth / width, y: label * capsule.centerHeight / height };
+    this.outerTravel = (full.centerWidth - width) / 2;
+    const outer = 1 - 0.55 * p;
+    this.outerScale = { x: outer, y: outer };
+    this.outerOpacity = 1 - p;
+    // Cross the two materials with a short overlap so the webpage doesn't show through mid-flight.
+    this.expandedOpacity = Math.min(1, 1.35 * (1 - p));
+    this.compactOpacity = Math.min(1, 1.35 * p);
+    // Long domains truncate differently. Hand the text over only during the middle segment.
+    this.compactLabelOpacity = clampUnit(3 * p - 1);
   }
 }
 
@@ -409,7 +437,6 @@ export class BrowserBottomChromePresentation {
   effectiveWeb: boolean;
   mode: BrowserBottomChromePresentationMode;
   panelWidth: number;
-  floatingSurfaceTranslateY: number;
   /**
    * Scroll-Compact lives in its own always-mounted layer, so the renderer cross-fades by opacity
    * instead of animating the expanded rail's width, height, padding and radius.
@@ -453,7 +480,6 @@ export class BrowserBottomChromePresentation {
     this.effectiveWeb = values.scene === 'web';
     this.mode = values.mode;
     this.panelWidth = Math.max(1, values.panelWidth);
-    this.floatingSurfaceTranslateY = sanitizeFinite(values.floatingSurfaceTranslateY);
     this.scrollCompactProgress = clampUnit(values.scrollCompactProgress);
     this.frame = values.frame;
     this.compactFrame = values.compactFrame;
@@ -579,8 +605,6 @@ export class BrowserBottomChromePresentationViewModel {
       scene: facts.scene,
       mode,
       panelWidth: facts.panelWidth,
-      floatingSurfaceTranslateY: mode === 'scroll-compact' ?
-        BROWSER_BOTTOM_CHROME_COMPACT_FLOATING_SURFACE_TRANSLATE_Y : 0,
       scrollCompactProgress: mode === 'scroll-compact' ? 1 : 0,
       frame,
       compactFrame: this.buildCompactFrame(facts),
@@ -740,7 +764,7 @@ export class BrowserBottomChromePresentationViewModel {
 
   /**
    * Fixed geometry of the collapsed capsule. It never depends on the current mode, so the renderer
-   * can mount it once, lay it out once, and drive the collapse as a pure opacity cross-fade.
+   * can mount it once and animate its render transform without changing its layout.
    */
   private buildCompactFrame(facts: BrowserBottomChromePresentationFacts): BrowserBottomChromeFrame {
     const availableWidth = this.resolveAvailableChromeWidth(facts);
@@ -748,7 +772,6 @@ export class BrowserBottomChromePresentationViewModel {
       centerWidth: Math.max(1, Math.min(BROWSER_BOTTOM_CHROME_COMPACT_WIDTH, availableWidth)),
       centerHeight: BROWSER_BOTTOM_CHROME_COMPACT_HEIGHT,
       centerRadius: BROWSER_BOTTOM_CHROME_COMPACT_RADIUS,
-      centerTranslateY: BROWSER_BOTTOM_CHROME_COMPACT_TRANSLATE_Y,
       centerDisplayScale: BROWSER_BOTTOM_CHROME_COMPACT_DISPLAY_SCALE,
       centerHorizontalPadding: BROWSER_BOTTOM_CHROME_COMPACT_HORIZONTAL_PADDING,
       centerVerticalPadding: BROWSER_BOTTOM_CHROME_COMPACT_VERTICAL_PADDING,
@@ -822,7 +845,6 @@ export class BrowserBottomChromePresentationViewModel {
       trailingOuterWidth: overrides.trailingOuterWidth ?? 0,
       centerHeight,
       centerRadius: overrides.centerRadius ?? BROWSER_BOTTOM_CHROME_MATERIAL_HEIGHT / 2,
-      centerTranslateY: overrides.centerTranslateY ?? 0,
       centerDisplayScale: overrides.centerDisplayScale ?? 1,
       centerHorizontalPadding: horizontalPadding,
       centerVerticalPadding: verticalPadding,

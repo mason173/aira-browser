@@ -15,6 +15,10 @@ export const BROWSER_BOTTOM_CHROME_TEXT_SIZE: number = 15;
 export const BROWSER_BOTTOM_CHROME_TEXT_LINE_HEIGHT: number = 24;
 export const BROWSER_BOTTOM_ADDRESS_INPUT_SELECTION_HANDLE_INSET: number = 16;
 export const BROWSER_BOTTOM_CHROME_OUTER_SIZE: number = 48;
+// The expanded row starts at the top. The capsule's bottom edge sits 12vp lower.
+// Reserve both footprints even when one of them is transparent.
+export const BROWSER_BOTTOM_CHROME_RENDER_HEIGHT: number = 48;
+export const BROWSER_BOTTOM_CHROME_LAYOUT_HEIGHT: number = BROWSER_BOTTOM_CHROME_RENDER_HEIGHT + 12;
 export const BROWSER_BOTTOM_CHROME_OUTER_GAP: number = 8;
 export const BROWSER_BOTTOM_CHROME_PHONE_OUTER_SIZE: number = 48;
 export const BROWSER_BOTTOM_CHROME_PHONE_OUTER_GAP: number = 4;

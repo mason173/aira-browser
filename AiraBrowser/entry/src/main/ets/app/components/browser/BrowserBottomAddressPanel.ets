@@ -37,6 +37,7 @@ import {
   DEFAULT_BROWSER_BOTTOM_CHROME_PRESENTATION
 } from '../../../core/browser/BrowserBottomChromePresentationViewModel';
 import {
+  BROWSER_BOTTOM_CHROME_LAYOUT_HEIGHT,
   BROWSER_BOTTOM_CHROME_TEXT_LINE_HEIGHT,
   BROWSER_BOTTOM_CHROME_TEXT_SIZE,
   BROWSER_BOTTOM_ADDRESS_INPUT_SELECTION_HANDLE_INSET,
@@ -724,7 +725,6 @@ export struct BrowserBottomAddressPanel {
         floatingHeaderInteractionEnabled: !this.restingChromeSuppressed &&
           this.resolveFloatingHeaderPresentationOpacity() > 0.05,
         floatingHeaderHorizontalPadding: this.responsiveState.floatingHeaderHorizontalPadding,
-        floatingHeaderPresentationTranslateY: this.liveBottomChromePresentation.floatingSurfaceTranslateY,
         floatingHeaderInteractionWidth: this.resolveFloatingHeaderInteractionWidth(),
         floatingHeaderInteractionHeight: this.resolveFloatingHeaderInteractionHeight(),
         floatingHeaderInteractionOffsetY: this.resolveFloatingHeaderInteractionOffsetY(),
@@ -2054,7 +2054,7 @@ export struct BrowserBottomAddressPanel {
       }
     }
     .width('100%')
-    .height(WEB_BOTTOM_ADDRESS_BAR_HEIGHT)
+    .height(this.shouldUseThreeBlockBottomChrome() ? BROWSER_BOTTOM_CHROME_LAYOUT_HEIGHT : WEB_BOTTOM_ADDRESS_BAR_HEIGHT)
     // Pure layout container spanning the panel's full width. Left at the default it claims hits in
     // the blank space beside the collapsed capsule, which keeps those taps from ever reaching the
     // page. Self-only: children still respond, so every control keeps its own area.
@@ -2108,7 +2108,7 @@ export struct BrowserBottomAddressPanel {
       }
     })
       .width('100%')
-      .height(WEB_BOTTOM_ADDRESS_BAR_HEIGHT)
+      .height(BROWSER_BOTTOM_CHROME_LAYOUT_HEIGHT)
   }
 
   private isTabSwipeEnabled(): boolean {
@@ -4673,7 +4673,7 @@ export struct BrowserBottomAddressPanel {
       return 0;
     }
     return BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_VERTICAL_PADDING +
-      Math.max(0, this.liveBottomChromePresentation.compactFrame.centerTranslateY);
+      BROWSER_BOTTOM_CHROME_LAYOUT_HEIGHT - this.resolveFloatingHeaderInteractionHeight();
   }
 
   private resolveBottomChromeGestureSource(

@@ -16,6 +16,7 @@ import {
   BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_VERTICAL_PADDING,
   BROWSER_BOTTOM_ADDRESS_PANEL_PEEK_HEIGHT,
   BROWSER_BOTTOM_ADDRESS_PANEL_LOW_HEIGHT,
+  BROWSER_BOTTOM_CHROME_LAYOUT_HEIGHT,
   BROWSER_BOTTOM_PANEL_FLOATING_BLOCK_GAP
 } from '../../../core/browser/BrowserBottomAddressPanelMetrics';
 import {
@@ -218,7 +219,6 @@ export struct BrowserDetentBottomPanel {
   @Prop floatingHeaderInteractionEnabled: boolean = true;
   @Prop floatingHeaderHorizontalPadding: number =
     BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_HEADER_HORIZONTAL_PADDING;
-  @Prop floatingHeaderPresentationTranslateY: number = 0;
   @Prop floatingHeaderInteractionWidth: number = 0;
   @Prop floatingHeaderInteractionHeight: number = 0;
   @Prop floatingHeaderInteractionOffsetY: number = 0;
@@ -443,9 +443,7 @@ export struct BrowserDetentBottomPanel {
       .borderRadius(BROWSER_DETENT_FLOATING_HEADER_RADIUS)
       .shadow(this.resolveFloatingPanelShadow())
       .position({ x: this.resolveFloatingHeaderSurfaceOffsetX(), y: this.resolveFloatingHeaderGlobalTop() })
-      .translate({
-        y: this.floatingHostResizeTranslateY + this.floatingHeaderPresentationTranslateY
-      })
+      .translate({ y: this.floatingHostResizeTranslateY })
       .opacity(this.resolveFloatingHeaderShadowOpacity())
       .animation({
         duration: this.resolveFloatingSurfaceMotionDuration(),
@@ -473,7 +471,7 @@ export struct BrowserDetentBottomPanel {
         left: this.floatingHeaderHorizontalPadding,
         right: this.floatingHeaderHorizontalPadding,
         top: BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_VERTICAL_PADDING,
-        bottom: BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_VERTICAL_PADDING
+        bottom: this.floatingHeaderChromeVisible ? BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_VERTICAL_PADDING : 0
       })
       // Pure layout container filling the header box. Left at the default it becomes the hit target
       // for every touch in that box, including the blank space beside the collapsed capsule, and the
@@ -482,7 +480,7 @@ export struct BrowserDetentBottomPanel {
       .hitTestBehavior(HitTestMode.None)
     }
     .width(this.resolveFloatingHeaderSurfaceWidth())
-    .height(this.getFloatingHeaderHeight())
+    .height(this.resolveFloatingHeaderSurfaceHeight())
     .borderRadius(BROWSER_DETENT_FLOATING_HEADER_RADIUS)
     .shadow(this.resolveEmptyFloatingShadow())
     .position({ x: this.resolveFloatingHeaderSurfaceOffsetX(), y: this.resolveFloatingHeaderLayoutTop() })
@@ -1293,6 +1291,14 @@ export struct BrowserDetentBottomPanel {
     return this.resolveOverlayPanelOffsetX() + this.resolveFloatingHeaderHorizontalInset();
   }
 
+  private resolveFloatingHeaderSurfaceHeight(): number {
+    // Include the capsule's bottom edge in the hit-test tree without changing the detent anchor
+    // or extending the area that blocks page touches when the full toolbar is visible.
+    const height = this.getFloatingHeaderHeight();
+    return this.floatingHeaderChromeVisible ? height :
+      Math.max(height, BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_VERTICAL_PADDING + BROWSER_BOTTOM_CHROME_LAYOUT_HEIGHT);
+  }
+
   private resolveFloatingHeaderInteractionWidth(): number {
     const surfaceWidth = this.resolveFloatingHeaderSurfacePixelWidth();
     if (this.floatingHeaderInteractionWidth <= 0) {
@@ -1316,7 +1322,7 @@ export struct BrowserDetentBottomPanel {
 
   private resolveFloatingHeaderInteractionOffsetY(): number {
     const maximumOffsetY = Math.max(0,
-      this.getFloatingHeaderHeight() - this.resolveFloatingHeaderInteractionHeight());
+      this.resolveFloatingHeaderSurfaceHeight() - this.resolveFloatingHeaderInteractionHeight());
     return Math.max(0, Math.min(maximumOffsetY, this.floatingHeaderInteractionOffsetY));
   }
 
@@ -1804,7 +1810,7 @@ export struct BrowserDetentBottomPanel {
   }
 
   private resolveFloatingHeaderTranslateY(): number {
-    const offset = this.floatingHostResizeTranslateY + this.floatingHeaderPresentationTranslateY;
+    const offset = this.floatingHostResizeTranslateY;
     if (!this.shouldTranslateToolbarDrag()) {
       return offset;
     }

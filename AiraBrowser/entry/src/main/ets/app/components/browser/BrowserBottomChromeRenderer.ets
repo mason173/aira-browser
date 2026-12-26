@@ -1,8 +1,15 @@
 import { BrowserAddressBarTabSwipeEvent } from '../../../core/browser/BrowserAddressBarTabSwipePolicy';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { accessibility } from '@kit.AccessibilityKit';
+import {
+  BROWSER_BOTTOM_PANEL_MOTION_DURATION_MS,
+  buildBrowserBottomChromeMorphKeyframes,
+  resolveBrowserBottomChromeCrossfadeCurve
+} from '../../../core/browser/BrowserBottomPanelMotionTokens';
 import {
   BrowserBottomAddressContextAction,
   BrowserBottomChromeFrame,
+  BrowserBottomChromeMorph,
   BrowserBottomChromeMotionDirective,
   BrowserBottomChromePresentation,
   BrowserBottomChromeTapIntent,
@@ -17,6 +24,8 @@ import { AppChromeIconTone } from '../../../core/resources/AppIconResources';
 import { resolveAppResourceText } from '../../../core/resources/AppResourceText';
 import { resourceStrKey, resourceStrPresent } from '../../../core/browser/BrowserBottomPanelText';
 import {
+  BROWSER_BOTTOM_CHROME_LAYOUT_HEIGHT,
+  BROWSER_BOTTOM_CHROME_RENDER_HEIGHT,
   BROWSER_BOTTOM_CHROME_TEXT_LINE_HEIGHT,
   BROWSER_BOTTOM_CHROME_TEXT_SIZE
 } from '../../../core/browser/BrowserBottomAddressPanelMetrics';
@@ -40,13 +49,13 @@ import {
   systemMaterialModifier
 } from '../common/FloatingGlassMaterialTokens';
 
-const BROWSER_BOTTOM_CHROME_RENDER_HEIGHT: number = 48;
 const BROWSER_BOTTOM_CHROME_ICON_SIZE: number = 22;
 const BROWSER_BOTTOM_CHROME_EDGE_HIGHLIGHT_WIDTH: number = 0.5;
 const BROWSER_SEARCH_ENGINE_POPUP_SHADOW_RADIUS: number = 40;
 const BROWSER_BOTTOM_CHROME_ENABLED_OPACITY: number = 1;
 const BROWSER_BOTTOM_CHROME_DISABLED_OPACITY: number = 0.42;
 const BROWSER_BOTTOM_CHROME_PROGRESS_EPSILON: number = 0.001;
+const BROWSER_BOTTOM_CHROME_UNIT_SCALE: ScaleOptions = { x: 1, y: 1 };
 // Above this collapse progress the expanded rail is visually gone, so its nodes must stop taking
 // touches and leave the compact capsule as the only live surface.
 const BROWSER_BOTTOM_CHROME_COMPACT_HIT_TEST_PROGRESS: number = 0.5;
@@ -121,13 +130,8 @@ struct BrowserBottomToolbarSurface {
 @Component
 export struct BrowserBottomChromeRenderer {
   @State private animatedFrame: BrowserBottomChromeFrame = DEFAULT_BROWSER_BOTTOM_CHROME_PRESENTATION.frame;
-  /**
-   * Collapse of the floating chrome into the compact capsule is a pure opacity cross-fade between
-   * two rails that are both laid out once at fixed geometry. Animating the expanded rail's width,
-   * height, padding, radius and text metrics instead re-measured the whole bottom-chrome subtree,
-   * re-sampled three glass materials and re-blurred their shadows on every frame of a
-   * gesture-driven collapse.
-   */
+  // Layout stays fixed. Only the visual transforms exist during the scroll transition.
+  @State private scrollMorph: BrowserBottomChromeMorph | undefined = undefined;
   @State private animatedScrollCompactProgress: number = 0;
   // Keep both layouts mounted, but only paint both sets of glass during a cross-fade.
   @State private railCrossfadeActive: boolean = false;
@@ -169,7 +173,7 @@ export struct BrowserBottomChromeRenderer {
    * Fixed geometry of the collapsed capsule. It is read by build() rather than animated, which is
    * what lets the compact rail stay laid out for the whole lifetime of this component.
    */
-  private compactFrame: BrowserBottomChromeFrame = DEFAULT_BROWSER_BOTTOM_CHROME_PRESENTATION.compactFrame;
+  @State private compactFrame: BrowserBottomChromeFrame = DEFAULT_BROWSER_BOTTOM_CHROME_PRESENTATION.compactFrame;
   private targetScrollCompactProgress: number = 0;
   private motionVersion: number = 0;
   private focusReadyDispatched: boolean = false;
@@ -228,6 +232,7 @@ export struct BrowserBottomChromeRenderer {
     this.targetScrollCompactProgress = this.presentation.scrollCompactProgress;
     this.animatedScrollCompactProgress = this.presentation.scrollCompactProgress;
     this.railCrossfadeActive = false;
+    this.scrollMorph = undefined;
     this.initializeDisplayContent(this.presentation);
     this.applyPresentationMetadata(this.presentation);
     this.webProtectionFeedbackCrossfadeProgress =
@@ -247,12 +252,12 @@ export struct BrowserBottomChromeRenderer {
   }
 
   build() {
-    Stack({ alignContent: Alignment.Center }) {
+    Stack({ alignContent: Alignment.Top }) {
       this.buildExpandedRail()
       this.buildCompactRail()
     }
     .width('100%')
-    .height(BROWSER_BOTTOM_CHROME_RENDER_HEIGHT)
+    .height(BROWSER_BOTTOM_CHROME_LAYOUT_HEIGHT)
     // While the capsule is the presented chrome this rail-sized box must not answer for itself;
     // children stay live, so the capsule layer keeps working.
     .hitTestBehavior(this.isCompactChromePresented() ? HitTestMode.None : HitTestMode.Transparent)
@@ -277,7 +282,8 @@ export struct BrowserBottomChromeRenderer {
     .height(BROWSER_BOTTOM_CHROME_RENDER_HEIGHT)
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Top)
-    .opacity(1 - this.resolveScrollCompactProgress())
+    .opacity(this.scrollMorph?.expandedOpacity ?? (1 - this.resolveScrollCompactProgress()))
+    .transition(TransitionEffect.IDENTITY)
     .visibility(this.railCrossfadeActive || this.animatedScrollCompactProgress < 1 ?
       Visibility.Visible : Visibility.Hidden)
     // Faded out, this rail is still mounted and still spans the full width. Disowning the subtree
@@ -287,14 +293,10 @@ export struct BrowserBottomChromeRenderer {
       HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Transparent)
   }
 
-  /**
-   * The collapsed capsule. Both this rail and the expanded rail are always mounted and already laid
-   * out, so collapsing and revealing them only changes opacity: no re-layout, no material re-sample,
-   * no shadow re-blur on the frames where the finger is still on the page.
-   */
+  // The native surface and its restore button share the same bottom-aligned box.
   @Builder
   private buildCompactRail() {
-    Stack({ alignContent: Alignment.Center }) {
+    Stack({ alignContent: Alignment.Bottom }) {
       Stack({ alignContent: Alignment.Center }) {
         BrowserBottomToolbarSurface({
           barStyle: this.toolbarStyle,
@@ -321,8 +323,8 @@ export struct BrowserBottomChromeRenderer {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .textAlign(TextAlign.Center)
-                .opacity(this.tabSwipeActive ? 0 : 1)
-                .scale({
+                .opacity(this.tabSwipeActive ? 0 : (this.scrollMorph?.compactLabelOpacity ?? 1))
+                .scale(this.scrollMorph?.compactLabelScale ?? {
                   x: this.compactFrame.centerDisplayScale,
                   y: this.compactFrame.centerDisplayScale
                 })
@@ -349,16 +351,18 @@ export struct BrowserBottomChromeRenderer {
       .width(this.compactFrame.centerWidth)
       .height(this.compactFrame.centerHeight)
       .borderRadius(this.compactFrame.centerRadius)
+      .scale(this.scrollMorph?.compactScale ?? BROWSER_BOTTOM_CHROME_UNIT_SCALE)
+      .translate({ y: this.scrollMorph?.compactY ?? 0 })
     }
     .width(this.compactFrame.centerWidth)
-    .height(BROWSER_BOTTOM_CHROME_RENDER_HEIGHT)
-    .translate({ y: this.compactFrame.centerTranslateY })
-    .opacity(this.resolveScrollCompactProgress())
+    .height(BROWSER_BOTTOM_CHROME_LAYOUT_HEIGHT)
+    .opacity(this.scrollMorph?.compactOpacity ?? this.resolveScrollCompactProgress())
+    .transition(TransitionEffect.IDENTITY)
     .visibility(this.railCrossfadeActive || this.animatedScrollCompactProgress > 0 ?
       Visibility.Visible : Visibility.Hidden)
     // This rail stays above the address field even at zero opacity. None only excludes the rail
     // itself; its material/layout descendants can still swallow the address field's center touches.
-    .hitTestBehavior(this.isCompactChromePresented() ? HitTestMode.Transparent : HitTestMode.BLOCK_DESCENDANTS)
+    .hitTestBehavior(this.isCompactChromePresented() ? HitTestMode.None : HitTestMode.BLOCK_DESCENDANTS)
   }
 
   @Builder
@@ -428,8 +432,12 @@ export struct BrowserBottomChromeRenderer {
     .width(this.animatedFrame.leadingOuterWidth)
     .height(this.resolveOuterVisualSize(this.animatedFrame.leadingOuterWidth))
     .borderRadius(this.resolveOuterVisualSize(this.animatedFrame.leadingOuterWidth) / 2)
-    .opacity(this.animatedFrame.outerOpacity)
-    .translate({ y: this.resolveOuterVisualOffsetY(this.animatedFrame.leadingOuterWidth) })
+    .opacity(this.scrollMorph?.outerOpacity ?? this.animatedFrame.outerOpacity)
+    .scale(this.scrollMorph?.outerScale ?? BROWSER_BOTTOM_CHROME_UNIT_SCALE)
+    .translate({
+      x: this.scrollMorph?.outerTravel ?? 0,
+      y: this.resolveOuterVisualOffsetY(this.animatedFrame.leadingOuterWidth) + (this.scrollMorph?.expandedY ?? 0)
+    })
     .hitTestBehavior(this.isPhysicalTargetInteractive('leading-outer') ?
       HitTestMode.Default : HitTestMode.None)
   }
@@ -471,8 +479,12 @@ export struct BrowserBottomChromeRenderer {
     .width(this.animatedFrame.trailingOuterWidth)
     .height(this.resolveOuterVisualSize(this.animatedFrame.trailingOuterWidth))
     .borderRadius(this.resolveOuterVisualSize(this.animatedFrame.trailingOuterWidth) / 2)
-    .opacity(this.animatedFrame.outerOpacity)
-    .translate({ y: this.resolveOuterVisualOffsetY(this.animatedFrame.trailingOuterWidth) })
+    .opacity(this.scrollMorph?.outerOpacity ?? this.animatedFrame.outerOpacity)
+    .scale(this.scrollMorph?.outerScale ?? BROWSER_BOTTOM_CHROME_UNIT_SCALE)
+    .translate({
+      x: -(this.scrollMorph?.outerTravel ?? 0),
+      y: this.resolveOuterVisualOffsetY(this.animatedFrame.trailingOuterWidth) + (this.scrollMorph?.expandedY ?? 0)
+    })
     .hitTestBehavior(this.isPhysicalTargetInteractive('trailing-outer') ?
       HitTestMode.Default : HitTestMode.None)
   }
@@ -513,7 +525,8 @@ export struct BrowserBottomChromeRenderer {
       .width(this.animatedFrame.centerWidth)
       .height(this.animatedFrame.centerHeight)
       .borderRadius(this.animatedFrame.centerRadius)
-      .translate({ y: this.animatedFrame.centerTranslateY })
+      .scale(this.scrollMorph?.expandedScale ?? BROWSER_BOTTOM_CHROME_UNIT_SCALE)
+      .translate({ y: this.scrollMorph?.expandedY ?? 0 })
     }
     .width(this.animatedFrame.centerWidth)
     .height(BROWSER_BOTTOM_CHROME_RENDER_HEIGHT)
@@ -789,7 +802,8 @@ export struct BrowserBottomChromeRenderer {
         .textAlign(TextAlign.Center)
         .opacity(this.tabSwipeActive ? 0 : this.resolveOutgoingDisplayOpacity() * this.resolveAddressCrossfadeOpacity())
         .position({ x: this.resolveOutgoingDisplayLeft(), y: this.resolveDisplayTextTop() })
-        .scale({ x: this.animatedFrame.centerDisplayScale, y: this.animatedFrame.centerDisplayScale })
+        .scale(this.scrollMorph?.expandedLabelScale ??
+          { x: this.animatedFrame.centerDisplayScale, y: this.animatedFrame.centerDisplayScale })
         .hitTestBehavior(HitTestMode.None)
 
       Text(this.incomingDisplayText)
@@ -808,7 +822,8 @@ export struct BrowserBottomChromeRenderer {
         .textAlign(TextAlign.Center)
         .opacity(this.tabSwipeActive ? 0 : this.resolveIncomingDisplayOpacity() * this.resolveAddressCrossfadeOpacity())
         .position({ x: this.resolveIncomingDisplayLeft(), y: this.resolveDisplayTextTop() })
-        .scale({ x: this.animatedFrame.centerDisplayScale, y: this.animatedFrame.centerDisplayScale })
+        .scale(this.scrollMorph?.expandedLabelScale ??
+          { x: this.animatedFrame.centerDisplayScale, y: this.animatedFrame.centerDisplayScale })
         .hitTestBehavior(HitTestMode.None)
 
       this.buildWebProtectionConfirmation()
@@ -1177,7 +1192,9 @@ export struct BrowserBottomChromeRenderer {
     const compactChanged = !this.isCompactProgressSettled();
     const displaySwapNeeded = this.shouldSwapDisplayContent(previous, this.presentation);
     this.currentPresentation = this.presentation;
-    this.compactFrame = this.presentation.compactFrame;
+    if (!this.compactFrame.isEquivalent(this.presentation.compactFrame)) {
+      this.compactFrame = this.presentation.compactFrame;
+    }
     this.applyPresentationMetadata(this.presentation);
     this.syncWebProtectionFeedbackCrossfade(
       previousProtectionFeedbackVisible,
@@ -1201,6 +1218,14 @@ export struct BrowserBottomChromeRenderer {
     }
     this.targetFrame = this.presentation.frame;
     this.targetScrollCompactProgress = this.presentation.scrollCompactProgress;
+    if (compactChanged && !frameChanged && !displaySwapNeeded && !this.tabSwipeActive &&
+      ((previous.mode === 'resting-three-block' && this.presentation.mode === 'scroll-compact') ||
+        (previous.mode === 'scroll-compact' && this.presentation.mode === 'resting-three-block')) &&
+      !this.prefersReducedMotion()) {
+      this.startScrollMorph();
+      return;
+    }
+    this.scrollMorph = undefined;
     const directive = this.presentation.resolveMotionFrom(previous);
     if (directive.kind !== 'animated' || directive.durationMs <= 0 || directive.curve === undefined) {
       this.invalidateActiveMotion();
@@ -1250,10 +1275,60 @@ export struct BrowserBottomChromeRenderer {
       );
     }
     this.editingLayerHitTestEnabled = presentation.centerContent.activeLayer === 'editing';
+    // The hidden rail loses its tap targets immediately. Keep its glyphs at their previous
+    // brightness while they fade away, including when an in-flight collapse is reversed.
+    if (presentation.mode === 'scroll-compact') {
+      return;
+    }
     this.leadingOuterVisualEnabled = presentation.leadingOuterVisualEnabled;
     this.centerLeadingVisualEnabled = presentation.centerLeadingVisualEnabled;
     this.centerPrimaryVisualEnabled = presentation.centerPrimaryVisualEnabled;
     this.trailingOuterVisualEnabled = presentation.trailingOuterVisualEnabled;
+  }
+
+  private prefersReducedMotion(): boolean {
+    try {
+      return accessibility.isAnimationReduceEnabledSync();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  private startScrollMorph(): void {
+    this.invalidateActiveMotion();
+    const version = this.motionVersion;
+    const target = this.targetScrollCompactProgress;
+    const full = this.animatedFrame;
+    const capsule = this.compactFrame;
+    const finish = (): void => {
+      if (version === this.motionVersion) {
+        this.railCrossfadeActive = false;
+        this.scrollMorph = undefined;
+      }
+    };
+    const apply = (progress: number): void => {
+      if (version === this.motionVersion) {
+        this.scrollMorph = new BrowserBottomChromeMorph(full, capsule, progress);
+      }
+    };
+    const reversing = this.scrollMorph !== undefined;
+    if (!reversing) {
+      apply(1 - target);
+    }
+    this.railCrossfadeActive = true;
+    this.animatedScrollCompactProgress = target;
+    const context = this.getUIContext();
+    if (reversing) {
+      // A tap can reverse the transition before it even reaches the first keyframe.
+      // Let ArkUI retarget the current visual values directly to the new endpoint.
+      context.animateTo({
+        duration: BROWSER_BOTTOM_PANEL_MOTION_DURATION_MS,
+        curve: resolveBrowserBottomChromeCrossfadeCurve(),
+        onFinish: finish
+      }, () => apply(target));
+      return;
+    }
+    context.keyframeAnimateTo({ onFinish: finish }, buildBrowserBottomChromeMorphKeyframes(target, apply));
   }
 
   private startMotion(directive: BrowserBottomChromeMotionDirective, frameChanged: boolean): void {
@@ -1263,7 +1338,7 @@ export struct BrowserBottomChromeRenderer {
     const targetScrollCompactProgress = this.targetScrollCompactProgress;
     const curve = directive.curve as ICurve;
     this.scheduleFocusReady(directive, version);
-    animateTo({
+    this.getUIContext().animateTo({
       duration: directive.durationMs,
       curve,
       onFinish: () => {
@@ -1377,7 +1452,7 @@ export struct BrowserBottomChromeRenderer {
   }
 
   private resolveAddressCrossfadeOpacity(): number {
-    return 1 - this.webProtectionFeedbackCrossfadeProgress;
+    return (1 - this.webProtectionFeedbackCrossfadeProgress) * (1 - (this.scrollMorph?.compactLabelOpacity ?? 0));
   }
 
   private invalidateActiveMotion(): void {

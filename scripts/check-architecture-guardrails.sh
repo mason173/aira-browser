@@ -1085,12 +1085,12 @@ check_file_contains_rule "${BOTTOM_CHROME_PRESENTATION_VIEW_MODEL}" "${BOTTOM_CH
 check_file_contains_rule "${BOTTOM_CHROME_PRESENTATION_VIEW_MODEL}" "${BOTTOM_CHROME_PRESENTATION_VIEW_MODEL_REL}" \
   'BROWSER_BOTTOM_CHROME_COMPACT_HEIGHT: number = 32' \
   "Scroll-Compact must keep the refined 32vp capsule height."
-check_file_contains_rule "${BOTTOM_CHROME_PRESENTATION_VIEW_MODEL}" "${BOTTOM_CHROME_PRESENTATION_VIEW_MODEL_REL}" \
-  'BROWSER_BOTTOM_CHROME_COMPACT_TRANSLATE_Y: number =' \
-  "Scroll-Compact must lift the 32vp capsule clear of the 48vp rail's bottom edge."
-check_file_contains_rule "${BOTTOM_CHROME_PRESENTATION_VIEW_MODEL}" "${BOTTOM_CHROME_PRESENTATION_VIEW_MODEL_REL}" \
-  'BROWSER_BOTTOM_CHROME_COMPACT_FLOATING_SURFACE_TRANSLATE_Y: number = 16' \
-  "Scroll-Compact must translate the floating surface with the refined capsule."
+check_file_contains_rule "${BOTTOM_ADDRESS_PANEL_METRICS}" "${BOTTOM_ADDRESS_PANEL_METRICS_REL}" \
+  'BROWSER_BOTTOM_CHROME_LAYOUT_HEIGHT: number = BROWSER_BOTTOM_CHROME_RENDER_HEIGHT \+ 12' \
+  "Scroll-Compact must reserve the capsule's 12vp lower edge in the fixed toolbar layout."
+check_file_not_contains_rule "${BOTTOM_CHROME_PRESENTATION_VIEW_MODEL}" "${BOTTOM_CHROME_PRESENTATION_VIEW_MODEL_REL}" \
+  'floatingSurfaceTranslateY|COMPACT_TRANSLATE_Y' \
+  "Scroll-Compact must leave the native glass surfaces at fixed positions during the fade."
 check_file_contains_rule "${BOTTOM_CHROME_PRESENTATION_VIEW_MODEL}" "${BOTTOM_CHROME_PRESENTATION_VIEW_MODEL_REL}" \
   'BROWSER_BOTTOM_CHROME_COMPACT_DISPLAY_SCALE: number = 14 / 15' \
   "Scroll-Compact must reduce display text visually without animating paragraph metrics."
@@ -1153,12 +1153,12 @@ check_file_contains_rule "${BOTTOM_ADDRESS_PANEL}" "${BOTTOM_ADDRESS_PANEL_REL}"
   'right: BROWSER_BOTTOM_ADDRESS_INPUT_SELECTION_HANDLE_INSET' \
   "Bottom Chrome TextInput must keep the trailing selection handle inside its clipped viewport."
 check_file_contains_rule "${BOTTOM_ADDRESS_PANEL}" "${BOTTOM_ADDRESS_PANEL_REL}" \
-  'floatingHeaderPresentationTranslateY: this.liveBottomChromePresentation.floatingSurfaceTranslateY' \
-  "Bottom Address Panel must forward presentation-owned floating Header translation instead of overflowing the capsule rail."
-check_file_contains_rule "${REPO_ROOT}/AiraBrowser/entry/src/main/ets/app/components/browser/BrowserDetentBottomPanel.ets" \
+  'BROWSER_BOTTOM_CHROME_LAYOUT_HEIGHT - this.resolveFloatingHeaderInteractionHeight\(\)' \
+  "Bottom Address Panel must position the response region at the same bottom edge as the capsule."
+check_file_not_contains_rule "${REPO_ROOT}/AiraBrowser/entry/src/main/ets/app/components/browser/BrowserDetentBottomPanel.ets" \
   "AiraBrowser/entry/src/main/ets/app/components/browser/BrowserDetentBottomPanel.ets" \
-  'this\.floatingHostResizeTranslateY \+ this\.floatingHeaderPresentationTranslateY' \
-  "Floating Header shadow and interaction surface must move with the Scroll-Compact host translation."
+  'floatingHeaderPresentationTranslateY' \
+  "Scrolling must not spring the shared glass host while its two rails are fading."
 check_file_contains_rule "${BOTTOM_CHROME_PRESENTATION_VIEW_MODEL}" "${BOTTOM_CHROME_PRESENTATION_VIEW_MODEL_REL}" \
   "new BrowserBottomChromeTapIntent\('dispatch-header-action', 'bottomChromeRestore'\)" \
   "Compact center tap must restore the default toolbar instead of activating editing."

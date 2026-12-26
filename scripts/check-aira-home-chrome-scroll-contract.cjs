@@ -149,6 +149,8 @@ function buildCustomHomepageState(kind, hideToolbarOnScroll, showSystemSearchBar
 }
 
 const scrollModule = evaluateCommonJs(scrollCoordinatorPath, () => ({}));
+const chromeMetrics = evaluateCommonJs(
+  path.join(path.dirname(chromePresentationPath), 'BrowserBottomAddressPanelMetrics.ets'), () => ({}));
 const homeModule = evaluateCommonJs(homeCoordinatorPath, (request) => {
   if (request === './BrowserBottomChromeScrollCoordinator') {
     return scrollModule;
@@ -735,12 +737,7 @@ function evaluateChromePresentationModule() {
   }
   return evaluateCommonJs(chromePresentationPath, (request) => {
     if (request === './BrowserBottomAddressPanelMetrics') {
-      return {
-        BROWSER_BOTTOM_ADDRESS_PANEL_FLOATING_VERTICAL_PADDING: 10,
-        BROWSER_BOTTOM_ADDRESS_PANEL_PHONE_HEADER_HORIZONTAL_PADDING: 0,
-        BROWSER_BOTTOM_CHROME_PHONE_OUTER_SIZE: 48,
-        BROWSER_BOTTOM_CHROME_PHONE_OUTER_GAP: 4
-      };
+      return chromeMetrics;
     }
     if (request === './BrowserBottomPanelMotionTokens') {
       return evaluateCommonJs(bottomPanelMotionTokensPath, () => ({ curves: {
@@ -765,7 +762,7 @@ function evaluateChromePresentationModule() {
   });
 }
 
-function checkCollapseIsAnOpacityCrossFade() {
+function checkCollapseKeepsFixedLayout() {
   const chromeModule = evaluateChromePresentationModule();
   const viewModel = new chromeModule.BrowserBottomChromePresentationViewModel();
   const resting = viewModel.buildPresentation(buildChromePresentationFacts('low'));
@@ -773,11 +770,9 @@ function checkCollapseIsAnOpacityCrossFade() {
     Object.assign(buildChromePresentationFacts('low'), { scrollPresentation: 'compact' })
   );
 
-  // The whole point of the fix: Scroll-Compact must NOT move the expanded rail, because animating
-  // its width/height/padding/radius re-laid-out the rail and re-sampled three glass materials plus
-  // three large shadows on every frame of an in-gesture collapse.
+  // Only visual transforms can change. Each TabBar keeps its original measured dimensions.
   assert(compact.frame.isEquivalent(resting.frame),
-    'Scroll-Compact must leave the expanded rail at resting geometry so the collapse animates opacity only');
+    'Scroll-Compact must leave the expanded rail at resting geometry');
   assert(compact.scrollCompactProgress === 1 && resting.scrollCompactProgress === 0,
     'Scroll-Compact must drive the capsule cross-fade through presentation-owned progress');
   for (const motion of [compact.resolveMotionFrom(resting), resting.resolveMotionFrom(compact)]) {
@@ -787,8 +782,17 @@ function checkCollapseIsAnOpacityCrossFade() {
   }
   const tools = viewModel.buildPresentation(buildChromePresentationFacts('middle'));
   assert(tools.resolveMotionFrom(resting).curve.spring, 'opening tools must keep its existing spring motion');
-  assert(compact.floatingSurfaceTranslateY === resting.floatingSurfaceTranslateY + 16,
-    'Scroll-Compact must still translate the floating surface with the collapsed capsule');
+  const renderer = fs.readFileSync(path.join(path.dirname(addressPanelPath), 'BrowserBottomChromeRenderer.ets'), 'utf8');
+  const rails = renderer.slice(renderer.indexOf('Stack({ alignContent: Alignment.Top })'),
+    renderer.indexOf('private buildCompactTapSurface()'));
+  assert(rails.includes('this.buildExpandedRail()') && rails.includes('this.buildCompactRail()') &&
+    rails.includes('Stack({ alignContent: Alignment.Bottom })') && !rails.includes('.position(') &&
+    rails.includes('.translate({ y: this.scrollMorph?.compactY ?? 0 })') &&
+    renderer.includes('.translate({ y: this.scrollMorph?.expandedY ?? 0 })') &&
+    !/\.(width|height|borderRadius|padding|fontSize)\([^)]*scrollMorph/.test(renderer) &&
+    (rails.match(/\.height\(BROWSER_BOTTOM_CHROME_LAYOUT_HEIGHT\)/g) || []).length === 2 &&
+    (rails.match(/\.transition\(TransitionEffect.IDENTITY\)/g) || []).length === 2,
+    'the scroll transition must leave both native bars in a fixed layout');
 
   // The collapsed capsule is its own fixed-geometry layer, so its geometry may not vary with mode.
   for (const sameModeFacts of [buildChromePresentationFacts('low'), buildChromePresentationFacts('middle')]) {
@@ -798,9 +802,8 @@ function checkCollapseIsAnOpacityCrossFade() {
   }
   assert(compact.compactFrame.centerWidth === 96 &&
     compact.compactFrame.centerHeight === 32 &&
-    compact.compactFrame.centerRadius === 16 &&
-    compact.compactFrame.centerTranslateY === 4,
-  'the collapsed capsule must keep its refined 96x32 capsule lifted 12vp clear of the 48vp rail');
+    compact.compactFrame.centerRadius === 16,
+  'the collapsed capsule must keep its 96x32 dimensions and round ends');
   assert(compact.compactFrame.leadingOuterWidth === 0 &&
     compact.compactFrame.trailingOuterWidth === 0 &&
     compact.compactFrame.outerOpacity === 0,
@@ -960,6 +963,122 @@ function checkUnifiedToolbarPageContract() {
     'same-detent preview/full release must not overwrite the current visual height with the target height');
 }
 
+function toolbarMethod(source, name) {
+  const start = source.indexOf('  private ' + name + '(');
+  const end = source.indexOf('\n  }', start);
+  assert(start >= 0 && end > start, 'missing toolbar method ' + name);
+  return source.slice(start, end + 4);
+}
+
+function toolbarProbe(methods, globals) {
+  const code = ts.transpileModule('class Probe {\n' + methods.join('\n') + '\n}\nnew Probe()', {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 }
+  }).outputText;
+  return vm.runInNewContext(code, { ...chromeMetrics, ...globals });
+}
+
+function checkToolbarMorph() {
+  const { BrowserBottomChromeMorph, BrowserBottomChromePresentationViewModel } = evaluateChromePresentationModule();
+  const tokens = evaluateCommonJs(bottomPanelMotionTokensPath, () => ({
+    curves: { cubicBezierCurve: (x1, y1, x2, y2) => ({ x1, y1, x2, y2 }) }
+  }));
+  const model = new BrowserBottomChromePresentationViewModel();
+  const close = (a, b) => Math.abs(a - b) < 0.0001;
+  for (const panelWidth of [320, 360, 412, 600]) {
+    const { frame, compactFrame } = model.buildPresentation({ ...buildChromePresentationFacts('low'), panelWidth });
+    for (const target of [0, 1]) {
+      const samples = [1 - target];
+      const steps = tokens.buildBrowserBottomChromeMorphKeyframes(target, p => samples.push(p));
+      assert(steps.length === 3 && steps.reduce((sum, step) => sum + step.duration, 0) === 280,
+        'the shared motion should use three native keyframes, independent of scroll frame rate');
+      for (const { event, curve } of steps) {
+        assert(0 <= curve.y1 && curve.y1 <= curve.y2 && curve.y2 <= 1, 'avoid opacity overshoot');
+        event();
+      }
+      assert(samples.at(-1) === target, 'the final keyframe must reach the requested state');
+      for (const [i, p] of samples.entries()) {
+        assert(!i || (p - samples[i - 1]) * (target ? 1 : -1) > 0, 'motion must stay monotonic');
+        const pose = new BrowserBottomChromeMorph(frame, compactFrame, p);
+        assert(close(frame.centerWidth * pose.expandedScale.x, compactFrame.centerWidth * pose.compactScale.x) &&
+          close(frame.centerHeight * pose.expandedScale.y, compactFrame.centerHeight * pose.compactScale.y) &&
+          close(24 + pose.expandedY, 44 + pose.compactY), 'both glass rectangles must coincide');
+        for (const side of ['expanded', 'compact']) {
+          const box = pose[side + 'Scale'];
+          const label = pose[side + 'LabelScale'];
+          assert(close(box.x * label.x, box.y * label.y) && close(box.x * label.x, 1 - p / 15),
+            'the two address labels must have the same uniform visual scale at each keyframe');
+        }
+        assert(pose.expandedOpacity + pose.compactOpacity >= 1 && pose.outerOpacity === 1 - p,
+          'the center plates must overlap while the side buttons fade');
+        assert(close(pose.compactLabelOpacity, p < 0.5 ? 0 : 1),
+          'labels with different truncation should overlap only during the middle segment');
+      }
+    }
+  }
+  // Model a restore tap before the first animation finishes, then deliver the old callbacks late.
+  const renderer = fs.readFileSync(path.join(path.dirname(addressPanelPath), 'BrowserBottomChromeRenderer.ets'), 'utf8');
+  const probe = toolbarProbe(['startScrollMorph', 'invalidateActiveMotion'].map(name => toolbarMethod(renderer, name)),
+    { ...tokens, BrowserBottomChromeMorph });
+  const { frame, compactFrame } = model.buildPresentation(buildChromePresentationFacts('low'));
+  const callbacks = [];
+  const context = {
+    keyframeAnimateTo: (options, steps) => callbacks.push({ ...options, steps }),
+    animateTo: (options, apply) => { apply(); callbacks.push(options); }
+  };
+  Object.assign(probe, { targetScrollCompactProgress: 1, animatedFrame: frame, compactFrame, motionVersion: 0,
+    getUIContext: () => context, clearFocusReadyTimer: () => {} });
+  probe.startScrollMorph();
+  assert(probe.railCrossfadeActive && probe.scrollMorph.expandedScale.x === 1, 'first pose must be fully expanded');
+  probe.targetScrollCompactProgress = 0;
+  probe.startScrollMorph();
+  for (const step of callbacks[0].steps) step.event();
+  callbacks[0].onFinish();
+  assert(!callbacks[1].steps && probe.railCrossfadeActive && probe.scrollMorph.expandedScale.x === 1,
+    'reversing must target the destination directly and ignore stale keyframes and completion');
+  callbacks[1].onFinish();
+  assert(!probe.railCrossfadeActive && probe.scrollMorph === undefined && probe.animatedScrollCompactProgress === 0,
+    'restoring must clear all transforms and retire the compact rail');
+}
+
+function checkWebScrollCapsule() {
+  const { BrowserBottomChromePresentationViewModel } = evaluateChromePresentationModule();
+  const model = new BrowserBottomChromePresentationViewModel();
+  const coordinator = new scrollModule.BrowserBottomChromeScrollCoordinator();
+  const address = fs.readFileSync(addressPanelPath, 'utf8');
+  const panel = fs.readFileSync(panelPath, 'utf8');
+  const region = ['resolveFloatingHeaderInteractionHeight', 'resolveFloatingHeaderInteractionOffsetY'];
+  const controls = toolbarProbe(region.map(name => toolbarMethod(address, name)));
+  const host = toolbarProbe([...region, 'resolveFloatingHeaderSurfaceHeight', 'resolveFloatingHeaderTranslateY',
+    'shouldTranslateToolbarDrag'].map(name => toolbarMethod(panel, name)));
+  Object.assign(host, { getFloatingHeaderHeight: () => 68, floatingHeaderChromeVisible: false,
+    floatingHostResizeTranslateY: 0, isDraggingPanel: false });
+  const input = { tabId: 'web', webPageVisible: true, currentDetent: 'low', scrollBehavior: 'compact',
+    currentPresentation: 'resting', presentationChangeAllowed: true };
+  const changes = [];
+  for (let i = 0; i < 1200; i++) {
+    input.scrollOffsetY = Math.min(i, 1200 - i) * 2;
+    const next = coordinator.handleWebScrollMove(input, 1000 + i * 1000 / 120);
+    if (next.changed) changes.push(next.presentation);
+    input.currentPresentation = next.presentation;
+    if (i === 0 || next.changed) {
+      controls.liveBottomChromePresentation = model.buildPresentation({
+        ...buildChromePresentationFacts('low'), scrollPresentation: next.presentation
+      });
+      host.floatingHeaderInteractionHeight = controls.resolveFloatingHeaderInteractionHeight();
+      host.floatingHeaderInteractionOffsetY = controls.resolveFloatingHeaderInteractionOffsetY();
+    }
+    const compact = next.presentation === 'compact';
+    assert(host.resolveFloatingHeaderTranslateY() === 0 && host.resolveFloatingHeaderSurfaceHeight() === 70,
+      'web scrolling must not translate or resize the glass host, including the first frame after restore');
+    assert(host.resolveFloatingHeaderInteractionOffsetY() === (compact ? 38 : 0) &&
+      host.resolveFloatingHeaderInteractionHeight() === (compact ? 32 : 68),
+      'the capsule must keep its full original footprint from 38 to 70vp and restore the normal hit area');
+  }
+  assert(changes.join(',') === 'compact,resting', 'continuous scrolling should collapse and restore once');
+  host.floatingHeaderChromeVisible = true;
+  assert(host.resolveFloatingHeaderSurfaceHeight() === 68, 'the legacy viewer must keep its own header geometry');
+}
+
 function checkToolbarGlassDrag() {
   const panel = fs.readFileSync(panelPath, 'utf8');
   const address = fs.readFileSync(addressPanelPath, 'utf8');
@@ -970,22 +1089,13 @@ function checkToolbarGlassDrag() {
     header.includes('this.shouldTranslateToolbarDrag() ? Curve.Linear') &&
     address.includes('this.syncPanelDragHeight(frame)'),
     'move the glass by translation without springing between finger positions');
-  const method = (source, name) => {
-    const start = source.indexOf('  private ' + name + '(');
-    const end = source.indexOf('\n  }', start);
-    assert(start >= 0 && end > start, 'missing drag method ' + name);
-    return source.slice(start, end + 4);
-  };
   const methods = ['shouldTranslateToolbarDrag', 'resolveFloatingHeaderLayoutTop',
-    'resolveFloatingHeaderTranslateY', 'resolveFloatingSurfaceMotionDuration'].map(name => method(panel, name));
-  methods.push(method(address, 'syncPanelDragHeight'));
-  const code = ts.transpileModule('class DragProbe {\n' + methods.join('\n') + '\n}\nnew DragProbe()', {
-    compilerOptions: { target: ts.ScriptTarget.ES2020 }
-  }).outputText;
-  const drag = vm.runInNewContext(code, { WEB_BOTTOM_DRAG_EXPANDED_CONTENT_REVEAL_THRESHOLD: 2 });
+    'resolveFloatingHeaderTranslateY', 'resolveFloatingSurfaceMotionDuration'].map(name => toolbarMethod(panel, name));
+  methods.push(toolbarMethod(address, 'syncPanelDragHeight'));
+  const drag = toolbarProbe(methods, { WEB_BOTTOM_DRAG_EXPANDED_CONTENT_REVEAL_THRESHOLD: 2 });
   Object.assign(drag, {
     isDraggingPanel: true, panelDetent: 'low', floatingHeaderChromeVisible: false,
-    floatingHostResizeTranslateY: 3, floatingHeaderPresentationTranslateY: 16,
+    floatingHostResizeTranslateY: 3,
     activeChromeGestureSource: 'center-capsule', shouldUseThreeBlockBottomChrome: () => true,
     isFloatingInputLayout: () => false, isAddressInputPresentationActive: () => false,
     shouldRenderLegacyFloatingActionSurface: () => false, resolveLowPanelDragHeight: () => 68,
@@ -1003,14 +1113,14 @@ function checkToolbarGlassDrag() {
       if (previous !== drag.panelDragHeight) changes++;
       const y = drag.resolveFloatingHeaderLayoutTop() + drag.resolveFloatingHeaderTranslateY();
       assert(drag.resolveFloatingHeaderLayoutTop() === 700 && drag.resolveFloatingSurfaceMotionDuration() === 0 &&
-        Math.abs(y - (719 - drag.travel)) * density <= 0.500001,
+        Math.abs(y - (703 - drag.travel)) * density <= 0.500001,
         'a slow drag must retain the same layout and follow the finger within half a pixel');
     }
     assert(changes === 2, 'the address panel should only react when crossing the reveal threshold');
   }
   drag.travel = 41;
   drag.isDraggingPanel = false;
-  assert(drag.resolveFloatingHeaderLayoutTop() === 659 && drag.resolveFloatingHeaderTranslateY() === 19 &&
+  assert(drag.resolveFloatingHeaderLayoutTop() === 659 && drag.resolveFloatingHeaderTranslateY() === 3 &&
     drag.resolveFloatingSurfaceMotionDuration() === 180, 'release must restore the settling animation');
 }
 
@@ -1194,10 +1304,12 @@ const checks = [
   checkFloatingToolbarButtonAlignment,
   checkHomeHeightAfterFullscreenRotation,
   checkFixedSearchAnchorAndStableGeometry,
-  checkCollapseIsAnOpacityCrossFade,
+  checkCollapseKeepsFixedLayout,
+  checkToolbarMorph,
   checkExpansionHintContract,
   checkToolbarResponsiveGridContract,
   checkUnifiedToolbarPageContract,
+  checkWebScrollCapsule,
   checkToolbarGlassDrag,
   checkToolbarGestureFrameContract,
   checkRoutedToolbarBackdropContract,
