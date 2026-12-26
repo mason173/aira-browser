@@ -14,7 +14,7 @@ export interface BrowserTabsOverviewThumbnailState {
 }
 
 export class BrowserTabsOverviewThumbnailStore {
-  private thumbnailsByTabId: Record<string, BrowserTabsOverviewThumbnailState | undefined> = {};
+  private readonly thumbnailsByTabId: Map<string, BrowserTabsOverviewThumbnailState> = new Map();
   private version: number = 0;
 
   getVersion(): number {
@@ -22,7 +22,7 @@ export class BrowserTabsOverviewThumbnailStore {
   }
 
   getThumbnail(tabId: string): BrowserTabsOverviewThumbnailState | undefined {
-    return this.thumbnailsByTabId[tabId];
+    return this.thumbnailsByTabId.get(tabId);
   }
 
   rememberUri(
@@ -37,7 +37,7 @@ export class BrowserTabsOverviewThumbnailStore {
     if (normalizedTabId.length <= 0 || normalizedImageUri.length <= 0) {
       return this.version;
     }
-    const existing = this.thumbnailsByTabId[normalizedTabId];
+    const existing = this.thumbnailsByTabId.get(normalizedTabId);
     const normalizedCapturedAt = Math.max(0, Math.floor(capturedAt));
     // Single-source invariant: an older capture must never overwrite a newer one.
     // Reject strictly-stale writes; equal timestamps are treated as idempotent updates
@@ -58,15 +58,16 @@ export class BrowserTabsOverviewThumbnailStore {
       return this.version;
     }
     this.version += 1;
-    AppStorage.setOrCreate('tabsOverviewThumbnailVersion', this.version);
-    this.thumbnailsByTabId[normalizedTabId] = {
+    this.thumbnailsByTabId.set(normalizedTabId, {
       tabId: normalizedTabId,
       version: this.version,
       imageUri: normalizedImageUri,
       imageWidth: Math.max(1, Math.floor(imageWidth)),
       imageHeight: Math.max(1, Math.floor(imageHeight)),
       capturedAt: normalizedCapturedAt
-    };
+    });
+    // Watchers can read the new version synchronously. Publish after its URI is available.
+    AppStorage.setOrCreate('tabsOverviewThumbnailVersion', this.version);
     return this.version;
   }
 
@@ -86,11 +87,9 @@ export class BrowserTabsOverviewThumbnailStore {
 
   clearTab(tabId: string): boolean {
     const normalizedTabId = tabId.trim();
-    const state = this.thumbnailsByTabId[normalizedTabId];
-    if (normalizedTabId.length <= 0 || state === undefined) {
+    if (!this.thumbnailsByTabId.delete(normalizedTabId)) {
       return false;
     }
-    this.thumbnailsByTabId[normalizedTabId] = undefined;
     this.version += 1;
     hilog.info(LOG_DOMAIN, LOG_TAG, 'thumbnail cleared tab=%{public}s version=%{public}d',
       normalizedTabId, this.version);
@@ -105,21 +104,20 @@ export class BrowserTabsOverviewThumbnailStore {
   }
 
   clearMissingTabs(activeTabIds: string[]): boolean {
-    const activeLookup: Record<string, boolean> = {};
+    const activeLookup = new Set<string>();
     activeTabIds.forEach((tabId: string) => {
       const normalizedTabId = tabId.trim();
       if (normalizedTabId.length > 0) {
-        activeLookup[normalizedTabId] = true;
+        activeLookup.add(normalizedTabId);
       }
     });
     let changed = false;
-    Object.keys(this.thumbnailsByTabId).forEach((tabId: string) => {
-      const state = this.thumbnailsByTabId[tabId];
-      if (state === undefined || activeLookup[tabId]) {
+    this.thumbnailsByTabId.forEach((_state: BrowserTabsOverviewThumbnailState, tabId: string) => {
+      if (activeLookup.has(tabId)) {
         return;
       }
       changed = true;
-      this.thumbnailsByTabId[tabId] = undefined;
+      this.thumbnailsByTabId.delete(tabId);
     });
     if (changed) {
       this.version += 1;

@@ -92,6 +92,8 @@ assert.match(events[0].details, /tabs-overview-visible/);
 const storeModule = load(path.join(coreRoot, 'BrowserTabPreviewImageLeaseStore.ets'), {});
 const previewModule = load(path.join(coreRoot, 'BrowserTabPreviewCoordinator.ets'), {
   './BrowserTabPreviewImageLeaseStore': storeModule,
+  './tabsOverview/BrowserTabSnapshotPixelMapCache': load(path.join(coreRoot,
+    'tabsOverview/BrowserTabSnapshotPixelMapCache.ets'), {}),
   '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {} } },
   '@kit.ArkUI': {},
   '@kit.ArkWeb': {},

@@ -93,6 +93,7 @@ function leaveCaptureHarness(stage) {
   };
   const { BrowserTabsOverviewSnapshotPipelineCoordinator: Pipeline } = load(
     'core/browser/tabsOverview/BrowserTabsOverviewSnapshotPipelineCoordinator.ets', {
+      '../BrowserTabPreviewImageLeaseStore': load('core/browser/BrowserTabPreviewImageLeaseStore.ets', {}, clock()),
       '@kit.ImageKit': { image: { PixelMapFormat: { RGBA_8888: 'rgba' },
         async createPixelMap(buffer) {
           const pixels = new Uint8Array(buffer)[0] === 1 ? 'page-a' : 'page-b';

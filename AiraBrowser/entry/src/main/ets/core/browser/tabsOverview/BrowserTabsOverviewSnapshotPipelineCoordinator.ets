@@ -9,6 +9,7 @@ import {
   BrowserTabsOverviewEntrySnapshotSessionCoordinator,
   BrowserTabsOverviewEntrySnapshotSessionState
 } from '../BrowserTabsOverviewEntrySnapshotSessionCoordinator';
+import { BrowserTabPreviewImageLeaseStore } from '../BrowserTabPreviewImageLeaseStore';
 import { BrowserTabsOverlayRect } from '../BrowserTabsOverlayViewModel';
 import { BrowserTabState } from '../../tabs/TabManager';
 import {
@@ -38,12 +39,6 @@ interface BrowserTabsOverviewSnapshotPipelineBeginResult {
   width: number;
   height: number;
   capturedAt: number;
-}
-
-interface BrowserTabsOverviewSnapshotPersistLease {
-  id: number;
-  pixelMap: image.PixelMap;
-  releaseRequested: boolean;
 }
 
 export interface BrowserTabsOverviewSnapshotPipelineDependencies {
@@ -116,8 +111,8 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
   private sessionCoordinator: BrowserTabsOverviewEntrySnapshotSessionCoordinator =
     new BrowserTabsOverviewEntrySnapshotSessionCoordinator();
   private thumbnailCoordinator: BrowserTabsOverviewThumbnailCoordinator = new BrowserTabsOverviewThumbnailCoordinator();
-  private persistLeases: BrowserTabsOverviewSnapshotPersistLease[] = [];
-  private persistLeaseId: number = 0;
+  private readonly entryReaders: BrowserTabPreviewImageLeaseStore = new BrowserTabPreviewImageLeaseStore();
+  private nextExternalCaptureGeneration: number = 0;
   private externalCaptureGenerations: Map<string, number> = new Map();
   private memoryCardIds: Set<string> = new Set();
 
@@ -345,13 +340,12 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
   releaseSession(tabId?: string): void {
     const state = this.dependencies.readState();
     const result = this.sessionCoordinator.releaseSession(state.session, tabId);
-    const pixelMapToRelease = this.resolvePixelMapToReleaseAfterLeaseCheck(result.pixelMapToRelease);
     const nextState: BrowserTabsOverviewSnapshotPipelineState = {
       session: result.state
     };
     this.dependencies.updateState(nextState);
-    if (pixelMapToRelease !== undefined) {
-      this.dependencies.releasePixelMap(pixelMapToRelease);
+    if (result.pixelMapToRelease !== undefined) {
+      this.retireEntryImage(state.session.tabId, result.pixelMapToRelease);
     }
   }
 
@@ -359,8 +353,9 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
     return this.thumbnailCoordinator.rememberPersistedPreviewState(previewState);
   }
 
-  rememberDrawableSnapshotForGallery(tabId: string, pixelMap: image.PixelMap): void {
-    BrowserTabSnapshotPixelMapCache.put(tabId, pixelMap);
+  private rememberDrawableSnapshotForGallery(tabId: string, pixelMap: image.PixelMap, capturedAt: number): void {
+    this.memoryCardIds.add(tabId);
+    BrowserTabSnapshotPixelMapCache.put(tabId, pixelMap, capturedAt);
   }
 
   async publishOutgoingPreview(tabId: string): Promise<void> {
@@ -385,12 +380,19 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
         return;
       }
       const drawable = await this.copyDrawablePixelMap(raw);
-      if (previews.getSharedSnapshotState(tabId)?.sharedSnapshotPixelMap !== raw) {
+      const latest = previews.getSharedSnapshotState(tabId);
+      if (latest === undefined || latest.sharedSnapshotPixelMap !== raw) {
         this.dependencies.releasePixelMap(drawable);
         return;
       }
-      this.memoryCardIds.add(tabId);
-      this.rememberDrawableSnapshotForGallery(tabId, drawable);
+      // Encoding can finish while the memory fallback is being copied. Publishing
+      // that copy now would clear the URI the gallery has just received.
+      if ((latest.sharedSnapshotImageUri?.trim().length ?? 0) > 0) {
+        this.dependencies.releasePixelMap(drawable);
+        this.dependencies.notifyChanged();
+        return;
+      }
+      this.rememberDrawableSnapshotForGallery(tabId, drawable, lease.state.capturedAt);
       this.thumbnailCoordinator.publishMemoryCard(tabId);
       this.dependencies.notifyChanged();
     } catch (error) {
@@ -509,7 +511,8 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
     if (tabId.trim().length <= 0 || input.tab.isHome || !input.shouldKeepPixelMap()) {
       return false;
     }
-    const generation = (this.externalCaptureGenerations.get(tabId) ?? 0) + 1;
+    this.nextExternalCaptureGeneration += 1;
+    const generation = this.nextExternalCaptureGeneration;
     this.externalCaptureGenerations.set(tabId, generation);
     let pixelMap: image.PixelMap | undefined = undefined;
     let drawable: image.PixelMap | undefined = undefined;
@@ -526,18 +529,29 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
       }
       const adopted = drawable;
       drawable = undefined;
-      this.dependencies.previewCoordinator.adoptExternalTransitionSnapshot(
+      if (!this.dependencies.previewCoordinator.adoptExternalTransitionSnapshot(
         input.tab,
         adopted,
-        input.transitionSource
-      );
-      this.rememberDrawableSnapshotForGallery(tabId, adopted);
+        input.transitionSource,
+        (): void => {
+          if (this.dependencies.previewCoordinator.hasDistinctSharedSnapshot(tabId)) {
+            this.dependencies.notifyChanged();
+          }
+        }
+      )) {
+        return false;
+      }
+      const state = this.dependencies.previewCoordinator.getTransitionSnapshotState(tabId);
+      this.rememberDrawableSnapshotForGallery(tabId, adopted, state?.capturedAt ?? Date.now());
       this.dependencies.notifyChanged();
-      return this.dependencies.previewCoordinator.getTransitionSnapshotState(tabId) !== undefined;
+      return state !== undefined;
     } catch (error) {
       this.dependencies.recordFailure('tabs_external_snapshot_capture_failed', error as Error, tabId);
       return false;
     } finally {
+      if (this.externalCaptureGenerations.get(tabId) === generation) {
+        this.externalCaptureGenerations.delete(tabId);
+      }
       if (pixelMap !== undefined) {
         this.dependencies.releasePixelMap(pixelMap);
       }
@@ -587,7 +601,8 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
   }
 
   private installEntrySnapshot(input: BrowserTabsOverviewSnapshotPipelineBeginInput): void {
-    const beginResult = this.beginEntrySnapshot(this.dependencies.readState(), {
+    const previous = this.dependencies.readState();
+    const beginResult = this.beginEntrySnapshot(previous, {
       tabId: input.tabId,
       pixelMap: input.pixelMap,
       fallbackWidth: input.fallbackWidth,
@@ -595,7 +610,9 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
       transitionSource: input.transitionSource
     });
     this.dependencies.updateState(beginResult.state);
-    this.releaseExternalPixelMapCandidate(beginResult.pixelMapToRelease);
+    if (beginResult.pixelMapToRelease !== undefined) {
+      this.retireEntryImage(previous.session.tabId, beginResult.pixelMapToRelease);
+    }
     this.dependencies.notifyChanged();
   }
 
@@ -626,6 +643,9 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
   }
 
   private async publishDrawableSnapshotCopy(tabId: string, pixelMap: image.PixelMap): Promise<void> {
+    if (!this.entryReaders.retain(pixelMap)) {
+      return;
+    }
     try {
       const capturedAt = this.dependencies.readState().session.capturedAt;
       const copy = await this.copyDrawablePixelMap(pixelMap);
@@ -635,7 +655,7 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
         this.dependencies.releasePixelMap(copy);
         return;
       }
-      BrowserTabSnapshotPixelMapCache.put(tabId, copy);
+      this.rememberDrawableSnapshotForGallery(tabId, copy, capturedAt);
       this.dependencies.updateState({
         session: {
           tabId: state.session.tabId,
@@ -647,9 +667,12 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
         },
         measuredEntryFrame: state.measuredEntryFrame
       });
+      this.retireEntryImage(tabId, pixelMap);
       this.dependencies.notifyChanged();
     } catch (_error) {
       return;
+    } finally {
+      await this.entryReaders.releaseLease(pixelMap);
     }
   }
 
@@ -671,7 +694,9 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
     pixelMap: image.PixelMap,
     transitionSource: BrowserTabPreviewTransitionSource
   ): Promise<void> {
-    const lease = this.createPersistLease(pixelMap);
+    if (!this.entryReaders.retain(pixelMap)) {
+      return;
+    }
     try {
       const persisted = await this.dependencies.previewCoordinator.persistImmediateSharedSnapshot(
         input.tab,
@@ -679,68 +704,39 @@ export class BrowserTabsOverviewSnapshotPipelineCoordinator {
         transitionSource
       );
       const previewState = this.dependencies.previewCoordinator.getPreviewState(input.tab.id);
-      if (persisted && this.rememberPersistedPreviewState(previewState)) {
-        this.dependencies.notifyChanged();
+      if (persisted) {
+        if (this.dependencies.readState().session.tabId !== input.tab.id) {
+          this.retirePersistedDrawable(previewState);
+        }
+        if (this.rememberPersistedPreviewState(previewState)) {
+          this.dependencies.notifyChanged();
+        }
       }
     } catch (error) {
       this.dependencies.recordFailure('tabs_entry_snapshot_persist_failed', error as Error, input.tab.id);
     } finally {
-      this.finishPersistLease(lease);
+      await this.entryReaders.releaseLease(pixelMap);
     }
   }
 
-  private releaseExternalPixelMapCandidate(pixelMap?: image.PixelMap): void {
-    if (pixelMap !== undefined) {
-      this.releasePixelMapWithLeaseCheck(pixelMap);
-    }
-  }
-
-  private createPersistLease(pixelMap: image.PixelMap): BrowserTabsOverviewSnapshotPersistLease {
-    this.persistLeaseId += 1;
-    const lease: BrowserTabsOverviewSnapshotPersistLease = {
-      id: this.persistLeaseId,
-      pixelMap: pixelMap,
-      releaseRequested: false
-    };
-    this.persistLeases = this.persistLeases.concat([lease]);
-    return lease;
-  }
-
-  private finishPersistLease(lease: BrowserTabsOverviewSnapshotPersistLease): void {
-    this.persistLeases = this.persistLeases.filter((item: BrowserTabsOverviewSnapshotPersistLease) => {
-      return item.id !== lease.id;
-    });
-    if (lease.releaseRequested) {
-      this.dependencies.releasePixelMap(lease.pixelMap);
-    }
-  }
-
-  private requestReleasePersistLeasedPixelMap(pixelMap: image.PixelMap): boolean {
-    let requested = false;
-    this.persistLeases.forEach((lease: BrowserTabsOverviewSnapshotPersistLease) => {
-      if (lease.pixelMap === pixelMap) {
-        lease.releaseRequested = true;
-        requested = true;
-      }
-    });
-    return requested;
-  }
-
-  private releasePixelMapWithLeaseCheck(pixelMap: image.PixelMap): void {
-    if (this.requestReleasePersistLeasedPixelMap(pixelMap)) {
+  private retireEntryImage(tabId: string, pixelMap: image.PixelMap): void {
+    if (BrowserTabSnapshotPixelMapCache.wasPublished(pixelMap)) {
+      this.retirePersistedDrawable(this.dependencies.previewCoordinator.getPreviewState(tabId));
       return;
     }
-    this.dependencies.releasePixelMap(pixelMap);
+    // Both the drawable copy and the encoder read the raw snapshot asynchronously.
+    // A replacement or a quick close may retire the session before either finishes.
+    void this.entryReaders.requestRelease(pixelMap, (): Promise<void> => {
+      this.dependencies.releasePixelMap(pixelMap);
+      return Promise.resolve();
+    });
   }
 
-  private resolvePixelMapToReleaseAfterLeaseCheck(pixelMap?: image.PixelMap): image.PixelMap | undefined {
-    if (pixelMap === undefined) {
-      return undefined;
+  private retirePersistedDrawable(previewState: BrowserTabPreviewState | undefined): void {
+    if (previewState !== undefined && (previewState.sharedSnapshotImageUri?.trim().length ?? 0) > 0) {
+      BrowserTabSnapshotPixelMapCache.removePersisted(previewState.tabId,
+        previewState.transitionCapturedAt ?? previewState.capturedAt);
     }
-    if (this.requestReleasePersistLeasedPixelMap(pixelMap)) {
-      return undefined;
-    }
-    return pixelMap;
   }
 
   private withSession(

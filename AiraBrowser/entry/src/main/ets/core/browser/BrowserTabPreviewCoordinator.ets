@@ -34,9 +34,13 @@ import {
 import { BrowserTabPreviewDebugExportSnapshot } from '../../services/web/BrowserTabPreviewDebugExportService';
 import { BrowserProfileBoundaryService } from './BrowserProfileBoundaryService';
 import { BrowserTabPreviewImageLeaseStore } from './BrowserTabPreviewImageLeaseStore';
+import { BrowserTabSnapshotPixelMapCache } from './tabsOverview/BrowserTabSnapshotPixelMapCache';
 import { BrowserRuntimeLifecyclePort } from '../../services/web/BrowserRuntimeLifecyclePort';
 
 const MIN_PASSIVE_PREVIEW_CAPTURE_INTERVAL_MS: number = 1100;
+// Keep recent swipe covers warm. Once a file exists the gallery reads its URI.
+const MAX_PERSISTED_PREVIEW_PIXEL_MAPS: number = 4;
+const MAX_PERSISTED_PREVIEW_BYTES: number = 12 * 1024 * 1024;
 const LOG_DOMAIN = 0x0000;
 const LOG_TAG = 'TabPreviewCoordinator';
 export const BROWSER_TAB_PREVIEW_FAILURE_NO_CAPTURE_REQUEST: string = 'capture-request-unavailable';
@@ -171,6 +175,8 @@ export class BrowserTabPreviewCoordinator {
   private captureService: BrowserTabPreviewCaptureService = new BrowserTabPreviewCaptureService();
   private cacheStore: BrowserTabPreviewCacheStore = new BrowserTabPreviewCacheStore();
   private readonly imageLeaseStore: BrowserTabPreviewImageLeaseStore = new BrowserTabPreviewImageLeaseStore();
+  private readonly persistedPixelBytes: Map<string, number> = new Map();
+  private readonly publishedPreviewImages: WeakSet<image.PixelMap> = new WeakSet();
   private previewEntries: Record<string, BrowserTabPreviewCacheEntry | undefined> = {};
   private activeCaptureTasks: Record<string, Promise<boolean> | undefined> = {};
   private readonly previewWrites: Map<string, Promise<void>> = new Map();
@@ -313,7 +319,7 @@ export class BrowserTabPreviewCoordinator {
     if (entry === undefined || !this.hasPreview(entry)) {
       return undefined;
     }
-    return this.buildPreviewState(entry, this.isTransitionSnapshotReady(entry));
+    return this.buildPreviewState(entry, this.isTransitionSnapshotReady(entry), true);
   }
 
   acquireSharedSnapshot(tabId: string): BrowserTabPreviewLease | undefined {
@@ -324,6 +330,11 @@ export class BrowserTabPreviewCoordinator {
     const pixelMap = state.sharedSnapshotPixelMap;
     if (pixelMap !== undefined && !this.imageLeaseStore.retain(pixelMap)) {
       return undefined;
+    }
+    const bytes = this.persistedPixelBytes.get(tabId);
+    if (bytes !== undefined) {
+      this.persistedPixelBytes.delete(tabId);
+      this.persistedPixelBytes.set(tabId, bytes);
     }
     // getSharedSnapshotState already returns a fresh copy of the entry, so callers cannot observe
     // later overview captures replacing this generation's references.
@@ -342,13 +353,21 @@ export class BrowserTabPreviewCoordinator {
     };
   }
 
-  private buildPreviewState(entry: BrowserTabPreviewCacheEntry, transitionReady: boolean): BrowserTabPreviewState {
+  private buildPreviewState(entry: BrowserTabPreviewCacheEntry, transitionReady: boolean,
+    forLease: boolean = false): BrowserTabPreviewState {
+    // Gallery states can outlive a cache entry. Keep file-backed pixels private to
+    // swipe leases, and let the last reader retire a previously published fallback.
+    const pixelMap = forLease || (entry.sharedSnapshotImageUri?.trim().length ?? 0) === 0 ?
+      entry.sharedSnapshotPixelMap : undefined;
+    if (!forLease && pixelMap !== undefined) {
+      this.publishedPreviewImages.add(pixelMap);
+    }
     return {
       tabId: entry.tabId,
       sharedSnapshotImageUri: entry.sharedSnapshotImageUri,
       sharedSnapshotImageWidth: entry.sharedSnapshotImageWidth,
       sharedSnapshotImageHeight: entry.sharedSnapshotImageHeight,
-      sharedSnapshotPixelMap: entry.sharedSnapshotPixelMap,
+      sharedSnapshotPixelMap: pixelMap,
       favicon: entry.favicon,
       faviconRevision: entry.faviconRevision,
       capturedAt: entry.capturedAt,
@@ -627,6 +646,9 @@ export class BrowserTabPreviewCoordinator {
       return false;
     }
     const source = normalizedTransitionSource.captureSource;
+    // The input belongs to the entry session, or to a source tab that is being
+    // duplicated. It may be retired as soon as the encoder returns its lease.
+    const imageSize = this.resolvePixelMapSize(pixelMap);
     const result = await this.saveCurrentSnapshot(tab.id, runId, pixelMap, normalizedTransitionSource);
     if (result === undefined || !this.isCurrentCaptureRun(tab.id, runId)) {
       return false;
@@ -637,19 +659,18 @@ export class BrowserTabPreviewCoordinator {
       return false;
     }
     const now = Date.now();
-    const imageSize = this.resolvePixelMapSize(pixelMap);
-    const previousPixelMap = existing?.sharedSnapshotPixelMap;
+    const previousPixelMap = this.previewEntries[tab.id]?.sharedSnapshotPixelMap;
     if (previousPixelMap !== undefined && previousPixelMap !== pixelMap) {
       void this.releaseCachedPixelMap(previousPixelMap, tab.id, existing?.captureSource ?? 'shared-persist');
     }
+    this.persistedPixelBytes.delete(tab.id);
     this.previewEntries[tab.id] = {
       tabId: tab.id,
       sharedSnapshotImageUri: sharedUri,
       sharedSnapshotImageWidth: imageSize.width,
       sharedSnapshotImageHeight: imageSize.height,
-      // The card draws this frame. The file is only the cold-start copy, so writing it
-      // must not drop the pixels that are already on screen.
-      sharedSnapshotPixelMap: pixelMap,
+      // Keep just the saved copy. The entry session owns its on-screen image.
+      sharedSnapshotPixelMap: undefined,
       transitionReady: true,
       transitionCapturedAt: now,
       transitionSource: normalizedTransitionSource,
@@ -814,6 +835,10 @@ export class BrowserTabPreviewCoordinator {
     this.previewEntries[tabId] = this.copyEntry(current, {
       lockedForTransition: false
     });
+    if ((current.sharedSnapshotImageUri?.trim().length ?? 0) > 0) {
+      BrowserTabSnapshotPixelMapCache.removePersisted(tabId, current.capturedAt);
+    }
+    this.trimPersistedPixelMaps();
   }
 
   scheduleActiveCapture(
@@ -907,6 +932,7 @@ export class BrowserTabPreviewCoordinator {
       }
     });
     this.previewEntries = {};
+    this.persistedPixelBytes.clear();
     const removedPersisted = await clear;
     return changed || removedPersisted;
   }
@@ -1157,6 +1183,7 @@ export class BrowserTabPreviewCoordinator {
       failureReason: '',
       captureSource: captureResult.source
     };
+    this.trackPersistedPixelMap(request.tab.id);
     if (freshSharedUri.length <= 0 && this.shouldPersistTabPreview(request.tab)) {
       this.persistStoredSnapshotInBackground(request.tab, captureResult.snapshot, captureResult.source, {
         runId: runId,
@@ -1303,6 +1330,7 @@ export class BrowserTabPreviewCoordinator {
       failureReason: '',
       captureSource: source
     });
+    this.trackPersistedPixelMap(tab.id);
     context.notifyChanged?.();
     hilog.info(LOG_DOMAIN, LOG_TAG,
       'background shared persist applied tab=%{public}s source=%{public}s uri=%{public}s bytes=%{public}d',
@@ -1437,11 +1465,69 @@ export class BrowserTabPreviewCoordinator {
       this.areSourceRectsEqual(normalizedLeft.sourceRect, normalizedRight.sourceRect);
   }
 
+  private trackPersistedPixelMap(tabId: string): void {
+    const entry = this.previewEntries[tabId];
+    if (entry === undefined || entry.sharedSnapshotPixelMap === undefined ||
+      (entry.sharedSnapshotImageUri?.trim().length ?? 0) === 0) {
+      return;
+    }
+    if (!this.isTransitionLocked(tabId)) {
+      BrowserTabSnapshotPixelMapCache.removePersisted(tabId, entry.capturedAt);
+    }
+    let bytes = 0;
+    try {
+      bytes = entry.sharedSnapshotPixelMap.getPixelBytesNumber();
+    } catch (_error) {
+      // Fall back to the captured dimensions when the native size is unavailable.
+    }
+    if (!Number.isFinite(bytes) || bytes <= 0) {
+      bytes = (entry.sharedSnapshotImageWidth ?? BROWSER_TAB_PREVIEW_PIXEL_WIDTH) *
+        (entry.sharedSnapshotImageHeight ?? BROWSER_TAB_PREVIEW_PIXEL_HEIGHT) * 4;
+    }
+    this.persistedPixelBytes.delete(tabId);
+    this.persistedPixelBytes.set(tabId, bytes);
+    this.trimPersistedPixelMaps();
+  }
+
+  private trimPersistedPixelMaps(): void {
+    let totalBytes = 0;
+    this.persistedPixelBytes.forEach((bytes: number) => {
+      totalBytes += bytes;
+    });
+    this.persistedPixelBytes.forEach((bytes: number, tabId: string) => {
+      if ((totalBytes <= MAX_PERSISTED_PREVIEW_BYTES &&
+        this.persistedPixelBytes.size <= MAX_PERSISTED_PREVIEW_PIXEL_MAPS) || this.isTransitionLocked(tabId)) {
+        return;
+      }
+      const entry = this.previewEntries[tabId];
+      this.persistedPixelBytes.delete(tabId);
+      totalBytes -= bytes;
+      if (entry === undefined || entry.sharedSnapshotPixelMap === undefined ||
+        (entry.sharedSnapshotImageUri?.trim().length ?? 0) === 0) {
+        return;
+      }
+      // A swipe lease holds its own state copy until the cover leaves the render tree.
+      const pixelMap = entry.sharedSnapshotPixelMap;
+      entry.sharedSnapshotPixelMap = undefined;
+      void this.releaseCachedPixelMap(pixelMap, tabId, entry.captureSource ?? 'persisted');
+    });
+  }
+
   private async releaseCachedPixelMap(
     pixelMap: image.PixelMap,
     tabId: string,
     source: string
   ): Promise<void> {
+    if (this.previewEntries[tabId]?.sharedSnapshotPixelMap === pixelMap) {
+      this.persistedPixelBytes.delete(tabId);
+    }
+    if (BrowserTabSnapshotPixelMapCache.wasPublished(pixelMap)) {
+      BrowserTabSnapshotPixelMapCache.remove(tabId, pixelMap);
+      return;
+    }
+    if (this.publishedPreviewImages.has(pixelMap)) {
+      return;
+    }
     await this.imageLeaseStore.requestRelease(pixelMap, (): Promise<void> => {
       return this.releasePlatformPixelMap(pixelMap, tabId, source);
     });
@@ -1470,6 +1556,7 @@ export class BrowserTabPreviewCoordinator {
     this.invalidateActiveCaptureRun(normalizedTabId);
     const current = this.previewEntries[normalizedTabId];
     this.previewEntries[normalizedTabId] = undefined;
+    this.persistedPixelBytes.delete(normalizedTabId);
     const removal = this.removePreviewAfterWrites(normalizedTabId);
     if (current?.sharedSnapshotPixelMap !== undefined) {
       await this.releaseCachedPixelMap(current.sharedSnapshotPixelMap, normalizedTabId, current.captureSource ?? 'memory');
