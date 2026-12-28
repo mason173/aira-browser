@@ -8,15 +8,14 @@
 // file-manager-visible shell, the conflict rename retried under a second name,
 // and cleanup skipped entries whose size could not be read at all.
 //
-// The fix has four invariants this scan locks in:
+// Invariants shared with the behavior tests in check-aira-download-directory-lifecycle:
 //   1. persistToDirectory probes verifyDirectoryWritable before it creates any
 //      download file name in the folder.
 //   2. verifyDirectoryWritable probes through the URI channel only, with real
 //      bytes and a size check — never through a FileUri(...).path open.
-//   3. openExportDestination refuses the path fallback for permission errors.
-//   4. copyLocalPathWithoutOverwrite does not retry under a conflict name for
-//      permission errors, and deleteZeroByteExport deletes unreadable-size
-//      entries too (guard is `> 0`, not `!== 0`).
+//   3. Never truncate, open a path fallback or recursively remove a user folder.
+//   4. Never retry a failed transfer under a conflict name. Only confirmed
+//      zero-byte exports can be cleaned up. An unreadable file may have data.
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -119,10 +118,10 @@ const persistToDirectory = extractMethod(service, 'persistToDirectory');
 check(persistToDirectory !== undefined, 'persistToDirectory not found in DownloadFileResolutionService.ets');
 if (persistToDirectory !== undefined) {
   const probeIndex = persistToDirectory.indexOf('verifyDirectoryWritable');
-  const copyIndex = persistToDirectory.indexOf('copyLocalPathWithoutOverwrite');
+  const copyIndex = persistToDirectory.indexOf('exportToFolder');
   check(
     probeIndex >= 0 && copyIndex > probeIndex,
-    'persistToDirectory must probe verifyDirectoryWritable before any copyLocalPathWithoutOverwrite call'
+    'persistToDirectory must probe verifyDirectoryWritable before exporting to the selected folder'
   );
   check(
     /directory probe not writable/.test(persistToDirectory),
@@ -132,43 +131,40 @@ if (persistToDirectory !== undefined) {
 
 const openExport = extractMethod(service, 'openExportDestination');
 check(openExport !== undefined, 'openExportDestination not found in DownloadFileResolutionService.ets');
+check(!/fileIo\.rmdir/.test(service), 'A failed export must leave public directories intact');
 if (openExport !== undefined) {
-  const permissionIndex = openExport.indexOf('isPermissionError');
-  const pathFallbackIndex = openExport.indexOf('resolvePathFromUri(targetUri)');
   check(
-    permissionIndex >= 0 && pathFallbackIndex > permissionIndex,
-    'openExportDestination must check isPermissionError before the resolvePathFromUri fallback'
+    openExport.includes('fileIo.open(targetUri,') && !openExport.includes('resolvePathFromUri') &&
+      !openExport.includes('OpenMode.TRUNC'),
+    'openExportDestination must create through the URI without truncating or falling back to the path'
   );
-  const throwMatch = /throw\s+error\s+instanceof\s+Error/.test(openExport);
-  check(throwMatch, 'openExportDestination must rethrow permission errors instead of opening by path');
 }
 
 const deleteZeroByte = extractMethod(service, 'deleteZeroByteExport');
 check(deleteZeroByte !== undefined, 'deleteZeroByteExport not found in DownloadFileResolutionService.ets');
 if (deleteZeroByte !== undefined) {
   check(
-    /visibleSize > 0/.test(deleteZeroByte),
-    'deleteZeroByteExport must keep guarding with `visibleSize > 0` so unreadable-size shells are unlinked'
+    /visibleSize !== 0/.test(deleteZeroByte),
+    'deleteZeroByteExport may only remove a verified zero-byte shell'
   );
 }
 
 const copyWithoutOverwrite = extractMethod(service, 'copyLocalPathWithoutOverwrite');
 check(copyWithoutOverwrite !== undefined, 'copyLocalPathWithoutOverwrite not found in DownloadFileResolutionService.ets');
 if (copyWithoutOverwrite !== undefined) {
-  const permissionIndex = copyWithoutOverwrite.indexOf('isPermissionError');
-  const fallbackIndex = copyWithoutOverwrite.indexOf('resolveAvailableConflictTarget');
   check(
-    permissionIndex >= 0 && fallbackIndex > permissionIndex,
-    'copyLocalPathWithoutOverwrite must rethrow permission errors before any conflict-name retry'
+    !copyWithoutOverwrite.includes('resolveAvailableConflictTarget') &&
+      copyWithoutOverwrite.match(/copyLocalPathToUri\(/g)?.length === 1,
+    'copyLocalPathWithoutOverwrite must never retry an unsuccessful transfer under another name'
   );
 }
 
-const isPermissionError = extractMethod(service, 'isPermissionError');
-check(isPermissionError !== undefined, 'isPermissionError helper not found in DownloadFileResolutionService.ets');
-if (isPermissionError !== undefined) {
+const folderError = extractMethod(service, 'isFolderError');
+check(folderError !== undefined, 'isFolderError helper not found in DownloadFileResolutionService.ets');
+if (folderError !== undefined) {
   check(
-    /13900001/.test(isPermissionError) && /13900012/.test(isPermissionError),
-    'isPermissionError must classify 13900001 (EPERM) and 13900012 (EACCES)'
+    /13900001/.test(folderError) && /13900012/.test(folderError),
+    'isFolderError must classify 13900001 (EPERM) and 13900012 (EACCES)'
   );
 }
 

@@ -94,7 +94,18 @@ export interface DownloadV2ProgressSnapshot {
   speedBytesPerSecond: number;
 }
 
+// A transfer can finish while the user-visible file is still being saved.
+export type DownloadV2ExportState = 'saving' | 'failed' | 'saved' | 'local_only';
+
 export interface DownloadV2PersistenceSnapshot {
+  exportState?: DownloadV2ExportState;
+  // Checkpoint the chosen destination before issuing any public write.
+  exportTargetUri?: string;
+  exportTargetBytes?: number;
+  exportTargetDisplayPath?: string;
+  // Empty means the system destination was chosen. Older records have no snapshot.
+  requestedFolderUri?: string;
+  directFolderUri?: string;
   tempFilePath?: string;
   finalFileUri?: string;
   finalDisplayPath?: string;

@@ -81,11 +81,11 @@ export default function downloadRecentRecordsViewModelTest(): void {
       expect(layout.records[2].subtitle.indexOf('·') >= 0).assertTrue();
     });
 
-    it('offers sharing and opening for a temporary file without a public folder', 0, () => {
+    it('offers a local save retry alongside sharing and opening for a temporary file', 0, () => {
       const temporary = task('temporary', 'completed', 'temporary.zip', NOW);
       temporary.persistence.tempFilePath = '/sandbox/downloads/temporary.zip';
       const row = viewModel.resolve([temporary], { viewportHeightVp: 900, reservedTopVp: 80, now: NOW }).records[0];
-      expect(row.leadingHoverAction).assertEqual('');
+      expect(row.leadingHoverAction).assertEqual('save_to_system');
       expect(row.trailingHoverAction).assertEqual('share_file');
       expect(row.canOpenFile).assertTrue();
     });

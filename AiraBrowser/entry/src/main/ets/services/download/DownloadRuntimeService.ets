@@ -38,6 +38,7 @@ import {
   DownloadV2TaskChangeKind
 } from '../downloadv2/DownloadV2Service';
 import { DownloadV2Prompt } from '../../features/downloadv2/DownloadV2CaptureTypes';
+import { resolveDownloadV2ExportState } from '../../domain/downloadv2/DownloadV2ExportState';
 import {
   canContinueDownloadV2TaskFromPersistedData,
   DownloadV2TaskEntity
@@ -505,7 +506,7 @@ export class DownloadRuntimeService {
     if (!cleanupPolicy.shouldClearSessionRecordsOnWindowClose) {
       return 0;
     }
-    const removedCount = this.removeV2TasksForBoundary({
+    const removedCount = this.removePrivateSessionTasksForBoundary({
       windowId: boundary.windowId,
       profileId: boundary.profileId,
       privacyMode: boundary.privacyMode,
@@ -524,7 +525,8 @@ export class DownloadRuntimeService {
     }
     const downloadV2Task = this.downloadV2Service.findTask(guid);
     if (downloadV2Task !== undefined) {
-      if (!this.matchesTaskBoundary(downloadV2Task, normalizedBoundary)) {
+      if (resolveDownloadV2ExportState(downloadV2Task) === 'saving' ||
+        !this.matchesTaskBoundary(downloadV2Task, normalizedBoundary)) {
         return false;
       }
       const removed = this.downloadV2Service.removeTaskRecord(guid) === true;
@@ -549,6 +551,7 @@ export class DownloadRuntimeService {
     }
     const downloadV2Task = this.downloadV2Service.findTask(guid);
     if (downloadV2Task === undefined || downloadV2Task.status !== 'completed' ||
+      resolveDownloadV2ExportState(downloadV2Task) === 'saving' ||
       !this.matchesTaskBoundary(downloadV2Task, normalizedBoundary)) {
       return {
         recordRemoved: false,
@@ -1154,14 +1157,14 @@ export class DownloadRuntimeService {
     });
   }
 
-  private removeV2TasksForBoundary(boundary: DownloadTaskBoundary): number {
+  private removePrivateSessionTasksForBoundary(boundary: DownloadTaskBoundary): number {
     const normalizedBoundary = this.normalizeBoundary(boundary);
     let removedCount = 0;
     this.downloadV2Service.listTasks().forEach((task: DownloadV2TaskEntity) => {
       if (!this.matchesTaskBoundary(task, normalizedBoundary)) {
         return;
       }
-      if (this.downloadV2Service.removeTaskRecord(task.guid)) {
+      if (this.downloadV2Service.removeTaskRecord(task.guid, true)) {
         removedCount += 1;
       }
     });
@@ -1252,6 +1255,14 @@ export class DownloadRuntimeService {
   }
 
   private resolveAllowedActionsForV2Task(task: DownloadV2TaskEntity): DownloadV2ManagementAction[] {
+    // A stale menu or multi-selection must not race the copy and its local cleanup.
+    if (resolveDownloadV2ExportState(task) === 'saving') {
+      return [];
+    }
+    if (task.status === 'completed' && (task.persistence.finalFileUri?.trim().length ?? 0) <= 0 &&
+      (task.persistence.tempFilePath?.trim().length ?? 0) <= 0) {
+      return ['remove_record'];
+    }
     let supportedActions: DownloadV2ManagementAction[] = [];
     getDownloadV2ActionPermissionSet(task.status).allowedActions.forEach((action: DownloadV2Action) => {
       if (action !== 'confirm' && action !== 'start') {
@@ -1296,7 +1307,7 @@ export class DownloadRuntimeService {
   }
 
   private canSaveV2TaskToSystemDownloads(task: DownloadV2TaskEntity): boolean {
-    if (task.status !== 'completed') {
+    if (task.status !== 'completed' || task.persistence.exportState === 'local_only') {
       return false;
     }
     if ((task.persistence.finalFileUri?.trim().length ?? 0) > 0) {

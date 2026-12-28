@@ -1,32 +1,23 @@
 import { common } from '@kit.AbilityKit';
-import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
 
 /**
  * Platform executor for terminating the browser's current Stage UIAbility.
  * Browser policy and cleanup remain with the app/window and tab owners.
  */
 export class BrowserApplicationTerminationService {
-  private readonly abilityContext: common.UIAbilityContext;
-  private pendingTermination?: Promise<void>;
+  private terminating: boolean = false;
 
-  constructor() {
-    this.abilityContext = AppRuntimeContext.getUIAbilityContext();
-  }
-
-  terminateCurrentApplication(): Promise<void> {
-    if (this.pendingTermination !== undefined) {
-      return this.pendingTermination;
+  // Each browser window owns a service. The application's last registered
+  // ability may belong to a different window from the one that received the tap.
+  async terminateCurrentApplication(context: common.UIAbilityContext): Promise<void> {
+    if (this.terminating) {
+      return;
     }
-    const request = this.abilityContext.terminateSelf();
-    const pendingTermination = request
-      .then((): void => {
-        this.pendingTermination = undefined;
-      })
-      .catch((error: Error): never => {
-        this.pendingTermination = undefined;
-        throw error;
-      });
-    this.pendingTermination = pendingTermination;
-    return pendingTermination;
+    this.terminating = true;
+    try {
+      await context.terminateSelf();
+    } finally {
+      this.terminating = false;
+    }
   }
 }

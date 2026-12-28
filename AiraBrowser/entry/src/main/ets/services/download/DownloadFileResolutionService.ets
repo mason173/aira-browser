@@ -44,12 +44,24 @@ interface DownloadCopyTargetResolution {
   label: string;
 }
 
+export type DownloadExportTargetHandler =
+  (targetUri: string, displayPath: string, sourceSize?: number) => Promise<void>;
+
+/** The destination could not be opened and no payload has been written. */
+class DownloadFolderUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+  }
+}
+
 export interface DownloadPersistResult {
   status: 'exported' | 'user_canceled' | 'failed';
   finalFileUri?: string;
   finalDisplayPath: string;
   destinationLabel?: string;
   isExported: boolean;
+  /** A target was selected. A second export may duplicate the first one. */
+  stopFallback?: boolean;
   /**
    * True when a configured custom download folder was skipped (probe or write
    * failed) and the file went to the system download location instead, so the
@@ -65,17 +77,23 @@ export interface DownloadFileResolutionAdapter {
   ): Promise<DownloadTemporaryTargetPlan | undefined>;
   sanitizeFileName(fileName: string): string;
   resolveUriFromLocalPath(path: string): string;
+  /** Metadata only. A negative value means no regular file could be verified. */
+  getFileSize(path: string): Promise<number>;
   deleteLocalPath(path: string): Promise<DownloadLocalDeleteResult>;
   movePublicDocumentToTrash(uri: string): Promise<DownloadLocalDeleteResult>;
+  isCompleteExport?(uri: string, expectedBytes: number): Promise<boolean>;
+  resolveSystemDownloadFolder?(): Promise<string | undefined>;
   persistToSystemDownloads(
     localPath: string,
-    suggestedFileName: string
+    suggestedFileName: string,
+    onTarget?: DownloadExportTargetHandler
   ): Promise<DownloadPersistResult | undefined>;
   persistToDirectory(
     localPath: string,
     suggestedFileName: string,
     directoryUri: string,
-    directoryLabel: string
+    directoryLabel: string,
+    onTarget?: DownloadExportTargetHandler
   ): Promise<DownloadPersistResult | undefined>;
 }
 
@@ -194,7 +212,8 @@ export class DownloadFileResolutionService implements DownloadFileResolutionAdap
     localPath: string,
     suggestedFileName: string,
     directoryUri: string,
-    directoryLabel: string
+    directoryLabel: string,
+    onTarget?: DownloadExportTargetHandler
   ): Promise<DownloadPersistResult | undefined> {
     const savedFileName = this.sanitizeFileName(suggestedFileName);
     const directoryService = new DownloadLocationDirectoryService();
@@ -232,22 +251,10 @@ export class DownloadFileResolutionService implements DownloadFileResolutionAdap
           isExported: false
         };
       }
-      const exportResolution = this.buildExportResolution(savedFileName, directoryUri);
-      const targetUri = await this.copyLocalPathWithoutOverwrite(
-        localPath,
-        exportResolution.targetUri,
-        exportResolution.conflictResolvedUri
-      );
       const label = directoryLabel.trim().length > 0
         ? directoryLabel.trim()
         : directoryService.buildDirectoryLocationLabel(directoryUri);
-      return {
-        status: 'exported',
-        finalFileUri: targetUri,
-        finalDisplayPath: `${label}/${savedFileName}`,
-        destinationLabel: label,
-        isExported: true
-      };
+      return await this.exportToFolder(localPath, savedFileName, directoryUri, label, onTarget);
     } catch (error) {
       const diagnosticMessage = this.stringifyError(error);
       hilog.error(
@@ -266,12 +273,16 @@ export class DownloadFileResolutionService implements DownloadFileResolutionAdap
     }
   }
 
-  async persistToSystemDownloads(localPath: string, suggestedFileName: string): Promise<DownloadPersistResult | undefined> {
-    const directResult = await this.persistToAiraDownloadFolder(localPath, suggestedFileName);
+  async persistToSystemDownloads(
+    localPath: string,
+    suggestedFileName: string,
+    onTarget?: DownloadExportTargetHandler
+  ): Promise<DownloadPersistResult | undefined> {
+    const directResult = await this.persistToAiraDownloadFolder(localPath, suggestedFileName, onTarget);
     if (directResult !== undefined) {
       return directResult;
     }
-    return this.persistViaSystemDownloadPicker(localPath, suggestedFileName);
+    return this.persistViaSystemDownloadPicker(localPath, suggestedFileName, onTarget);
   }
 
   /**
@@ -283,64 +294,43 @@ export class DownloadFileResolutionService implements DownloadFileResolutionAdap
    * user directories are grant-scoped, so this is best-effort: when the folder
    * cannot be created or written the caller falls back to the system picker.
    */
-  private async persistToAiraDownloadFolder(localPath: string, suggestedFileName: string): Promise<DownloadPersistResult | undefined> {
+  private async persistToAiraDownloadFolder(
+    localPath: string,
+    suggestedFileName: string,
+    onTarget?: DownloadExportTargetHandler
+  ): Promise<DownloadPersistResult | undefined> {
     const savedFileName = this.sanitizeFileName(suggestedFileName);
     const folderUri = `${USER_DOWNLOAD_DOCS_ROOT_URI}/${AIRA_DOWNLOAD_FOLDER_NAME}`;
-    const folderPath = this.resolvePathFromUri(folderUri);
     try {
+      const folderPath = this.resolvePathFromUri(folderUri);
       if (!await this.pathExists(folderPath)) {
         await fileIo.mkdir(folderPath, true);
       }
-      hilog.info(
-        DOWNLOAD_FILE_RESOLUTION_DOMAIN,
-        DOWNLOAD_FILE_RESOLUTION_TAG,
-        'direct folder ready path=%{public}s file=%{public}s',
-        folderPath,
-        savedFileName
-      );
-      const exportResolution = this.buildExportResolution(savedFileName, folderUri);
-      const targetUri = await this.copyLocalPathWithoutOverwrite(
-        localPath,
-        exportResolution.targetUri,
-        exportResolution.conflictResolvedUri
-      );
-      const folderLabel = this.buildPublicDownloadFolderLabel(targetUri);
-      return {
-        status: 'exported',
-        finalFileUri: targetUri,
-        finalDisplayPath: `${folderLabel}/${savedFileName}`,
-        destinationLabel: folderLabel,
-        isExported: true
-      };
+      // Path access alone does not establish a grant for this public folder.
+      const directoryService = new DownloadLocationDirectoryService();
+      if (!await directoryService.verifyDirectoryWritable(folderUri)) {
+        return undefined;
+      }
+      return await this.exportToFolder(localPath, savedFileName, folderUri,
+        `${PUBLIC_DOWNLOAD_ROOT_LABEL}/${AIRA_DOWNLOAD_FOLDER_NAME}`, onTarget);
     } catch (error) {
       hilog.warn(
         DOWNLOAD_FILE_RESOLUTION_DOMAIN,
         DOWNLOAD_FILE_RESOLUTION_TAG,
-        'direct folder unavailable, falling back to system download picker file=%{public}s path=%{public}s error=%{public}s',
+        'direct folder unavailable, falling back to system download picker file=%{public}s uri=%{public}s error=%{public}s',
         savedFileName,
-        folderPath,
+        folderUri,
         this.stringifyError(error)
       );
-      await this.removeFolderIfEmpty(folderPath);
       return undefined;
     }
   }
 
-  private async removeFolderIfEmpty(folderPath: string): Promise<void> {
-    try {
-      await fileIo.rmdir(folderPath);
-      hilog.info(
-        DOWNLOAD_FILE_RESOLUTION_DOMAIN,
-        DOWNLOAD_FILE_RESOLUTION_TAG,
-        'direct folder removed empty path=%{public}s',
-        folderPath
-      );
-    } catch (_error) {
+  private buildPublicDownloadFolderLabel(folderUri: string): string {
+    const baseUri = this.normalizeTargetBaseUri(folderUri);
+    if (baseUri === USER_DOWNLOAD_DOCS_ROOT_URI) {
+      return PUBLIC_DOWNLOAD_ROOT_LABEL;
     }
-  }
-
-  private buildPublicDownloadFolderLabel(fileUri: string): string {
-    const baseUri = this.resolveBaseUriFromUri(fileUri);
     const markerIndex = baseUri.indexOf(USER_DOWNLOAD_DOCS_MARKER);
     if (markerIndex < 0) {
       return resolveAppResourceText($r('app.string.download_system_downloads'));
@@ -356,23 +346,27 @@ export class DownloadFileResolutionService implements DownloadFileResolutionAdap
     }
   }
 
-  private async persistViaSystemDownloadPicker(localPath: string, suggestedFileName: string): Promise<DownloadPersistResult | undefined> {
+  async resolveSystemDownloadFolder(): Promise<string | undefined> {
+    const documentPicker = AppRuntimeContext.hasUIAbilityContext()
+      ? new picker.DocumentViewPicker(AppRuntimeContext.getUIAbilityContext())
+      : new picker.DocumentViewPicker();
+    const saveOptions = new picker.DocumentSaveOptions();
+    saveOptions.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
+    const result = await documentPicker.save(saveOptions);
+    // DOWNLOAD returns a directory grant and ignores newFileNames.
+    const folder = this.normalizeTargetBaseUri(result[0]?.trim() ?? '');
+    return folder.length > 0 ? folder : undefined;
+  }
+
+  private async persistViaSystemDownloadPicker(
+    localPath: string,
+    suggestedFileName: string,
+    onTarget?: DownloadExportTargetHandler
+  ): Promise<DownloadPersistResult | undefined> {
     try {
       const savedFileName = this.sanitizeFileName(suggestedFileName);
-      const sourceSize = await this.getFileSize(localPath);
-      hilog.info(
-        DOWNLOAD_FILE_RESOLUTION_DOMAIN,
-        DOWNLOAD_FILE_RESOLUTION_TAG,
-        'persist begin file=%{public}s sourceSize=%{public}d',
-        savedFileName,
-        sourceSize
-      );
-      const documentPicker = new picker.DocumentViewPicker();
-      const saveOptions = new picker.DocumentSaveOptions();
-      saveOptions.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
-      saveOptions.newFileNames = [savedFileName];
-      const result = await documentPicker.save(saveOptions);
-      if (result.length <= 0 || result[0].length <= 0) {
+      const folderUri = await this.resolveSystemDownloadFolder();
+      if (folderUri === undefined) {
         hilog.info(DOWNLOAD_FILE_RESOLUTION_DOMAIN, DOWNLOAD_FILE_RESOLUTION_TAG, 'persist canceled file=%{public}s', savedFileName);
         return {
           status: 'user_canceled',
@@ -385,22 +379,10 @@ export class DownloadFileResolutionService implements DownloadFileResolutionAdap
         DOWNLOAD_FILE_RESOLUTION_TAG,
         'persist picker file=%{public}s baseUri=%{public}s',
         savedFileName,
-        result[0]
+        folderUri
       );
-      const exportResolution = this.buildExportResolution(savedFileName, result[0]);
-      const targetUri = await this.copyLocalPathWithoutOverwrite(
-        localPath,
-        exportResolution.targetUri,
-        exportResolution.conflictResolvedUri
-      );
-      const folderLabel = this.buildPublicDownloadFolderLabel(targetUri);
-      return {
-        status: 'exported',
-        finalFileUri: targetUri,
-        finalDisplayPath: `${folderLabel}/${savedFileName}`,
-        destinationLabel: folderLabel,
-        isExported: true
-      };
+      return await this.exportToFolder(localPath, savedFileName, folderUri,
+        this.buildPublicDownloadFolderLabel(folderUri), onTarget);
     } catch (error) {
       hilog.error(
         DOWNLOAD_FILE_RESOLUTION_DOMAIN,
@@ -413,6 +395,49 @@ export class DownloadFileResolutionService implements DownloadFileResolutionAdap
         status: 'failed',
         finalDisplayPath: this.buildTemporaryDisplayPath(suggestedFileName),
         isExported: false
+      };
+    }
+  }
+
+  private async exportToFolder(
+    localPath: string,
+    savedFileName: string,
+    directoryUri: string,
+    label: string,
+    onTarget?: DownloadExportTargetHandler
+  ): Promise<DownloadPersistResult> {
+    const plan = this.buildExportResolution(savedFileName, directoryUri);
+    let targetSelected = false;
+    try {
+      const targetUri = await this.copyLocalPathWithoutOverwrite(
+        localPath,
+        plan.targetUri,
+        plan.conflictResolvedUri,
+        async (uri: string, sourceSize: number): Promise<void> => {
+          targetSelected = true;
+          await onTarget?.(uri, `${label}/${this.resolveFileNameFromUri(uri)}`, sourceSize);
+        }
+      );
+      return {
+        status: 'exported',
+        finalFileUri: targetUri,
+        finalDisplayPath: `${label}/${this.resolveFileNameFromUri(targetUri)}`,
+        destinationLabel: label,
+        isExported: true
+      };
+    } catch (error) {
+      if (!targetSelected || error instanceof DownloadFolderUnavailableError) {
+        throw error instanceof Error ? error : new Error(this.stringifyError(error));
+      }
+      // The journal update, write, flush or verification failed. Never start
+      // another full copy at a different destination after this point.
+      hilog.error(DOWNLOAD_FILE_RESOLUTION_DOMAIN, DOWNLOAD_FILE_RESOLUTION_TAG,
+        'export failed after selecting destination error=%{public}s', this.stringifyError(error));
+      return {
+        status: 'failed',
+        finalDisplayPath: this.buildTemporaryDisplayPath(savedFileName),
+        isExported: false,
+        stopFallback: true
       };
     }
   }
@@ -439,7 +464,7 @@ export class DownloadFileResolutionService implements DownloadFileResolutionAdap
   }
 
   private normalizeTargetBaseUri(targetBaseUri: string): string {
-    return targetBaseUri.endsWith('/') ? targetBaseUri.slice(0, -1) : targetBaseUri;
+    return targetBaseUri.replace(/\/+$/, '');
   }
 
   private appendFileNameToUri(baseUri: string, fileName: string): string {
@@ -448,52 +473,42 @@ export class DownloadFileResolutionService implements DownloadFileResolutionAdap
 
   private async uriExists(uri: string): Promise<boolean> {
     try {
-      // Same reason as verifyDirectoryWritable: convert the URI to a path before
-      // handing it to fileIo, rather than passing an app-concatenated URI.
-      return await fileIo.access(new fileUri.FileUri(uri).path);
-    } catch (_error) {
-      return false;
+      await fileIo.stat(uri);
+      return true;
+    } catch (error) {
+      // A failed permission or I/O check is not evidence that a name is free.
+      if ((error as BusinessError).code !== 13900002) {
+        throw new DownloadFolderUnavailableError(this.stringifyError(error));
+      }
+      return this.pathExists(this.resolvePathFromUri(uri));
     }
   }
 
   async copyLocalPathWithoutOverwrite(
     sourcePath: string,
     targetUri: string,
-    conflictResolvedUri: string
+    conflictResolvedUri: string,
+    beforeCopy?: (targetUri: string, sourceSize: number) => Promise<void>
   ): Promise<string> {
     const sourceSize = await this.getFileSize(sourcePath);
+    if (sourceSize < 0) {
+      throw new Error('copy_source_unreadable');
+    }
     hilog.info(
       DOWNLOAD_FILE_RESOLUTION_DOMAIN,
       DOWNLOAD_FILE_RESOLUTION_TAG,
-      'copy begin sourceSize=%{public}d targetUri=%{public}s conflictUri=%{public}s',
-      sourceSize,
+      'copy begin sourceSize=%{public}s targetUri=%{public}s conflictUri=%{public}s',
+      String(sourceSize),
       targetUri,
       conflictResolvedUri
     );
     const resolvedTarget = await this.resolveAvailableCopyTarget(targetUri, conflictResolvedUri);
     try {
+      // Persist the actual conflict-resolved URI while holding the reservation.
+      // A rejected journal update must abort before creating the destination.
+      await beforeCopy?.(resolvedTarget.targetUri, sourceSize);
       await this.copyLocalPathToUri(sourcePath, resolvedTarget.targetUri, sourceSize, resolvedTarget.label);
       return resolvedTarget.targetUri;
-    } catch (error) {
-      hilog.error(
-        DOWNLOAD_FILE_RESOLUTION_DOMAIN,
-        DOWNLOAD_FILE_RESOLUTION_TAG,
-        'copy target failed error=%{public}s',
-        this.stringifyError(error)
-      );
-      if (this.isPermissionError(error)) {
-        // Retrying under a conflict name cannot fix a folder-level permission
-        // failure; it would only leave a second 0-byte shell behind.
-        throw error instanceof Error ? error : new Error(this.stringifyError(error));
-      }
-      const fallbackStartIndex = resolvedTarget.targetUri === targetUri ? 1 : 2;
-      const fallbackTarget = await this.resolveAvailableConflictTarget(targetUri, fallbackStartIndex);
-      try {
-        await this.copyLocalPathToUri(sourcePath, fallbackTarget.targetUri, sourceSize, 'fallback');
-        return fallbackTarget.targetUri;
-      } finally {
-        DownloadFileResolutionService.reservedExportUris.delete(fallbackTarget.targetUri);
-      }
     } finally {
       DownloadFileResolutionService.reservedExportUris.delete(resolvedTarget.targetUri);
     }
@@ -566,148 +581,127 @@ export class DownloadFileResolutionService implements DownloadFileResolutionAdap
   }
 
   /**
-   * Copy into a picker folder through the file URI, not a path-to-path copy.
-   *
-   * `copyFile(sandboxPath, FileUri.path)` can create the name the file manager
-   * shows and leave that entry at 0 bytes, while a stat of the converted path
-   * still reports the full size. Treating that as success then deletes the
-   * temp file, so the only copy the user can find is empty. A URI copy, or a
-   * descriptor copy opened from the URI, is what the file manager actually
-   * indexes. A failed attempt must not be accepted just because the source
-   * size could not be read.
+   * Open the public URI without TRUNC. A different process may have created
+   * the name while the journal was being flushed. Never write through the
+   * converted path, which can leave an empty entry visible in File Manager.
    */
   private async copyLocalPathToUri(sourcePath: string, targetUri: string, sourceSize: number, label: string): Promise<void> {
-    if (sourceSize < 0) {
-      throw new Error('copy_source_unreadable');
+    if (await this.uriExists(targetUri)) {
+      throw new Error('copy_destination_changed');
     }
-    hilog.info(
-      DOWNLOAD_FILE_RESOLUTION_DOMAIN,
-      DOWNLOAD_FILE_RESOLUTION_TAG,
-      'copy attempt label=%{public}s sourceSize=%{public}d targetUri=%{public}s',
-      label,
-      sourceSize,
-      targetUri
-    );
-    const sourceUri = this.resolveUriFromLocalPath(sourcePath);
-    try {
-      await fileIo.copy(sourceUri, targetUri);
-      await this.assertExportedSize(targetUri, sourceSize, label, 'uri_copy');
-      return;
-    } catch (error) {
-      hilog.error(
-        DOWNLOAD_FILE_RESOLUTION_DOMAIN,
-        DOWNLOAD_FILE_RESOLUTION_TAG,
-        'copy uri failed label=%{public}s error=%{public}s',
-        label,
-        this.stringifyError(error)
-      );
-      await this.deleteZeroByteExport(targetUri);
+    const output = await this.openExportDestination(targetUri);
+    if (output === undefined) {
+      // Some Documents providers support URI copy but return ENOENT on
+      // open(CREATE) for a new child. No bytes have been copied yet.
+      await this.copyToNewDocument(sourcePath, targetUri);
+    } else {
+      try {
+        await this.copyByFileDescriptor(sourcePath, output);
+      } catch (error) {
+        await this.deleteZeroByteExport(targetUri);
+        throw error instanceof Error ? error : new Error(this.stringifyError(error));
+      }
+    }
+    await this.assertExportedSize(targetUri, sourceSize, label, output === undefined ? 'uri_copy' : 'fd_copy');
+  }
+
+  private async copyToNewDocument(sourcePath: string, targetUri: string): Promise<void> {
+    // fileIo.copy overwrites existing names. Check both views again after
+    // open(CREATE) failed, before starting this one permitted URI transfer.
+    if (await this.uriExists(targetUri)) {
+      throw new Error('copy_destination_changed');
     }
     try {
-      await this.copyByFileDescriptor(sourcePath, targetUri, sourceSize, label);
+      await fileIo.copy(this.resolveUriFromLocalPath(sourcePath), targetUri);
     } catch (error) {
       await this.deleteZeroByteExport(targetUri);
+      if (this.isFolderError(error)) {
+        let missing = false;
+        try {
+          missing = !await this.uriExists(targetUri);
+        } catch (_statError) {
+          // A revoked grant may hide a partially written file.
+        }
+        if (missing) throw new DownloadFolderUnavailableError(this.stringifyError(error));
+      }
       throw error instanceof Error ? error : new Error(this.stringifyError(error));
     }
   }
 
-  private async copyByFileDescriptor(
-    sourcePath: string,
-    targetUri: string,
-    sourceSize: number,
-    label: string
-  ): Promise<void> {
-    const input = await fileIo.open(sourcePath, fileIo.OpenMode.READ_ONLY);
-    let output: fileIo.File | undefined = undefined;
+  private async copyByFileDescriptor(sourcePath: string, output: fileIo.File): Promise<void> {
     try {
-      output = await this.openExportDestination(targetUri);
+      const input = await fileIo.open(sourcePath, fileIo.OpenMode.READ_ONLY);
       try {
-        await fileIo.copyFile(input.fd, output.fd);
-      } catch (copyError) {
-        hilog.error(
-          DOWNLOAD_FILE_RESOLUTION_DOMAIN,
-          DOWNLOAD_FILE_RESOLUTION_TAG,
-          'copy fd copyFile failed label=%{public}s error=%{public}s',
-          label,
-          this.stringifyError(copyError)
-        );
-        const failedOutput = output;
-        output = undefined;
-        if (failedOutput !== undefined) {
-          try {
-            await fileIo.close(failedOutput);
-          } catch (_closeError) {
-          }
-        }
-        output = await this.openExportDestination(targetUri);
-        await this.rewriteFileDescriptors(input.fd, output.fd);
-      }
-      try {
+        await this.transferFileDescriptors(input.fd, output.fd);
         await fileIo.fsync(output.fd);
-      } catch (syncError) {
-        hilog.warn(
-          DOWNLOAD_FILE_RESOLUTION_DOMAIN,
-          DOWNLOAD_FILE_RESOLUTION_TAG,
-          'copy fsync failed label=%{public}s error=%{public}s',
-          label,
-          this.stringifyError(syncError)
-        );
+      } finally {
+        await fileIo.close(input);
       }
     } finally {
-      await fileIo.close(input);
-      if (output !== undefined) {
-        await fileIo.close(output);
-      }
+      // Close the output even on a failed input close. Both close failures and
+      // deferred write errors from fsync prevent the source being discarded.
+      await fileIo.close(output);
     }
-    await this.assertExportedSize(targetUri, sourceSize, label, 'fd_copy');
   }
 
-  private async openExportDestination(targetUri: string): Promise<fileIo.File> {
-    const mode = fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC;
+  private async transferFileDescriptors(inputFd: number, outputFd: number): Promise<void> {
     try {
-      return await fileIo.open(targetUri, mode);
+      await fileIo.copyFile(inputFd, outputFd);
     } catch (error) {
-      if (this.isPermissionError(error)) {
-        // A path-channel open after a permission failure does not write bytes;
-        // it only creates the 0-byte shell the file manager shows, so refuse it.
-        hilog.warn(
-          DOWNLOAD_FILE_RESOLUTION_DOMAIN,
-          DOWNLOAD_FILE_RESOLUTION_TAG,
-          'open export uri permission-denied, refusing path fallback targetUri=%{public}s error=%{public}s',
-          targetUri,
-          this.stringifyError(error)
-        );
+      // Only a provider that lacks descriptor copy can switch to streaming.
+      // Never restart a partially written, out-of-space or oversized file.
+      const code = (error as BusinessError).code;
+      if ((code !== 13900031 && code !== 13900016 && code !== 801) ||
+        (await fileIo.stat(outputFd)).size !== 0) {
         throw error instanceof Error ? error : new Error(this.stringifyError(error));
       }
-      hilog.warn(
-        DOWNLOAD_FILE_RESOLUTION_DOMAIN,
-        DOWNLOAD_FILE_RESOLUTION_TAG,
-        'open export uri failed, falling back to path error=%{public}s',
-        this.stringifyError(error)
-      );
-      return await fileIo.open(this.resolvePathFromUri(targetUri), mode);
+      await this.rewriteFileDescriptors(inputFd, outputFd);
     }
   }
 
-  private isPermissionError(error: Object | Error | undefined | null): boolean {
-    if (error === undefined || error === null) {
-      return false;
+  private async openExportDestination(targetUri: string): Promise<fileIo.File | undefined> {
+    const mode = fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE;
+    let output: fileIo.File;
+    try {
+      output = await fileIo.open(targetUri, mode);
+    } catch (error) {
+      if ((error as BusinessError).code === 13900002) {
+        return undefined;
+      }
+      if (this.isFolderError(error)) {
+        throw new DownloadFolderUnavailableError(this.stringifyError(error));
+      }
+      throw error instanceof Error ? error : new Error(this.stringifyError(error));
     }
-    const businessError = error as BusinessError;
-    return businessError.code === 13900001 || businessError.code === 13900012;
+    try {
+      const stat = await fileIo.stat(output.fd);
+      if (!stat.isFile() || stat.size !== 0) throw new Error('copy_destination_not_empty');
+      return output;
+    } catch (error) {
+      // Never clean up a destination that was already populated at open.
+      await fileIo.close(output);
+      throw error instanceof Error ? error : new Error(this.stringifyError(error));
+    }
+  }
+
+  private isFolderError(error: Object | Error): boolean {
+    const code = (error as BusinessError).code;
+    return code === 13900001 || code === 13900012 || code === 13900002 ||
+      code === 13900018 || code === 13900027;
   }
 
   private async rewriteFileDescriptors(inputFd: number, outputFd: number): Promise<void> {
     let inputOffset = 0;
+    const chunk = new ArrayBuffer(LOCAL_COPY_CHUNK_BYTES);
     while (true) {
-      const chunk = new ArrayBuffer(LOCAL_COPY_CHUNK_BYTES);
       const bytesRead = await fileIo.read(inputFd, chunk, {
         offset: inputOffset,
         length: LOCAL_COPY_CHUNK_BYTES
       });
-      if (bytesRead <= 0) {
+      if (bytesRead === 0) {
         return;
       }
+      if (bytesRead < 0 || bytesRead > chunk.byteLength) throw new Error('copy_read_failed');
       const payload = bytesRead === chunk.byteLength ? chunk : chunk.slice(0, bytesRead);
       // read() offset is the file position. write() does not take that same
       // number: the official copy sample only passes the buffer length and lets
@@ -734,64 +728,68 @@ export class DownloadFileResolutionService implements DownloadFileResolutionAdap
     hilog.info(
       DOWNLOAD_FILE_RESOLUTION_DOMAIN,
       DOWNLOAD_FILE_RESOLUTION_TAG,
-      'copy size label=%{public}s stage=%{public}s sourceSize=%{public}d targetSize=%{public}d',
+      'copy size label=%{public}s stage=%{public}s sourceSize=%{public}s targetSize=%{public}s',
       label,
       stage,
-      sourceSize,
-      exportedSize
+      String(sourceSize),
+      String(exportedSize)
     );
     if (exportedSize !== sourceSize) {
+      if (exportedSize === 0) await this.deleteZeroByteExport(targetUri);
       throw new Error(`copy_size_mismatch source=${sourceSize} target=${exportedSize}`);
     }
   }
 
-  /**
-   * A picker folder can report two sizes for one name: the URI the file
-   * manager indexes, and the converted path. If they disagree, the smaller one
-   * is what the user can actually open, so a full path stat must not hide an
-   * empty file-manager entry.
-   */
+  async isCompleteExport(uri: string, expectedBytes: number): Promise<boolean> {
+    const targetUri = uri.trim();
+    if (!targetUri.startsWith('file://') || !Number.isSafeInteger(expectedBytes) || expectedBytes <= 0) {
+      return false;
+    }
+    return await this.readCommittedExportSize(targetUri) === expectedBytes;
+  }
+
+  // File Manager sees the URI. A converted path can contradict its size,
+  // but can never establish that an unreadable URI is a complete export.
   private async readCommittedExportSize(targetUri: string): Promise<number> {
     const uriSize = await this.getFileSize(targetUri);
-    let pathSize = -1;
+    if (uriSize < 0) return -1;
     try {
-      pathSize = await this.getFileSize(this.resolvePathFromUri(targetUri));
+      const pathSize = await this.getFileSize(this.resolvePathFromUri(targetUri));
+      if (pathSize >= 0 && uriSize !== pathSize) return -1;
     } catch (_error) {
-      pathSize = -1;
+      // A provider may expose its file only through the URI.
     }
-    if (uriSize >= 0 && pathSize >= 0 && uriSize !== pathSize) {
-      return Math.min(uriSize, pathSize);
-    }
-    return uriSize >= 0 ? uriSize : pathSize;
+    return uriSize;
   }
 
   private async deleteZeroByteExport(targetUri: string): Promise<void> {
     const visibleSize = await this.readCommittedExportSize(targetUri);
-    if (visibleSize > 0) {
+    if (visibleSize !== 0) {
       return;
     }
-    // visibleSize <= 0 covers both a confirmed 0-byte shell and an entry whose
-    // size cannot be read through either channel — the typical state of a
-    // permission-broken shell. Unlink either way; a missing entry simply fails.
+    // A failed stat can mean revoked access to a nonempty public document.
+    // Refuse to delete on ambiguous size or via an unverified alternate path.
     try {
       await fileIo.unlink(targetUri);
-      return;
     } catch (_error) {
-    }
-    try {
-      await fileIo.unlink(this.resolvePathFromUri(targetUri));
-    } catch (_error) {
+      try {
+        const path = this.resolvePathFromUri(targetUri);
+        if (await this.getFileSize(path) === 0 && await this.getFileSize(targetUri) === 0) {
+          await fileIo.unlink(path);
+        }
+      } catch (_pathError) {
+      }
     }
   }
 
-  private async getFileSize(path: string): Promise<number> {
+  async getFileSize(path: string): Promise<number> {
     const normalizedPath = path.trim();
     if (normalizedPath.length <= 0) {
       return -1;
     }
     try {
       const stat = await fileIo.stat(normalizedPath);
-      return Math.max(0, Math.floor(stat.size));
+      return stat.isFile() && Number.isSafeInteger(stat.size) && stat.size >= 0 ? stat.size : -1;
     } catch (_error) {
       return -1;
     }

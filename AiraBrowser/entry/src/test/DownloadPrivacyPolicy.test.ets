@@ -183,6 +183,10 @@ class FakeDownloadFileResolutionService implements DownloadFileResolutionAdapter
   exportedPaths: string[] = [];
   deletedPaths: string[] = [];
 
+  async getFileSize(_path: string): Promise<number> {
+    return 16;
+  }
+
   async resolveTemporaryTarget(
     _suggestedFileName: string,
     _now?: number

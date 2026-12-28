@@ -1,6 +1,6 @@
 # Aira Browser 下载架构
 
-更新日期：2026-10-24。本文描述当前源码与本地自动回归覆盖，替代旧版下载架构调研。
+更新日期：2026-12-27。本文描述当前源码与本地自动回归覆盖，替代旧版下载架构调研。
 
 ## 1. 当前结构
 
@@ -100,6 +100,13 @@ ETag，也会重新下载。旧版缺少最终地址的记录保留文件但不�
 HLS 只有下载并解密成功的资源进入 checkpoint；计划、最终清单地址或密钥变化会使旧 checkpoint 失效。
 错误密钥长度、IV、填充和字节范围会失败，不把不完整产物标为成功。
 
+下载完成时只核对字节数。ArkWeb 会比对已知总长度和最终接收量。原生下载会累计写入字节数，
+续传时加上已有文件长度，关闭文件后与磁盘大小核对。HLS 合并结果按解密后的分片实际大小合计核对。
+
+公开保存和私密会话都要检查源文件大小。总长度未知时参考最终接收量，两个数字都缺失时只能确认
+文件非空且保存前后大小一致。空文件或长度不符时提示重新下载。恢复保存时，已改名的文件可直接
+通过目标 URI、保存记录和已知下载长度核验。检查不会重新读取整份文件，也无法发现长度不变的内容损坏。
+
 ## 6. ArkWeb 恢复与队列
 
 任务持久化明确保存传输 owner。ArkWeb 项使用 `WebDownloadItem.serialize()` 的上下文 token，
@@ -131,12 +138,34 @@ ArkWeb 的 receivedBytes 可能是多段稀疏文件的字节总和，不能当�
 
 ## 7. 保存与代码归属
 
-`DownloadFileResolutionService` 与 `DownloadLocationDirectoryService` 负责目标目录、授权、导出及清理。
-普通下载可使用默认系统下载位置或用户选择的目录；私密下载遵守其任务边界与保存策略。
-传输完成、导出成功和最终可见路径是不同事实，列表应显示实际保存结果。
-每个临时文件使用独立 UUID，避免同名任务在同一毫秒建任务时共用一个文件。
-导出分配在应用内预留目标 URI，避免多个任务或窗口同时选中同一个尚不存在的文件名。
-描述符复制会处理短写，写完当前数据块之后再移动源文件偏移。
+### 7.1 选择文件夹
+
+手机设置、PC 设置、下载管理弹窗和下载确认页共用 `DownloadFolderSettingsService`。
+自定义目录使用系统[文件夹选择器](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/select-user-file)
+的 `DocumentSelectMode.FOLDER`。PC 下载管理弹窗关闭后再调起选择器，取消后保留原设置。
+在下载确认页改目录会更新默认设置，仍需用户确认本次下载。
+系统 [DOWNLOAD 模式](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/save-user-file)
+直接返回应用的下载目录，不能用来让用户自选文件夹。
+
+普通任务在创建时记录所选目录。切换设置只影响新任务。
+`DownloadLocationDirectoryService` 负责[持久授权与重新激活](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/file-persistpermission)。
+新设置写入成功且旧目录没有待处理的任务后才释放旧授权。
+私密下载按会话策略处理，不沿用普通下载的自定义目录。
+
+### 7.2 写入和恢复
+
+普通网页的 HTTP(S) 下载优先沿用 [ArkWeb 发起的请求](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/web-download)。
+`DownloadDirectTargetService` 先验证已授权文件夹能通过路径写入、移动，并能通过 URI 读回。
+验证成功后将同目录的独立 `.part` 路径交给 `WebDownloadItem.start`，完成后校验大小并在同目录改名。
+目标已存在时另取名字。下载不经过额外的整份导出。
+
+只接受 URI 写入的目录、libcurl、HLS 和私密任务沿用应用临时文件。
+`DownloadFileResolutionService` 导出前预留 URI，描述符复制处理短写，等待同步和关闭后从目标 URI 核对字节数。
+自选目录无法写入时，只有确定尚未写入内容才尝试系统下载目录并提示实际位置。
+
+传输完成后，普通任务先进入“正在保存”。在写入或改名前记录目标 URI、文件名和大小。
+重启时对未完成的保存先复核目标，直写还要确认原临时文件已移动。恢复保存不重新请求下载链接。
+确认文件可读且大小匹配后才通知完成。保存失败保留本地文件，用户可以在下载管理中重试保存。
 
 关键代码均位于 `AiraBrowser/entry/src/main/`：
 
@@ -160,6 +189,11 @@ node scripts/check-aira-download-request-context.cjs
 node scripts/check-aira-resource-download-context.cjs
 node scripts/check-aira-arkweb-download-recovery.cjs
 node scripts/check-aira-download-directory-lifecycle.cjs
+node scripts/check-aira-download-folder-settings.cjs
+node scripts/check-aira-download-direct-target.cjs
+node scripts/check-aira-download-save-recovery.cjs
+node scripts/check-aira-download-export-ui.cjs
+node scripts/check-aira-download-export-notifications.cjs
 node scripts/check-aira-download-export-ghost-guard.cjs
 AIRA_DISTRIBUTION=community SKIP_INSTALL=1 ./scripts/build-aira-browser.sh
 ```

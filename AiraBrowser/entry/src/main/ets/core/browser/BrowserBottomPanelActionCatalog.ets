@@ -12,6 +12,7 @@ export type BrowserBottomPanelActionId =
   'find' |
   'settings' |
   'appProxySettings' |
+  'exitBrowser' |
   'home' |
   'share' |
   'sendToDesktop' |
@@ -127,6 +128,8 @@ export class BrowserBottomPanelActionCatalog {
         return 'browser.shortcut.settings';
       case 'appProxySettings':
         return 'browser.toolbar.connectionSecurity';
+      case 'exitBrowser':
+        return 'browser.toolbar.exitBrowser';
       case 'siteInfo':
         return 'settings.about';
       case 'home':
@@ -259,6 +262,7 @@ export class BrowserBottomPanelActionCatalog {
       { id: 'settings', customizable: false, surfaces: ['web', 'home'] },
       { id: 'appProxySettings', customizable: true, surfaces: ['web', 'home'] },
       { id: 'home', customizable: true, surfaces: ['web', 'home', 'tabs', 'viewer'] },
+      { id: 'exitBrowser', customizable: true, surfaces: ['web', 'home'] },
       { id: 'find', customizable: true, surfaces: ['web', 'offline', 'reader'] },
       { id: 'openOriginal', customizable: false, surfaces: ['offline'] },
       { id: 'details', customizable: false, surfaces: ['offline'] },

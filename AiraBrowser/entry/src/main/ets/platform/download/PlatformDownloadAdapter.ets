@@ -23,6 +23,8 @@ export interface PlatformDownloadSnapshot {
   receivedBytes: number;
   currentSpeed: number;
   state: string;
+  /** Actual on-disk path reported by ArkWeb after the file has finished downloading. */
+  completedPath?: string;
   lastErrorCode: number;
   errorMessage?: string;
   mimeType?: string;

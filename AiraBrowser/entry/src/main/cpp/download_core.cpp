@@ -40,6 +40,7 @@ constexpr int kHlsRetryPollMs = 25;
 constexpr std::int64_t kSpeedSampleWindowMs = 1000;
 constexpr std::int64_t kSpeedPreviousWeight = 3;
 constexpr std::int64_t kSpeedCurrentWeight = 2;
+constexpr const char* kSizeMismatchMessage = "文件大小与下载内容不一致，请重新下载。";
 
 struct CurlDiagnosticBuffer {
   std::array<char, CURL_ERROR_SIZE> value{};
@@ -50,11 +51,11 @@ void EnsureCurlInitialized() {
   (void)result;
 }
 
-std::int64_t ExistingFileSize(const std::string& path) {
+std::int64_t ExistingFileSize(const std::string& path, std::int64_t on_error = 0) {
   std::error_code error;
   const std::uintmax_t size = std::filesystem::file_size(path, error);
   if (error || size > static_cast<std::uintmax_t>(kMaxResumeBytes)) {
-    return 0;
+    return on_error;
   }
   return static_cast<std::int64_t>(size);
 }
@@ -660,6 +661,7 @@ struct DownloadTask::TransferContext {
   DownloadTask* task = nullptr;
   FILE* file = nullptr;
   std::int64_t initial_offset = 0;
+  std::int64_t written_bytes = 0;
   std::atomic<std::int64_t>* aggregate_received = nullptr;
   std::size_t hls_resource_index = 0;
   std::int64_t last_download_now = 0;
@@ -829,7 +831,9 @@ std::size_t DownloadTask::WriteCallback(char* data, std::size_t size, std::size_
   if (context->validate_range && !context->RangeMatches()) {
     return 0;
   }
-  return std::fwrite(data, size, count, context->file);
+  const auto written = std::fwrite(data, 1, size * count, context->file);
+  context->written_bytes += static_cast<std::int64_t>(written);
+  return written;
 }
 
 std::size_t DownloadTask::HeaderCallback(char* data, std::size_t size, std::size_t count, void* user_data) {
@@ -982,6 +986,10 @@ bool DownloadTask::TransferHlsFile(const HlsResource& resource, std::size_t reso
     CURLcode result = curl_easy_perform(handle);
     const bool write_failed = std::ferror(file) != 0;
     if (std::fclose(file) != 0 || write_failed) result = CURLE_WRITE_ERROR;
+    // A byte-range segment starts at offset zero in its own local file.
+    const std::int64_t file_size = ExistingFileSize(path, -1);
+    const bool size_mismatch = result == CURLE_OK && file_size != context.written_bytes;
+    if (size_mismatch) result = CURLE_WRITE_ERROR;
     long response_code = 0;
     curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &response_code);
     curl_off_t retry_after = 0;
@@ -996,7 +1004,6 @@ bool DownloadTask::TransferHlsFile(const HlsResource& resource, std::size_t reso
 
     const bool interrupted = cancel_requested_.load(std::memory_order_acquire) ||
       pause_requested_.load(std::memory_order_acquire);
-    const std::int64_t file_size = ExistingFileSize(path);
     const bool range_valid = !context.validate_range ||
       (response_code == 206 && context.RangeMatches() && file_size == resource.length);
     const bool succeeded = result == CURLE_OK && response_code >= 200 && response_code < 300 && file_size > 0 && range_valid;
@@ -1027,7 +1034,8 @@ bool DownloadTask::TransferHlsFile(const HlsResource& resource, std::size_t reso
       return false;
     }
 
-    *error = !range_valid ? "服务器未返回请求的 HLS 字节范围。" : result == CURLE_OK && file_size <= 0 ?
+    *error = size_mismatch ? kSizeMismatchMessage :
+      !range_valid ? "服务器未返回请求的 HLS 字节范围。" : result == CURLE_OK && file_size <= 0 ?
       "下载服务器返回了空分片。" : CurlFailureMessage(result, response_code);
     *error_code = static_cast<std::int32_t>(result);
     *diagnostic_message = transfer_diagnostic;
@@ -1084,7 +1092,8 @@ void DownloadTask::RunHttp() {
     }
   }
 
-  std::int64_t existing_size = ExistingFileSize(options_.target_path);
+  std::int64_t downloaded_size = 0;
+  bool size_mismatch = false;
   CURLcode result = CURLE_FAILED_INIT;
   long response_code = 0;
   std::string diagnostic_message;
@@ -1097,7 +1106,7 @@ void DownloadTask::RunHttp() {
   // Entity mismatch gets one clean restart in addition to the bounded transient
   // retry budget. Each network attempt uses the validator of the bytes on disk.
   for (std::size_t request = 0; request < max_attempts + 1; ++request) {
-    existing_size = ExistingFileSize(options_.target_path);
+    std::int64_t existing_size = ExistingFileSize(options_.target_path);
     std::string expected_effective_url_hash;
     const std::string resume_etag = ResumeEtag(options_, &expected_effective_url_hash);
     const bool use_resume = existing_size > 0 && !resume_etag.empty() && !force_full_restart;
@@ -1206,7 +1215,15 @@ void DownloadTask::RunHttp() {
     curl_slist_free_all(headers);
     curl_easy_cleanup(handle);
 
-    const auto downloaded_size = ExistingFileSize(options_.target_path);
+    downloaded_size = ExistingFileSize(options_.target_path, -1);
+    // Only a resumed HTTP response appends to a local prefix. Count the bytes
+    // accepted by fwrite even when the server supplied no Content-Length.
+    size_mismatch = downloaded_size < existing_size || downloaded_size - existing_size != context.written_bytes;
+    if (size_mismatch) {
+      RemoveResumeMetadata(options_.target_path);
+      diagnostic_message += "|fileSizeMismatch=1";
+      if (result == CURLE_OK) result = CURLE_WRITE_ERROR;
+    }
     // A successful curl transfer only proves its Content-Length was received.
     // A 206 may advertise a longer representation in Content-Range: do not
     // publish a truncated suffix as a complete file.
@@ -1238,9 +1255,9 @@ void DownloadTask::RunHttp() {
       continue;
     }
     if (resume_rejected) result = CURLE_PARTIAL_FILE;
-    if (!entity_rejected && !invalid_initial_range && result != CURLE_WRITE_ERROR &&
+    if (!entity_rejected && !invalid_initial_range && !size_mismatch && result != CURLE_WRITE_ERROR &&
         (response_code == 200 || (response_code == 206 && resume_valid)) &&
-        ExistingFileSize(options_.target_path) > 0) SaveResumeEtag(options_, context.response_etag, effective_url);
+        downloaded_size > 0) SaveResumeEtag(options_, context.response_etag, effective_url);
     if (result == CURLE_OK && (response_code < 200 || response_code >= 300)) {
       result = CURLE_HTTP_RETURNED_ERROR;
     }
@@ -1266,12 +1283,12 @@ void DownloadTask::RunHttp() {
   } else if (pause_requested_.load(std::memory_order_acquire) || result == CURLE_ABORTED_BY_CALLBACK) {
     SetTerminalState(TaskState::kPaused, "");
   } else if (result != CURLE_OK || response_code < 200 || response_code >= 300) {
-    SetTerminalState(TaskState::kFailed, CurlFailureMessage(result, response_code),
+    SetTerminalState(TaskState::kFailed, size_mismatch ? kSizeMismatchMessage : CurlFailureMessage(result, response_code),
                      static_cast<std::int32_t>(result), diagnostic_message, failure_phase);
   } else {
     std::lock_guard<std::mutex> lock(mutex_);
     state_ = TaskState::kCompleted;
-    received_bytes_ = std::max(received_bytes_, ExistingFileSize(options_.target_path));
+    received_bytes_ = downloaded_size;
     total_bytes_ = received_bytes_;
     speed_bytes_per_second_ = 0;
     error_code_ = 0;
@@ -1561,6 +1578,15 @@ void DownloadTask::RunHls() {
     return;
   }
   const std::int64_t final_size = ExistingFileSize(options_.target_path);
+  // Each completed segment contributes its plaintext size, including init maps.
+  if (final_size <= 0 || final_size != received.load(std::memory_order_relaxed)) {
+    // A part may have changed after checkpointing. Do not reuse that set on retry.
+    std::error_code remove_error;
+    std::filesystem::remove(checkpoint_path, remove_error);
+    SetTerminalState(TaskState::kFailed, kSizeMismatchMessage, CURLE_WRITE_ERROR, "", "hls_merge");
+    worker_finished_.store(true, std::memory_order_release);
+    return;
+  }
   {
     std::lock_guard<std::mutex> lock(mutex_);
     state_ = TaskState::kCompleted;

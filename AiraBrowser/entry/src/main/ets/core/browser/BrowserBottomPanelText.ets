@@ -40,6 +40,8 @@ export function bottomPanelActionTitle(actionId: BrowserBottomPanelActionId): Re
       return $r('app.string.bottom_panel_action_settings');
     case 'appProxySettings':
       return $r('app.string.bottom_panel_action_app_proxy_settings');
+    case 'exitBrowser':
+      return $r('app.string.bottom_panel_action_exit_browser');
     case 'home':
       return $r('app.string.bottom_panel_action_home');
     case 'share':
@@ -141,6 +143,8 @@ export function bottomPanelActionSubtitle(actionId: BrowserBottomPanelActionId):
       return $r('app.string.bottom_panel_action_settings_subtitle');
     case 'appProxySettings':
       return $r('app.string.bottom_panel_action_app_proxy_settings_subtitle');
+    case 'exitBrowser':
+      return $r('app.string.bottom_panel_exit');
     case 'home':
       return $r('app.string.bottom_panel_action_home_subtitle');
     case 'share':
@@ -252,6 +256,8 @@ export function bottomPanelReleasePrompt(actionId: string): Resource {
       return $r('app.string.bottom_panel_release_settings');
     case 'appProxySettings':
       return $r('app.string.bottom_panel_release_app_proxy_settings');
+    case 'exitBrowser':
+      return $r('app.string.bottom_panel_release_exit_browser');
     case 'home':
       return $r('app.string.bottom_panel_release_home');
     case 'share':

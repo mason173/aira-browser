@@ -5,18 +5,20 @@ import {
 } from '../../domain/downloadv2/DownloadV2Progress';
 import { resolveAppResourceText } from '../resources/AppResourceText';
 import { DownloadStatusCounts } from './DownloadQueryService';
+import { downloadExportDetail, resolveDownloadTaskGroup } from './DownloadExportPresentation';
+import { resolveDownloadV2ExportState } from '../../domain/downloadv2/DownloadV2ExportState';
 import { canSelectDownloadTask } from './DownloadSelectionViewModel';
 import { DownloadRuntimeService } from '../../services/download/DownloadRuntimeService';
 import {
   DownloadQueryGroup,
-  DownloadTaskBoundary,
-  getDownloadV2QueryGroup
+  DownloadTaskBoundary
 } from '../../domain/download/DownloadTypes';
 import {
   canContinueDownloadV2Task,
   DownloadV2TaskEntity
 } from '../../domain/downloadv2/DownloadV2TaskEntity';
 import {
+  DownloadV2ExportState,
   DownloadV2ManagementAction,
   DownloadV2Status
 } from '../../domain/downloadv2/DownloadV2Types';
@@ -67,6 +69,7 @@ interface DownloadV2TaskPresentation {
 export interface DownloadManagementRowView {
   guid: string;
   status: DownloadV2Status;
+  exportState?: DownloadV2ExportState;
   fileType: DownloadFileType;
   fileName: string;
   sourceText: string;
@@ -87,6 +90,7 @@ export interface DownloadManagementRowView {
 export class DownloadManagementRowState {
   guid: string;
   status: DownloadV2Status;
+  exportState?: DownloadV2ExportState;
   fileType: DownloadFileType;
   fileName: string;
   sourceText: string;
@@ -105,6 +109,7 @@ export class DownloadManagementRowState {
   constructor(view: DownloadManagementRowView) {
     this.guid = view.guid;
     this.status = view.status;
+    this.exportState = view.exportState;
     this.fileType = view.fileType;
     this.fileName = view.fileName;
     this.sourceText = view.sourceText;
@@ -123,6 +128,7 @@ export class DownloadManagementRowState {
 
   syncFromRow(row: DownloadManagementRowState): void {
     this.status = row.status;
+    this.exportState = row.exportState;
     this.fileType = row.fileType;
     this.fileName = row.fileName;
     this.sourceText = row.sourceText;
@@ -282,20 +288,24 @@ export class DownloadManagerViewModel {
 
   private filterTasksByGroup(tasks: DownloadV2TaskEntity[], selectedGroup: DownloadQueryGroup): DownloadV2TaskEntity[] {
     if (selectedGroup === 'in_progress') {
-      return tasks.filter((task: DownloadV2TaskEntity) => this.isActiveGroup(getDownloadV2QueryGroup(task.status)));
+      return tasks.filter((task: DownloadV2TaskEntity) => this.isActiveGroup(resolveDownloadTaskGroup(task)));
     }
-    return tasks.filter((task: DownloadV2TaskEntity) => getDownloadV2QueryGroup(task.status) === selectedGroup);
+    return tasks.filter((task: DownloadV2TaskEntity) => resolveDownloadTaskGroup(task) === selectedGroup);
   }
 
   private buildManagementRowState(
     downloadService: DownloadRuntimeService,
     task: DownloadV2TaskEntity
   ): DownloadManagementRowState {
-    const presentation = this.buildTaskPresentation(downloadService, task);
-    const primaryAction = this.resolvePrimaryAction(presentation);
+    const exportState = resolveDownloadV2ExportState(task);
+    const presentation = this.buildTaskPresentation(downloadService, task, exportState);
+    const primaryAction: DownloadV2ManagementAction | undefined =
+      exportState === 'failed' && presentation.allowedActions.indexOf('save_to_system') >= 0 ?
+        'save_to_system' : this.resolvePrimaryAction(presentation);
     return new DownloadManagementRowState({
       guid: task.guid,
       status: task.status,
+      exportState: exportState,
       fileType: resolveDownloadFileType(task.suggestedFileName, task.request.mimeType),
       fileName: presentation.fileName,
       sourceText: this.buildSourceLine(task),
@@ -309,7 +319,7 @@ export class DownloadManagerViewModel {
       primaryAction: primaryAction,
       primaryActionLabel: this.resolvePrimaryActionLabel(primaryAction),
       primaryActionEmphasis: primaryAction === 'pause' ? 'secondary' : 'primary',
-      menuActions: this.buildRowMenuActions(presentation.allowedActions, task.status, primaryAction)
+      menuActions: this.buildRowMenuActions(presentation.allowedActions, task.status, primaryAction, exportState)
     });
   }
 
@@ -319,11 +329,12 @@ export class DownloadManagerViewModel {
 
   private buildTaskPresentation(
     downloadService: DownloadRuntimeService,
-    task: DownloadV2TaskEntity
+    task: DownloadV2TaskEntity,
+    exportState: DownloadV2ExportState | undefined
   ): DownloadV2TaskPresentation {
     return {
       fileName: task.suggestedFileName.length > 0 ? task.suggestedFileName : resolveAppResourceText($r('app.string.download_status_unnamed')),
-      statusText: this.buildTaskStatusText(task),
+      statusText: this.buildTaskStatusText(task, exportState),
       progressValue: this.buildTaskProgressValue(task),
       progressText: this.buildTaskProgressText(task),
       isWarning: task.status === 'failed' && !canContinueDownloadV2Task(task),
@@ -331,7 +342,7 @@ export class DownloadManagerViewModel {
     };
   }
 
-  private buildTaskStatusText(task: DownloadV2TaskEntity): string {
+  private buildTaskStatusText(task: DownloadV2TaskEntity, exportState: DownloadV2ExportState | undefined): string {
     if (task.status === 'failed' && canContinueDownloadV2Task(task)) {
       return resolveAppResourceText($r('app.string.download_status_paused'));
     }
@@ -343,7 +354,7 @@ export class DownloadManagerViewModel {
           : resolveAppResourceText($r('app.string.download_status_failed'));
       }
       case 'completed':
-        return resolveAppResourceText($r('app.string.download_status_complete'));
+        return downloadExportDetail(exportState, task.persistence.finalDisplayPath);
       case 'running': {
         const speed = task.progress.speedBytesPerSecond;
         const speedText = speed > 0 ? `，${this.formatBytes(speed)}/s` : '';
@@ -379,10 +390,7 @@ export class DownloadManagerViewModel {
   }
 
   private buildManagementStatusText(task: DownloadV2TaskEntity, presentation: DownloadV2TaskPresentation): string {
-    if (task.status === 'completed') {
-      return '';
-    }
-    if (task.status === 'failed' || presentation.isWarning) {
+    if (task.status === 'completed' || task.status === 'failed' || presentation.isWarning) {
       return presentation.statusText;
     }
     if (task.status === 'running') {
@@ -508,14 +516,18 @@ export class DownloadManagerViewModel {
   buildRowMenuActions(
     actions: DownloadV2ManagementAction[],
     status: DownloadV2Status,
-    primaryAction?: DownloadV2ManagementAction
+    primaryAction?: DownloadV2ManagementAction,
+    exportState?: DownloadV2ExportState
   ): DownloadManagementRowMenuActionView[] {
+    if (exportState === 'saving') {
+      return [];
+    }
     const menuActions: DownloadManagementRowAction[] = actions.slice();
     if (menuActions.indexOf('copy_link') < 0) {
       menuActions.push('copy_link');
     }
     const views: DownloadManagementRowMenuActionView[] = [];
-    if (canSelectDownloadTask(status)) {
+    if (canSelectDownloadTask(status, exportState)) {
       views.push({
         action: DOWNLOAD_ROW_ENTER_SELECTION_ACTION,
         label: DOWNLOAD_ROW_ENTER_SELECTION_LABEL
@@ -530,7 +542,7 @@ export class DownloadManagerViewModel {
         label: this.getQuickActionLabel(action, status)
       };
       views.push(menuAction);
-      if (action === 'remove_record' && status === 'completed') {
+      if (action === 'remove_record' && status === 'completed' && actions.indexOf('open_file') >= 0) {
         views.push({
           action: 'delete_task_and_file',
           label: resolveAppResourceText($r('app.string.browser_ui_browser_download_management_screen_015'))
@@ -568,6 +580,9 @@ export class DownloadManagerViewModel {
   }
 
   private resolvePrimaryActionLabel(action: DownloadV2ManagementAction | undefined): string {
+    if (action === 'save_to_system') {
+      return resolveAppResourceText($r('app.string.download_export_retry'));
+    }
     if (action === 'pause') {
       return resolveAppResourceText($r('app.string.browser_ui_browser_video_assistant_player_overlay_013'));
     }

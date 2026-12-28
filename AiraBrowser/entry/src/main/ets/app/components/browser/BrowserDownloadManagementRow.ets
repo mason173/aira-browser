@@ -4,6 +4,7 @@ import {
   DownloadManagementRowMenuActionView,
   DownloadManagementRowState
 } from '../../../core/download/DownloadManagerViewModel';
+import { canSelectDownloadTask } from '../../../core/download/DownloadSelectionViewModel';
 import {
   BROWSER_THEME_STORAGE_ACCENT_KEY,
   BROWSER_THEME_STORAGE_CONTROL_BACKGROUND_KEY,
@@ -99,7 +100,8 @@ export struct BrowserDownloadManagementRow {
 
       if (this.selectionMode) {
         this.buildSelectionCheckbox()
-      } else if (this.row.primaryAction !== undefined && (this.row.status !== 'completed' || this.desktopHovered)) {
+      } else if (this.row.primaryAction !== undefined &&
+        (this.row.status !== 'completed' || this.row.exportState === 'failed' || this.desktopHovered)) {
         this.buildPrimaryActionButton()
       }
     }
@@ -381,13 +383,24 @@ export struct BrowserDownloadManagementRow {
 
   @Builder
   private buildCompletedSubtitle() {
-    Text(this.buildCompletedMetaText())
-      .width('100%')
-      .fontSize(12)
-      .lineHeight(18)
-      .fontColor(this.storedSecondaryTextColor)
-      .maxLines(1)
-      .textOverflow({ overflow: TextOverflow.Ellipsis })
+    if (this.row.statusText.length > 0) {
+      Text(this.row.statusText)
+        .width('100%')
+        .fontSize(12)
+        .lineHeight(18)
+        .fontColor(this.row.exportState === 'failed' ? $r('app.color.permission_blocked') : this.storedSecondaryTextColor)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    if (this.row.exportState !== 'saving' && this.row.exportState !== 'failed') {
+      Text(this.buildCompletedMetaText())
+        .width('100%')
+        .fontSize(12)
+        .lineHeight(18)
+        .fontColor(this.storedSecondaryTextColor)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
   }
 
   @Builder
@@ -542,6 +555,7 @@ export struct BrowserDownloadManagementRow {
     .height(22)
     .hitTestBehavior(HitTestMode.None)
     .focusable(false)
+    .visibility(canSelectDownloadTask(this.row.status, this.row.exportState) ? Visibility.Visible : Visibility.None)
   }
 
   private resolveInteractiveCardBackgroundColor(): ResourceColor {
@@ -611,13 +625,11 @@ export struct BrowserDownloadManagementRow {
   private buildContextMenu() {
     Menu() {
       ForEach(this.row.menuActions, (menuAction: DownloadManagementRowMenuActionView) => {
-        if (menuAction.action !== 'open_location') {
-          MenuItem({ content: menuAction.label })
-            .onClick((): void => {
-              this.contextMenuVisible = false;
-              this.onAction(this.row.guid, menuAction.action);
-            })
-        }
+        MenuItem({ content: menuAction.label })
+          .onClick((): void => {
+            this.contextMenuVisible = false;
+            this.onAction(this.row.guid, menuAction.action);
+          })
       }, (menuAction: DownloadManagementRowMenuActionView): string => {
         return `${menuAction.action}:${menuAction.label}`;
       })

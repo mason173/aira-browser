@@ -14,13 +14,16 @@ import {
   DownloadPolicyService,
   DownloadSavePolicy
 } from './DownloadPolicyService';
-import { resolveCustomDownloadDirectory } from './DownloadLocationDirectoryService';
+import { DownloadDirectTargetService } from './DownloadDirectTargetService';
+import { DownloadLocationDirectoryService, resolveCustomDownloadDirectory } from './DownloadLocationDirectoryService';
 
 export type DownloadTargetStorageMode =
+  'direct_folder' |
   'app_temp_then_export' |
   'session_temp_only';
 
 export type DownloadCompletionExportPolicy =
+  'publish_in_folder' |
   'prompt_after_completion' |
   'keep_temp_only';
 
@@ -33,6 +36,8 @@ export type DownloadTargetPlanReason =
 export interface DownloadTargetPlan {
   fileName: string;
   tempFilePath: string;
+  requestedFolderUri?: string;
+  directFolderUri?: string;
   partialFilePath: string;
   tempDisplayPath: string;
   initialDisplayPath: string;
@@ -63,7 +68,7 @@ export class DownloadTargetResolutionService {
     this.downloadPolicyService = downloadPolicyService;
   }
 
-  async resolveTargetPlan(request: DownloadV2CapturedRequest): Promise<DownloadTargetPlan | undefined> {
+  async resolveTargetPlan(request: DownloadV2CapturedRequest, allowDirect: boolean = false): Promise<DownloadTargetPlan | undefined> {
     const savePolicy = this.downloadPolicyService.resolveSavePolicy({
       windowId: request.boundary.windowId,
       profileId: request.boundary.profileId,
@@ -72,11 +77,44 @@ export class DownloadTargetResolutionService {
       sourcePageUrl: request.boundary.sourcePageUrl
     });
     const sanitizedFileName = this.fileResolutionService.sanitizeFileName(request.suggestedFileName);
-    const temporaryTarget = await this.fileResolutionService.resolveTemporaryTarget(sanitizedFileName);
-    if (temporaryTarget === undefined) {
-      return undefined;
+    const regular = !savePolicy.isPrivateSession && request.boundary.privacyMode !== 'private' &&
+      request.boundary.dataScope !== 'session_ephemeral';
+    const custom = regular ? resolveCustomDownloadDirectory(savePolicy.settings) : undefined;
+    if (custom !== undefined) {
+      new DownloadLocationDirectoryService().retainTaskFolder(request.guid, custom.uri);
     }
-    return this.buildTargetPlan(sanitizedFileName, temporaryTarget, savePolicy);
+    if (allowDirect && regular) {
+      const direct = await new DownloadDirectTargetService().prepare(this.fileResolutionService, sanitizedFileName, custom);
+      if (direct !== undefined) {
+        return {
+          fileName: sanitizedFileName,
+          requestedFolderUri: custom?.uri ?? '',
+          directFolderUri: direct.folderUri,
+          tempFilePath: direct.path,
+          partialFilePath: direct.path,
+          tempDisplayPath: direct.displayPath,
+          initialDisplayPath: direct.displayPath,
+          storageMode: 'direct_folder',
+          completionExportPolicy: 'publish_in_folder',
+          conflictAction: 'use_original',
+          reason: this.resolvePlanReason(savePolicy),
+          isPrivateSession: false
+        };
+      }
+    }
+    let plan: DownloadTargetPlan | undefined = undefined;
+    try {
+      const temporaryTarget = await this.fileResolutionService.resolveTemporaryTarget(sanitizedFileName);
+      if (temporaryTarget !== undefined) {
+        plan = this.buildTargetPlan(sanitizedFileName, temporaryTarget, savePolicy);
+        plan.requestedFolderUri = regular ? custom?.uri ?? '' : undefined;
+      }
+      return plan;
+    } finally {
+      if (plan === undefined && custom !== undefined) {
+        new DownloadLocationDirectoryService().finishTaskFolder(request.guid);
+      }
+    }
   }
 
   resolveCompletionTargetPolicy(

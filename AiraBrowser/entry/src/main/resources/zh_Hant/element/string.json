@@ -9357,6 +9357,10 @@
       "value": "無法產生 QR 碼。你仍可複製連結或使用系統分享。"
     },
     {
+      "name": "web_page_share_auto_copied",
+      "value": "已自動複製網址"
+    },
+    {
       "name": "web_page_share_no_url",
       "value": "目前沒有可分享的網址。"
     },
@@ -9567,6 +9571,14 @@
     {
       "name": "bottom_panel_action_settings_subtitle",
       "value": "偏好"
+    },
+    {
+      "name": "bottom_panel_action_exit_browser",
+      "value": "退出瀏覽器"
+    },
+    {
+      "name": "bottom_panel_exit_browser_failed",
+      "value": "無法關閉瀏覽器，請重試。"
     },
     {
       "name": "bottom_panel_action_app_proxy_settings",
@@ -9827,6 +9839,10 @@
     {
       "name": "bottom_panel_release_settings",
       "value": "鬆手開啟設定"
+    },
+    {
+      "name": "bottom_panel_release_exit_browser",
+      "value": "鬆手退出瀏覽器"
     },
     {
       "name": "bottom_panel_release_app_proxy_settings",
@@ -20889,6 +20905,18 @@
       "value": "下載任務會從 Aira 中刪除，對應檔案將移入系統回收站。\n\n%1$s"
     },
     {
+      "name": "download_delete_local_file_message",
+      "value": "將刪除下載任務和本機暫存檔。暫存檔會被永久刪除，無法從回收站還原。\n\n%1$s"
+    },
+    {
+      "name": "download_delete_local_task_message",
+      "value": "刪除任務後，將無法再透過此記錄開啟檔案或重試儲存。\n\n%1$s"
+    },
+    {
+      "name": "download_deleted_local_file",
+      "value": "已刪除下載任務和本機暫存檔。"
+    },
+    {
       "name": "download_delete_task_message",
       "value": "只刪除 Aira 中的下載任務，對應檔案會保留。\n\n%1$s"
     },
@@ -20898,7 +20926,7 @@
     },
     {
       "name": "download_delete_selected_message",
-      "value": "確定刪除選中的 %1$d 項下載嗎？\n\n“僅刪除任務”會讓檔案保留在裝置上；“刪除任務和檔案”會把檔案移入系統回收站。"
+      "value": "確定刪除選中的 %1$d 項下載嗎？\n\n「僅刪除任務」會保留檔案。選擇「刪除任務和檔案」時，已儲存到系統的檔案將移入回收站，暫存檔將永久刪除。"
     },
     {
       "name": "download_deleted_records",
@@ -20969,6 +20997,26 @@
       "value": "下載完成：%1$s。"
     },
     {
+      "name": "download_export_saving",
+      "value": "正在儲存至系統目錄"
+    },
+    {
+      "name": "download_export_failed_short",
+      "value": "儲存失敗"
+    },
+    {
+      "name": "download_export_retry",
+      "value": "重試儲存"
+    },
+    {
+      "name": "download_export_local_only",
+      "value": "僅儲存在應用程式內"
+    },
+    {
+      "name": "download_export_retry_message",
+      "value": "儲存失敗，請重試儲存 %1$s。"
+    },
+    {
       "name": "download_export_failed",
       "value": "下載完成，但自動匯出到系統下載目錄失敗。檔案仍儲存在 Aira 臨時下載目錄：%1$s。"
     },
@@ -20990,7 +21038,7 @@
     },
     {
       "name": "download_response_size_mismatch",
-      "value": "下載回應與原檔案大小不一致，請從原頁面重新下載。"
+      "value": "檔案大小異常，下載可能不完整，請重新下載。"
     },
     {
       "name": "download_connection_lost",

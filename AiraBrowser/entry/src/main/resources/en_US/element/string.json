@@ -9357,6 +9357,10 @@
       "value": "Couldn’t generate a QR code. You can still copy the link or use system share."
     },
     {
+      "name": "web_page_share_auto_copied",
+      "value": "Link copied automatically"
+    },
+    {
       "name": "web_page_share_no_url",
       "value": "There’s no webpage address to share."
     },
@@ -9567,6 +9571,14 @@
     {
       "name": "bottom_panel_action_settings_subtitle",
       "value": "Preferences"
+    },
+    {
+      "name": "bottom_panel_action_exit_browser",
+      "value": "Exit Browser"
+    },
+    {
+      "name": "bottom_panel_exit_browser_failed",
+      "value": "Couldn’t close the browser. Try again."
     },
     {
       "name": "bottom_panel_action_app_proxy_settings",
@@ -9827,6 +9839,10 @@
     {
       "name": "bottom_panel_release_settings",
       "value": "Release to open settings"
+    },
+    {
+      "name": "bottom_panel_release_exit_browser",
+      "value": "Release to exit the browser"
     },
     {
       "name": "bottom_panel_release_app_proxy_settings",
@@ -20889,6 +20905,18 @@
       "value": "The download task will be removed from Aira, and the file will move to the system recycle bin.\n\n%1$s"
     },
     {
+      "name": "download_delete_local_file_message",
+      "value": "This removes the download task and permanently deletes the temporary file. You cannot recover it from the recycle bin.\n\n%1$s"
+    },
+    {
+      "name": "download_delete_local_task_message",
+      "value": "After deleting the task, you can no longer use this record to open the file or retry saving it.\n\n%1$s"
+    },
+    {
+      "name": "download_deleted_local_file",
+      "value": "Download task and temporary file deleted."
+    },
+    {
       "name": "download_delete_task_message",
       "value": "Only the Aira download task is deleted. The file stays on the device.\n\n%1$s"
     },
@@ -20898,7 +20926,7 @@
     },
     {
       "name": "download_delete_selected_message",
-      "value": "Delete %1$d selected downloads?\n\n\"Delete the task only\" keeps the file on the device. \"Delete the task and the file\" moves the file to the recycle bin."
+      "value": "Delete %1$d selected downloads?\n\n“Delete the task only” keeps the files. “Delete the task and the file” moves saved files to the recycle bin and permanently deletes temporary files."
     },
     {
       "name": "download_deleted_records",
@@ -20969,6 +20997,26 @@
       "value": "Download complete: %1$s."
     },
     {
+      "name": "download_export_saving",
+      "value": "Saving to system folder"
+    },
+    {
+      "name": "download_export_failed_short",
+      "value": "Save failed"
+    },
+    {
+      "name": "download_export_retry",
+      "value": "Retry save"
+    },
+    {
+      "name": "download_export_local_only",
+      "value": "Saved in Aira only"
+    },
+    {
+      "name": "download_export_retry_message",
+      "value": "Could not save %1$s. Try saving again."
+    },
+    {
       "name": "download_export_failed",
       "value": "Download complete, but saving to the system downloads folder failed. The file remains in Aira's temporary download folder: %1$s."
     },
@@ -20990,7 +21038,7 @@
     },
     {
       "name": "download_response_size_mismatch",
-      "value": "The download response does not match the original file size. Download it again from the original page."
+      "value": "The file size is unexpected. The download may be incomplete. Please download it again."
     },
     {
       "name": "download_connection_lost",

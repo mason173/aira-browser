@@ -45,10 +45,12 @@ import {
   DownloadRuntimeDiagnosticRecorder
 } from '../../common/models/RuntimeDiagnosticModels';
 import {
+  DownloadExportTargetHandler,
   DownloadFileResolutionAdapter,
   DownloadFileResolutionService,
   DownloadPersistResult
 } from '../download/DownloadFileResolutionService';
+import { DownloadDirectTargetService } from '../download/DownloadDirectTargetService';
 import { DownloadFileNameService } from '../download/DownloadFileNameService';
 import { DownloadPolicyService } from '../download/DownloadPolicyService';
 import {
@@ -65,7 +67,10 @@ import {
 import { DownloadTriggerDiagnosticsService } from '../download/DownloadTriggerDiagnosticsService';
 import { ActivityTracker } from '../activity/ActivityTracker';
 import { DownloadTaskBoundary } from '../../domain/download/DownloadTypes';
-import { resolveCustomDownloadDirectory } from '../download/DownloadLocationDirectoryService';
+import {
+  buildDownloadDirectoryLocationLabel, DownloadCustomDirectory, DownloadLocationDirectoryService,
+  resolveCustomDownloadDirectory
+} from '../download/DownloadLocationDirectoryService';
 import { DownloadV2SystemNotificationService } from './DownloadV2SystemNotificationService';
 
 const DOWNLOAD_V2_SERVICE_DOMAIN = 0x0000;
@@ -123,7 +128,8 @@ export class DownloadV2Service {
   private downloadTargetResolutionService: DownloadTargetResolutionService;
   private systemNotificationService?: DownloadV2SystemNotificationService;
   private callbacks: DownloadV2ServiceCallbacks = {};
-  private completedPersistenceGuids: Record<string, boolean | undefined> = {};
+  private readonly exportsInFlight: Map<string, Promise<boolean>> = new Map<string, Promise<boolean>>();
+  private readonly directoryService: DownloadLocationDirectoryService = new DownloadLocationDirectoryService();
   private expectedStatusByGuid: Record<string, DownloadV2Status | undefined> = {};
   private expectedStatusDeadlineByGuid: Record<string, number | undefined> = {};
   private previousStatusByGuid: Record<string, DownloadV2Status | undefined> = {};
@@ -191,6 +197,27 @@ export class DownloadV2Service {
     this.downloadNetworkPolicyService.startMonitoring((_snapshot: DownloadNetworkSnapshot): void => {
       void this.scheduleNextQueuedDownloads('network_changed');
     });
+    // Resume local commits only. Never turn recovery into another HTTP request.
+    const restoredFolders = new Set<string>();
+    for (const task of this.engine.listTasks()) {
+      const requested = task.persistence.requestedFolderUri;
+      if (requested && task.privacyMode !== 'private' && task.dataScope !== 'session_ephemeral' &&
+        !task.persistence.finalFileUri && task.status !== 'canceled' && task.status !== 'removed') {
+        const policy = this.downloadPolicyService.resolveSavePolicy(this.buildSaveBoundary(task));
+        const current = resolveCustomDownloadDirectory(policy.settings);
+        this.directoryService.retainTaskFolder(task.guid, requested, current?.uri !== requested);
+      }
+      const folder = task.persistence.directFolderUri;
+      if (folder && isDownloadV2ActiveStatus(task.status) && !restoredFolders.has(folder)) {
+        await new DownloadDirectTargetService().restoreAccess(this.fileResolutionService, folder);
+        restoredFolders.add(folder);
+      }
+      if (task.status === 'completed' && task.persistence.exportState === 'saving' &&
+        task.privacyMode !== 'private' && task.dataScope !== 'session_ephemeral') {
+        this.systemNotificationService?.handleTaskChanged(task, 'completed');
+        void this.finalizeCompletedTask(task.guid, true);
+      }
+    }
     await this.reconnectPersistedActiveTasks();
   }
 
@@ -546,88 +573,8 @@ export class DownloadV2Service {
     return this.engine.findTask(guid);
   }
 
-  async exportCompletedTaskToSystemDownloads(guid: string): Promise<boolean> {
-    const task = this.engine.findTask(guid);
-    if (task === undefined || task.status !== 'completed') {
-      return false;
-    }
-    if ((task.persistence.finalFileUri?.trim().length ?? 0) > 0) {
-      return true;
-    }
-    const localPath = task.persistence.tempFilePath?.trim() ?? '';
-    if (localPath.length <= 0) {
-      return false;
-    }
-    const persisted = await this.persistFinishedDownload(localPath, task.suggestedFileName, {
-      windowId: task.windowId,
-      profileId: task.profileId,
-      privacyMode: task.privacyMode,
-      dataScope: task.dataScope,
-      sourcePageUrl: task.request.sourcePageUrl
-    });
-    if (persisted === undefined || !persisted.isExported || (persisted.finalFileUri?.trim().length ?? 0) <= 0) {
-      if (persisted !== undefined) {
-        this.persistCompletionLocalDisplayPath(task, persisted.finalDisplayPath);
-        await this.repository.flushPersistence();
-      }
-      return false;
-    }
-    const finalFileUri = persisted.finalFileUri ?? '';
-    this.engine.synchronizeTask(guid, {
-      persistence: {
-        tempFilePath: task.persistence.tempFilePath,
-        finalFileUri: finalFileUri,
-        finalDisplayPath: persisted.finalDisplayPath,
-        partialFilePath: task.persistence.partialFilePath,
-        finalFilePath: task.persistence.finalFilePath,
-        writtenBytes: task.persistence.writtenBytes,
-        expectedTotalBytes: task.persistence.expectedTotalBytes,
-        etag: task.persistence.etag,
-        lastModified: task.persistence.lastModified,
-        acceptRanges: task.persistence.acceptRanges,
-        contentRange: task.persistence.contentRange,
-        validatorCapturedAt: task.persistence.validatorCapturedAt,
-        downloadDriver: task.persistence.downloadDriver,
-        resumeMode: task.persistence.resumeMode,
-        needsFullRestart: task.persistence.needsFullRestart,
-        restartReason: task.persistence.restartReason,
-        segmentPlan: task.persistence.segmentPlan
-      }
-    });
-    await this.repository.flushPersistence();
-    const cleanupSucceeded = await this.cleanupLocalTempFile(
-      localPath,
-      task.guid,
-      task.suggestedFileName,
-      'manual_export'
-    );
-    if (cleanupSucceeded) {
-      const refreshedTask = this.engine.findTask(guid) ?? task;
-      this.engine.synchronizeTask(guid, {
-        persistence: {
-          tempFilePath: undefined,
-          finalFileUri: finalFileUri,
-          finalDisplayPath: persisted.finalDisplayPath,
-          partialFilePath: undefined,
-          finalFilePath: refreshedTask.persistence.finalFilePath,
-          writtenBytes: refreshedTask.persistence.writtenBytes,
-          expectedTotalBytes: refreshedTask.persistence.expectedTotalBytes,
-          etag: refreshedTask.persistence.etag,
-          lastModified: refreshedTask.persistence.lastModified,
-          acceptRanges: refreshedTask.persistence.acceptRanges,
-          contentRange: refreshedTask.persistence.contentRange,
-          validatorCapturedAt: refreshedTask.persistence.validatorCapturedAt,
-          downloadDriver: refreshedTask.persistence.downloadDriver,
-          resumeMode: refreshedTask.persistence.resumeMode,
-          needsFullRestart: refreshedTask.persistence.needsFullRestart,
-          restartReason: refreshedTask.persistence.restartReason,
-          segmentPlan: refreshedTask.persistence.segmentPlan
-        }
-      });
-      await this.repository.flushPersistence();
-    }
-    this.callbacks.onInfo?.(this.buildSavedLocationMessage('saved', task.suggestedFileName, persisted));
-    return true;
+  exportCompletedTaskToSystemDownloads(guid: string): Promise<boolean> {
+    return this.finalizeCompletedTask(guid, false, true);
   }
 
   syncActiveSnapshots(snapshots: PlatformDownloadSnapshot[]): boolean {
@@ -644,13 +591,20 @@ export class DownloadV2Service {
     return changed;
   }
 
-  removeTaskRecord(guid: string): boolean {
+  removeTaskRecord(guid: string, closingPrivateSession: boolean = false): boolean {
+    const task = this.engine.findTask(guid);
+    const isSessionCleanup = closingPrivateSession && task?.privacyMode === 'private' &&
+      task.dataScope === 'session_ephemeral';
+    if (!isSessionCleanup && (task?.persistence.exportState === 'saving' || this.exportsInFlight.has(guid))) {
+      return false;
+    }
     return this.engine.removeTaskRecord(guid);
   }
 
   async deleteCompletedFileAndRemoveTaskRecord(guid: string): Promise<DownloadV2CompletedFileRemovalResult> {
     const task = this.engine.findTask(guid);
-    if (task === undefined || task.status !== 'completed') {
+    if (task === undefined || task.status !== 'completed' ||
+      task.persistence.exportState === 'saving' || this.exportsInFlight.has(guid)) {
       return {
         recordRemoved: false,
         fileStatus: 'not_found'
@@ -658,14 +612,30 @@ export class DownloadV2Service {
     }
     let deletedAnyFile = false;
     try {
-      const finalFileUri = task.persistence.finalFileUri?.trim() ?? '';
+      const files = task.persistence;
+      const direct = files.directFolderUri;
+      const tempFilePath = files.tempFilePath?.trim() ?? '';
+      let finalFileUri = files.finalFileUri?.trim() ?? '';
+      if (direct && files.exportTargetUri && !finalFileUri) {
+        await new DownloadDirectTargetService().restoreAccess(this.fileResolutionService, direct);
+        const recovered = await this.recoverWrittenTarget(files, tempFilePath, this.expectedDownloadBytes(task));
+        finalFileUri = recovered?.finalFileUri ?? '';
+      }
       if (finalFileUri.length > 0) {
+        if (!direct) {
+          await new DownloadDirectTargetService().restoreAccess(this.fileResolutionService,
+            finalFileUri.slice(0, finalFileUri.lastIndexOf('/')));
+        }
         const publicDeleteResult = await this.fileResolutionService.movePublicDocumentToTrash(finalFileUri);
         deletedAnyFile = publicDeleteResult === 'deleted';
       }
-      const tempFilePath = task.persistence.tempFilePath?.trim() ?? '';
-      if (tempFilePath.length > 0) {
-        const localDeleteResult = await this.fileResolutionService.deleteLocalPath(tempFilePath);
+      if (tempFilePath.length > 0 && !(direct && finalFileUri)) {
+        const localDeleteResult = direct === undefined ? await this.fileResolutionService.deleteLocalPath(tempFilePath) :
+          await new DownloadDirectTargetService().removePart(this.fileResolutionService, direct, tempFilePath);
+        if (direct && files.exportTargetUri && localDeleteResult === 'missing') {
+          // The rename may have committed, but the recorded URI could not be verified.
+          return { recordRemoved: false, fileStatus: 'failed' };
+        }
         if (localDeleteResult === 'deleted') {
           deletedAnyFile = true;
         }
@@ -849,7 +819,10 @@ export class DownloadV2Service {
     if (!canceled && !this.canRemoveTaskLocally(latestTask)) {
       return false;
     }
-    await this.cleanupLocalTempFile(latestTask.persistence.tempFilePath, latestTask.guid, latestTask.suggestedFileName, 'remove');
+    if (!await this.cleanupLocalTempFile(latestTask.persistence.tempFilePath, latestTask.guid,
+      latestTask.suggestedFileName, 'remove', latestTask.persistence.directFolderUri)) {
+      return false;
+    }
     const removed = this.engine.removeTaskRecord(guid);
     await this.repository.flushPersistence();
     return removed;
@@ -1006,7 +979,17 @@ export class DownloadV2Service {
       queuedTask.guid,
       queuedTask.status
     );
-    const targetPlan = await this.downloadTargetResolutionService.resolveTargetPlan(requestToCreate);
+    const downloadDriver = this.resolveInitialDownloadDriver(requestToCreate);
+    // ArkWeb accepts an authorized path without replaying the page's request.
+    // The native downloader also owns resume metadata and HLS parts, kept in the sandbox.
+    const direct = downloadDriver === 'arkweb' && requestToCreate.platformSnapshot !== undefined &&
+      /^https?:\/\//i.test(requestToCreate.url) && !this.isHlsCapturedRequest(requestToCreate);
+    const targetPlan = await this.downloadTargetResolutionService.resolveTargetPlan(requestToCreate, direct);
+    const afterSelection = this.engine.findTask(queuedTask.guid);
+    if (afterSelection === undefined || afterSelection.status === 'canceled' || afterSelection.status === 'removed') {
+      this.directoryService.finishTaskFolder(queuedTask.guid);
+      return undefined;
+    }
     if (targetPlan === undefined) {
       hilog.error(
         DOWNLOAD_V2_SERVICE_DOMAIN,
@@ -1037,12 +1020,13 @@ export class DownloadV2Service {
       targetPlan.completionExportPolicy
     );
     const sourceSnapshot = requestToCreate.platformSnapshot;
-    const downloadDriver = this.resolveInitialDownloadDriver(requestToCreate);
     this.downloadTriggerDiagnosticsService.recordDriverSelection(requestToCreate, downloadDriver);
     const preparedTask = this.engine.synchronizeTask(queuedTask.guid, {
       resolvedFileName: targetPlan.fileName,
       persistence: {
         tempFilePath: targetPlan.tempFilePath,
+        requestedFolderUri: targetPlan.requestedFolderUri,
+        directFolderUri: targetPlan.directFolderUri,
         finalFileUri: queuedTask.persistence.finalFileUri,
         finalDisplayPath: targetPlan.initialDisplayPath,
         partialFilePath: targetPlan.partialFilePath,
@@ -1400,27 +1384,8 @@ export class DownloadV2Service {
     reason: 'concurrency_limit' | 'waiting_wifi' | 'offline_network' | 'network_unknown' | 'not_startable' | 'start_now'
   ): void {
     const restartReason = this.resolveQueuedRestartReason(reason);
-    this.engine.synchronizeTask(task.guid, {
-      persistence: {
-        tempFilePath: task.persistence.tempFilePath,
-        finalFileUri: task.persistence.finalFileUri,
-        finalDisplayPath: task.persistence.finalDisplayPath,
-        partialFilePath: task.persistence.partialFilePath,
-        finalFilePath: task.persistence.finalFilePath,
-        writtenBytes: task.persistence.writtenBytes,
-        expectedTotalBytes: task.persistence.expectedTotalBytes,
-        etag: task.persistence.etag,
-        lastModified: task.persistence.lastModified,
-        acceptRanges: task.persistence.acceptRanges,
-        contentRange: task.persistence.contentRange,
-        validatorCapturedAt: task.persistence.validatorCapturedAt,
-        downloadDriver: task.persistence.downloadDriver,
-        resumeMode: task.persistence.resumeMode,
-        needsFullRestart: task.persistence.needsFullRestart,
-        restartReason: restartReason,
-        segmentPlan: task.persistence.segmentPlan
-      }
-    });
+    task.persistence.restartReason = restartReason;
+    this.engine.synchronizeTask(task.guid, { persistence: task.persistence });
   }
 
   private resolveQueuedRestartReason(
@@ -1530,6 +1495,11 @@ export class DownloadV2Service {
     if (currentTask === undefined) {
       return false;
     }
+    // Late snapshots must not put an already published task back into saving,
+    // restore the old temporary path, or dispatch a second export.
+    if (currentTask.status === 'completed') {
+      return true;
+    }
     // Once compatibility recovery has replaced the transport, a late callback from the
     // interrupted ArkWeb item must not fail or cancel its replacement.
     if (currentTask.persistence.downloadDriver === 'libcurl' && event.snapshot.downloadDriver === 'arkweb') {
@@ -1538,41 +1508,6 @@ export class DownloadV2Service {
     if (currentTask.persistence.resumeMode === 'queued_live_resume' &&
       (this.isPausedState(event.snapshot.state) || this.isPausingState(event.snapshot.state))) {
       return true;
-    }
-    const expectedTotalBytes = currentTask.persistence.expectedTotalBytes ?? 0;
-    if (expectedTotalBytes > 0 && this.isCompletedState(event.snapshot.state) &&
-      event.snapshot.receivedBytes !== expectedTotalBytes) {
-      // A CDN can return a 200 HTML challenge with the original attachment filename.
-      // Compatibility recovery must still produce the file the user started downloading.
-      hilog.warn(DOWNLOAD_V2_SERVICE_DOMAIN, DOWNLOAD_V2_SERVICE_TAG,
-        'reject incomplete replacement guid=%{public}s expected=%{public}d received=%{public}d',
-        currentTask.guid, expectedTotalBytes, event.snapshot.receivedBytes);
-      event = {
-        type: 'failed',
-        snapshot: {
-          guid: event.snapshot.guid,
-          url: event.snapshot.url,
-          originalUrl: event.snapshot.originalUrl,
-          suggestedFileName: event.snapshot.suggestedFileName,
-          totalBytes: event.snapshot.totalBytes,
-          receivedBytes: event.snapshot.receivedBytes,
-          currentSpeed: event.snapshot.currentSpeed,
-          mimeType: event.snapshot.mimeType,
-          method: event.snapshot.method,
-          userAgent: event.snapshot.userAgent,
-          referer: event.snapshot.referer,
-          contentDisposition: event.snapshot.contentDisposition,
-          headers: event.snapshot.headers,
-          hlsSegmentConcurrency: event.snapshot.hlsSegmentConcurrency,
-          platformTaskId: event.snapshot.platformTaskId,
-          platformTaskToken: event.snapshot.platformTaskToken,
-          downloadDriver: event.snapshot.downloadDriver,
-          privacyMode: event.snapshot.privacyMode,
-          state: 'FAILED',
-          lastErrorCode: 18,
-          errorMessage: resolveAppResourceText($r('app.string.download_response_size_mismatch'))
-        }
-      };
     }
     if (this.shouldSuppressStaleControlEcho(currentTask, event.snapshot.state)) {
       return true;
@@ -1586,22 +1521,28 @@ export class DownloadV2Service {
       mimeType: event.snapshot.mimeType ?? nextRequest.mimeType,
       contentDisposition: event.snapshot.contentDisposition ?? nextRequest.contentDisposition
     });
+    let eventName = this.resolveEngineEvent(currentTask.status, event);
+    const finished = eventName === 'finish';
+    const mismatch = finished && this.hasDownloadSizeMismatch(currentTask, event.snapshot);
+    if (mismatch) {
+      eventName = 'fail';
+    }
     const nextRuntime: Partial<DownloadV2RuntimeSnapshot> = {
       platformTaskId: event.snapshot.platformTaskId ?? currentTask.runtime.platformTaskId,
       platformTaskToken: event.snapshot.platformTaskToken ?? currentTask.runtime.platformTaskToken,
-      resumeCapability: this.resolveResumeCapability(event.snapshot.state)
+      resumeCapability: mismatch ? 'retry_only' : this.resolveResumeCapability(event.snapshot.state)
     };
     const nextProgress: Partial<DownloadV2ProgressSnapshot> = {
       totalBytes: event.snapshot.downloadDriver === 'libcurl' ? Math.max(0, event.snapshot.totalBytes)
         : event.snapshot.totalBytes > 0 ? event.snapshot.totalBytes : currentTask.progress.totalBytes,
-      receivedBytes: event.snapshot.downloadDriver === 'libcurl' ? Math.max(0, event.snapshot.receivedBytes)
+      receivedBytes: finished || event.snapshot.downloadDriver === 'libcurl' ? Math.max(0, event.snapshot.receivedBytes)
         : Math.max(currentTask.progress.receivedBytes, event.snapshot.receivedBytes),
       speedBytesPerSecond: event.snapshot.currentSpeed,
       progressFraction: event.snapshot.progressFraction ?? -1,
       estimatedTotalBytes: event.snapshot.estimatedTotalBytes ?? 0
     };
-    const nextFailure = this.buildFailureFromPlatformEvent(event, currentTask.failure);
-    const eventName = this.resolveEngineEvent(currentTask.status, event);
+    const nextFailure = mismatch ? this.incompleteDownloadFailure() :
+      this.buildFailureFromPlatformEvent(event, currentTask.failure);
     const isPausing = this.isPausingState(event.snapshot.state);
     hilog.info(
       DOWNLOAD_V2_SERVICE_DOMAIN,
@@ -1622,6 +1563,12 @@ export class DownloadV2Service {
       return isPausing;
     }
     const nextPersistence = this.mergePersistenceSnapshot(currentTask, event.snapshot, nextProgress);
+    if (eventName === 'finish') {
+      if (nextPersistence.directFolderUri !== undefined) {
+        new DownloadDirectTargetService().adoptWebCacheFallback(nextPersistence, event.snapshot.completedPath);
+      }
+      nextPersistence.exportState = (nextPersistence.finalFileUri?.trim().length ?? 0) > 0 ? 'saved' : 'saving';
+    }
     if (eventName === 'start' || eventName === 'resume') {
       nextPersistence.restartReason = undefined;
       nextPersistence.needsFullRestart = false;
@@ -1659,6 +1606,31 @@ export class DownloadV2Service {
     return true;
   }
 
+  private hasDownloadSizeMismatch(task: DownloadV2TaskEntity, snapshot: PlatformDownloadSnapshot): boolean {
+    // A compatibility retry must produce the original attachment, even on HTTP 200.
+    const original = task.persistence.expectedTotalBytes ?? 0;
+    const received = snapshot.receivedBytes;
+    if (original > 0 && received !== original) {
+      return true;
+    }
+    // ArkWeb may revise the total to the short result in its final callback.
+    // Native restarts and HLS can legitimately change their previous totals.
+    const arkWeb = (snapshot.downloadDriver ?? task.persistence.downloadDriver) === 'arkweb';
+    const previous = arkWeb ? task.progress.totalBytes : 0;
+    const total = snapshot.totalBytes;
+    return (previous > 0 && total > 0 && previous !== total) ||
+      (received > 0 && ((total > 0 && received !== total) || (previous > 0 && received !== previous)));
+  }
+
+  private incompleteDownloadFailure(): DownloadV2Failure {
+    return {
+      code: 'file_system',
+      sourceCode: 18,
+      message: resolveAppResourceText($r('app.string.download_response_size_mismatch')),
+      retriable: true
+    };
+  }
+
   private mergePersistenceSnapshot(
     currentTask: DownloadV2TaskEntity,
     snapshot: PlatformDownloadSnapshot,
@@ -1667,6 +1639,8 @@ export class DownloadV2Service {
     const receivedBytes = progress?.receivedBytes ?? currentTask.progress.receivedBytes;
     return {
       tempFilePath: currentTask.persistence.tempFilePath,
+      requestedFolderUri: currentTask.persistence.requestedFolderUri,
+      directFolderUri: currentTask.persistence.directFolderUri,
       finalFileUri: currentTask.persistence.finalFileUri,
       finalDisplayPath: currentTask.persistence.finalDisplayPath,
       partialFilePath: currentTask.persistence.partialFilePath ?? currentTask.persistence.tempFilePath,
@@ -1809,9 +1783,7 @@ export class DownloadV2Service {
     const shouldFinalizeCompletion = task.status === 'completed' && previousStatus !== 'completed' &&
       (event.type === 'finished' || this.isCompletedState(event.snapshot.state));
     if (shouldFinalizeCompletion) {
-      await this.finalizeCompletedTask(task.guid, task.suggestedFileName, silent);
-    } else if (task.status !== 'completed') {
-      this.completedPersistenceGuids[task.guid] = undefined;
+      await this.finalizeCompletedTask(task.guid, silent);
     }
     if (!silent && task.status === 'failed') {
       this.callbacks.onError?.(task.failure.message.length > 0
@@ -1841,11 +1813,23 @@ export class DownloadV2Service {
     const previousPath = current.persistence.tempFilePath ?? '';
     // ArkWeb may have parallel, sparse received slices. Its byte count is not a safe
     // contiguous resume offset, so start a separate file and let libcurl own validators.
-    const targetPath = `${previousPath}.http1`;
+    let targetPath = `${previousPath}.http1`;
+    if (current.persistence.directFolderUri !== undefined) {
+      const temporary = await this.fileResolutionService.resolveTemporaryTarget(current.suggestedFileName);
+      if (temporary === undefined || this.engine.findTask(task.guid)?.status !== 'failed') {
+        return;
+      }
+      if (!await this.cleanupLocalTempFile(previousPath, current.guid, current.suggestedFileName, 'retry',
+        current.persistence.directFolderUri) || this.engine.findTask(task.guid)?.status !== 'failed') {
+        return;
+      }
+      targetPath = temporary.targetPath;
+    }
     const queued = this.engine.dispatch(current.guid, 'retry', {
       progress: { receivedBytes: 0, speedBytesPerSecond: 0 },
       persistence: {
         tempFilePath: targetPath,
+        requestedFolderUri: current.persistence.requestedFolderUri,
         partialFilePath: targetPath,
         writtenBytes: 0,
         expectedTotalBytes: current.progress.totalBytes,
@@ -1865,159 +1849,270 @@ export class DownloadV2Service {
       current.guid, current.progress.receivedBytes, current.progress.totalBytes);
     // The owner change above makes this a single attempt and suppresses stale ArkWeb
     // callbacks, including ones emitted synchronously by cancel during the handoff.
-    await this.cleanupLocalTempFile(previousPath, current.guid, current.suggestedFileName, 'retry');
+    if (current.persistence.directFolderUri === undefined) {
+      await this.cleanupLocalTempFile(previousPath, current.guid, current.suggestedFileName, 'retry');
+    }
     await this.cleanupLocalTempFile(targetPath, current.guid, current.suggestedFileName, 'retry');
     await this.repository.flushPersistence();
     await this.startPreparedTaskFromRequest(this.buildCapturedRequestFromTask(queued), queued, 'arkweb_network_fallback');
     await this.repository.flushPersistence();
   }
 
-  private async finalizeCompletedTask(guid: string, suggestedFileName: string, silent: boolean = false): Promise<void> {
-    const currentTask = this.engine.findTask(guid);
-    if (currentTask === undefined) {
-      return;
+  // One owner for automatic saves, restart recovery and the retry button. Install
+  // the promise before any observer or asynchronous file operation can re-enter.
+  private finalizeCompletedTask(guid: string, silent: boolean, manual: boolean = false): Promise<boolean> {
+    const pending = this.exportsInFlight.get(guid);
+    if (pending !== undefined) {
+      return pending;
     }
-    if (this.completedPersistenceGuids[guid] === true) {
-      this.recordDownloadActivityOnce(guid);
-      return;
+    const job = Promise.resolve().then(() => this.saveCompletedTask(guid, silent, manual))
+      .catch(async (error: Error): Promise<boolean> => {
+        hilog.warn(DOWNLOAD_V2_SERVICE_DOMAIN, DOWNLOAD_V2_SERVICE_TAG,
+          'download save failed guid=%{public}s reason=%{public}s', guid, error.message);
+        const task = this.engine.findTask(guid);
+        if (task?.status === 'completed' && task.persistence.exportState === 'saving') {
+          const files = task.persistence;
+          files.exportState = 'failed';
+          // A known failed copy (including fsync failure) must not be certified
+          // by its length on a retry. A direct move may already own the new name.
+          if (files.directFolderUri === undefined) {
+            this.clearExportTarget(files);
+          }
+          this.engine.synchronizeTask(guid, { persistence: files });
+          if (!silent) {
+            this.callbacks.onError?.(resolveAppResourceText(
+              $r('app.string.download_export_retry_message', task.suggestedFileName)));
+          }
+          try {
+            await this.repository.flushPersistence();
+          } catch (_error) {
+            hilog.warn(DOWNLOAD_V2_SERVICE_DOMAIN, DOWNLOAD_V2_SERVICE_TAG, 'save status flush failed');
+          }
+        }
+        return false;
+      }).finally((): void => {
+        this.exportsInFlight.delete(guid);
+      });
+    this.exportsInFlight.set(guid, job);
+    return job;
+  }
+
+  private clearExportTarget(files: DownloadV2PersistenceSnapshot): void {
+    files.exportTargetUri = undefined;
+    files.exportTargetBytes = undefined;
+    files.exportTargetDisplayPath = undefined;
+  }
+
+  private buildSaveBoundary(task: DownloadV2TaskEntity): DownloadTaskBoundary {
+    return {
+      windowId: task.windowId,
+      profileId: task.profileId,
+      privacyMode: task.privacyMode,
+      dataScope: task.dataScope,
+      sourcePageUrl: task.request.sourcePageUrl
+    };
+  }
+
+  private expectedDownloadBytes(task: DownloadV2TaskEntity): number {
+    // Never use estimatedTotalBytes (HLS) or a progress percentage as evidence.
+    const original = task.persistence.expectedTotalBytes ?? 0;
+    if (original > 0) return original;
+    return task.progress.totalBytes > 0 ? task.progress.totalBytes : Math.max(0, task.progress.receivedBytes);
+  }
+
+  private async saveCompletedTask(guid: string, silent: boolean, manual: boolean): Promise<boolean> {
+    const task = this.engine.findTask(guid);
+    if (task === undefined || task.status !== 'completed') {
+      return false;
     }
-    if ((currentTask.persistence.finalFileUri?.trim().length ?? 0) > 0) {
-      this.completedPersistenceGuids[guid] = true;
-      this.recordDownloadActivityOnce(guid);
-      if (!silent) {
-        this.callbacks.onInfo?.(resolveAppResourceText($r('app.string.download_completed_system', suggestedFileName)));
+    const files = task.persistence;
+    if ((files.finalFileUri?.trim().length ?? 0) > 0) {
+      return true;
+    }
+    const name = task.suggestedFileName;
+    const boundary = this.buildSaveBoundary(task);
+    const policy = this.downloadTargetResolutionService.resolveCompletionTargetPolicy(boundary, name);
+    const keepLocal = !policy.shouldPromptForExport || files.exportState === 'local_only';
+    if (files.exportState !== 'saving') {
+      files.exportState = 'saving';
+      this.engine.synchronizeTask(guid, { persistence: files });
+    }
+    await this.repository.flushPersistence();
+    if (this.engine.findTask(guid)?.persistence.exportState !== 'saving') {
+      return false;
+    }
+    const source = files.tempFilePath?.trim() ?? '';
+    if (source.length === 0) {
+      throw new Error('missing_download_source');
+    }
+    let expectedBytes = this.expectedDownloadBytes(task);
+    const direct = files.directFolderUri;
+    const targetUri = files.exportTargetUri ?? '';
+    const folder = direct ?? targetUri.slice(0, Math.max(0, targetUri.lastIndexOf('/')));
+    if (!keepLocal && folder && (manual || silent || targetUri.length > 0)) {
+      await new DownloadDirectTargetService().restoreAccess(this.fileResolutionService, folder);
+    }
+    // A committed direct move can leave no source path after a restart.
+    let result = keepLocal ? undefined : await this.recoverWrittenTarget(files, source, expectedBytes);
+    if (result === undefined) {
+      const actual = await this.fileResolutionService.getFileSize(source);
+      if (this.engine.findTask(guid)?.persistence.exportState !== 'saving') {
+        return false;
       }
-      return;
-    }
-    this.completedPersistenceGuids[guid] = true;
-    const localPath = currentTask.persistence.tempFilePath?.trim() ?? '';
-    if (localPath.length <= 0) {
-      this.recordDownloadActivityOnce(guid);
-      if (!silent) {
-        this.callbacks.onInfo?.(resolveAppResourceText($r('app.string.download_completed_file', suggestedFileName)));
+      if (actual < 0 && !keepLocal) {
+        throw new Error('unreadable_download_source');
       }
-      return;
+      if (actual <= 0 || (expectedBytes > 0 && actual !== expectedBytes)) {
+        // Retrying export cannot repair a truncated source. Offer download retry instead.
+        files.exportState = undefined;
+        this.clearExportTarget(files);
+        const failure = this.incompleteDownloadFailure();
+        this.engine.synchronizeTask(guid, {
+          status: 'failed', persistence: files, failure: failure, runtime: { resumeCapability: 'retry_only' },
+          progress: { speedBytesPerSecond: 0 }, timing: { failedAt: Date.now() }, clearTimingFields: ['completedAt']
+        });
+        if (!silent) this.callbacks.onError?.(failure.message);
+        await this.repository.flushPersistence();
+        return false;
+      }
+      // Pin the verified size even if the platform supplied neither counter.
+      expectedBytes = actual;
     }
-    const completionPolicy = this.downloadTargetResolutionService.resolveCompletionTargetPolicy({
-      windowId: currentTask.windowId,
-      profileId: currentTask.profileId,
-      privacyMode: currentTask.privacyMode,
-      dataScope: currentTask.dataScope,
-      sourcePageUrl: currentTask.request.sourcePageUrl
-    }, suggestedFileName);
-    if (!completionPolicy.shouldPromptForExport) {
-      this.completedPersistenceGuids[guid] = true;
-      this.recordDownloadActivityOnce(guid);
-      this.persistCompletionLocalDisplayPath(currentTask, completionPolicy.tempDisplayPath);
+    if (keepLocal) {
+      files.exportState = 'local_only';
+      files.finalDisplayPath = policy.tempDisplayPath;
+      this.engine.synchronizeTask(guid, { persistence: files });
       await this.repository.flushPersistence();
-      if (!silent) {
-        this.callbacks.onInfo?.(completionPolicy.completionMessage);
+      if (this.engine.findTask(guid) === undefined) {
+        return false;
       }
-      return;
-    }
-    const persisted = await this.persistFinishedDownload(localPath, suggestedFileName, {
-      windowId: currentTask.windowId,
-      profileId: currentTask.profileId,
-      privacyMode: currentTask.privacyMode,
-      dataScope: currentTask.dataScope,
-      sourcePageUrl: currentTask.request.sourcePageUrl
-    });
-    if (persisted === undefined || !persisted.isExported || (persisted.finalFileUri?.trim().length ?? 0) <= 0) {
-      this.completedPersistenceGuids[guid] = true;
       this.recordDownloadActivityOnce(guid);
-      const fallbackDisplayPath = persisted?.finalDisplayPath ?? completionPolicy.tempDisplayPath;
-      this.persistCompletionLocalDisplayPath(currentTask, fallbackDisplayPath);
-      await this.repository.flushPersistence();
-      if (!silent) {
-        const message = persisted?.status === 'failed'
-          ? resolveAppResourceText($r('app.string.download_export_failed', suggestedFileName))
-          : resolveAppResourceText($r('app.string.download_export_skipped', suggestedFileName));
-        this.callbacks.onInfo?.(message);
+      if (!silent && !manual) {
+        this.callbacks.onInfo?.(policy.completionMessage);
       }
-      return;
+      return false;
+    }
+    const checkpoint: DownloadExportTargetHandler = async (
+      uri: string, display: string, size?: number
+    ): Promise<void> => {
+      if (size !== undefined && size !== expectedBytes) {
+        throw new Error('incomplete_download_source');
+      }
+      if (this.engine.findTask(guid)?.persistence.exportState !== 'saving') {
+        throw new Error('download_no_longer_active');
+      }
+      files.exportTargetUri = uri;
+      files.exportTargetDisplayPath = display;
+      files.exportTargetBytes = size;
+      this.engine.synchronizeTask(guid, { persistence: files });
+      await this.repository.flushPersistence();
+      if (this.engine.findTask(guid)?.persistence.exportState !== 'saving') {
+        throw new Error('download_no_longer_active');
+      }
+    };
+    if (result === undefined) {
+      if (direct !== undefined) {
+        result = await new DownloadDirectTargetService().publish(this.fileResolutionService, source, direct,
+          name, expectedBytes, checkpoint);
+      } else {
+        result = await this.persistFinishedDownload(source, name, boundary, checkpoint, files.requestedFolderUri);
+      }
+    }
+    if (result === undefined || !result.isExported || (result.finalFileUri?.trim().length ?? 0) === 0) {
+      throw new Error('download_export_unconfirmed');
+    }
+    if (this.engine.findTask(guid)?.persistence.exportState !== 'saving') {
+      return false;
+    }
+    files.exportState = 'saved';
+    files.finalFileUri = result.finalFileUri;
+    files.finalDisplayPath = result.finalDisplayPath;
+    files.requestedFolderUri = undefined;
+    this.clearExportTarget(files);
+    if (direct !== undefined) {
+      files.tempFilePath = undefined;
+      files.partialFilePath = undefined;
+      files.directFolderUri = undefined;
+    }
+    const now = Date.now();
+    this.engine.synchronizeTask(guid, { persistence: files, timing: { completedAt: now, updatedAt: now } });
+    // Keep the only local copy until the verified public URI is durable.
+    await this.repository.flushPersistence();
+    this.directoryService.finishTaskFolder(guid);
+    if (this.engine.findTask(guid) === undefined) {
+      return false;
     }
     this.recordDownloadActivityOnce(guid);
-    this.engine.synchronizeTask(guid, {
-      persistence: {
-        tempFilePath: currentTask.persistence.tempFilePath,
-        finalFileUri: persisted.finalFileUri,
-        finalDisplayPath: persisted.finalDisplayPath,
-        partialFilePath: currentTask.persistence.partialFilePath,
-        finalFilePath: currentTask.persistence.finalFilePath,
-        writtenBytes: currentTask.persistence.writtenBytes,
-        expectedTotalBytes: currentTask.persistence.expectedTotalBytes,
-        etag: currentTask.persistence.etag,
-        lastModified: currentTask.persistence.lastModified,
-        acceptRanges: currentTask.persistence.acceptRanges,
-        contentRange: currentTask.persistence.contentRange,
-        validatorCapturedAt: currentTask.persistence.validatorCapturedAt,
-        downloadDriver: currentTask.persistence.downloadDriver,
-        resumeMode: currentTask.persistence.resumeMode,
-        needsFullRestart: currentTask.persistence.needsFullRestart,
-        restartReason: currentTask.persistence.restartReason,
-        segmentPlan: currentTask.persistence.segmentPlan
-      }
-    });
-    await this.repository.flushPersistence();
-    const cleanupSucceeded = await this.cleanupLocalTempFile(
-      localPath,
-      currentTask.guid,
-      currentTask.suggestedFileName,
-      'completed_export'
-    );
-    if (cleanupSucceeded) {
-      const refreshedTask = this.engine.findTask(guid) ?? currentTask;
-      this.engine.synchronizeTask(guid, {
-        persistence: {
-          tempFilePath: undefined,
-          finalFileUri: persisted.finalFileUri,
-          finalDisplayPath: persisted.finalDisplayPath,
-          partialFilePath: undefined,
-          finalFilePath: refreshedTask.persistence.finalFilePath,
-          writtenBytes: refreshedTask.persistence.writtenBytes,
-          expectedTotalBytes: refreshedTask.persistence.expectedTotalBytes,
-          etag: refreshedTask.persistence.etag,
-          lastModified: refreshedTask.persistence.lastModified,
-          acceptRanges: refreshedTask.persistence.acceptRanges,
-          contentRange: refreshedTask.persistence.contentRange,
-          validatorCapturedAt: refreshedTask.persistence.validatorCapturedAt,
-          downloadDriver: refreshedTask.persistence.downloadDriver,
-          resumeMode: refreshedTask.persistence.resumeMode,
-          needsFullRestart: refreshedTask.persistence.needsFullRestart,
-          restartReason: refreshedTask.persistence.restartReason,
-          segmentPlan: refreshedTask.persistence.segmentPlan
-        }
-      });
+    if (direct === undefined && await this.cleanupLocalTempFile(source, guid, name,
+      manual ? 'manual_export' : 'completed_export')) {
+      files.tempFilePath = undefined;
+      files.partialFilePath = undefined;
+      this.engine.synchronizeTask(guid, { persistence: files });
       await this.repository.flushPersistence();
     }
-    if (!silent) {
-      this.callbacks.onInfo?.(this.buildSavedLocationMessage('completed', suggestedFileName, persisted));
+    if (!silent && this.engine.findTask(guid) !== undefined) {
+      this.callbacks.onInfo?.(this.buildSavedLocationMessage(manual ? 'saved' : 'completed', name, result));
     }
+    return true;
+  }
+
+  private async recoverWrittenTarget(files: DownloadV2PersistenceSnapshot,
+    source: string, expectedBytes: number): Promise<DownloadPersistResult | undefined> {
+    const uri = files.exportTargetUri;
+    const size = files.exportTargetBytes ?? 0;
+    const display = files.exportTargetDisplayPath;
+    if (!uri || !display || size <= 0 || (expectedBytes > 0 && size !== expectedBytes) ||
+      this.fileResolutionService.isCompleteExport === undefined) {
+      return undefined;
+    }
+    // A same-name file may have appeared between the checkpoint and a move.
+    // If the part still exists, claim a fresh name instead of adopting that file.
+    if (files.directFolderUri !== undefined &&
+      !await new DownloadDirectTargetService().wasMoved(source, files.directFolderUri, uri)) {
+      return undefined;
+    }
+    if (!await this.fileResolutionService.isCompleteExport(uri, size)) {
+      return undefined;
+    }
+    return {
+      status: 'exported', isExported: true, finalFileUri: uri, finalDisplayPath: display,
+      destinationLabel: display.slice(0, Math.max(0, display.lastIndexOf('/')))
+    };
   }
 
   private async persistFinishedDownload(
     localPath: string,
     suggestedFileName: string,
-    boundary: DownloadTaskBoundary
+    boundary: DownloadTaskBoundary,
+    onTarget?: DownloadExportTargetHandler,
+    requestedFolderUri?: string
   ): Promise<DownloadPersistResult | undefined> {
     const savePolicy = this.downloadPolicyService.resolveSavePolicy(boundary);
     let customDirectoryBypassed = false;
     if (!savePolicy.isPrivateSession) {
-      const customDirectory = resolveCustomDownloadDirectory(savePolicy.settings);
+      // Legacy tasks have no location snapshot. A captured empty value means
+      // the user chose the system directory, even if settings have since changed.
+      let customDirectory: DownloadCustomDirectory | undefined = undefined;
+      if (requestedFolderUri === undefined) {
+        customDirectory = resolveCustomDownloadDirectory(savePolicy.settings);
+      } else if (requestedFolderUri.length > 0) {
+        customDirectory = { uri: requestedFolderUri, label: buildDownloadDirectoryLocationLabel(requestedFolderUri) };
+      }
       if (customDirectory !== undefined) {
         const persisted = await this.fileResolutionService.persistToDirectory(
           localPath,
           suggestedFileName,
           customDirectory.uri,
-          customDirectory.label
+          customDirectory.label,
+          onTarget
         );
-        if (persisted !== undefined && persisted.isExported) {
+        if (persisted !== undefined && (persisted.isExported || persisted.stopFallback === true)) {
           return persisted;
         }
         customDirectoryBypassed = true;
       }
     }
-    const fallbackPersisted = await this.fileResolutionService.persistToSystemDownloads(localPath, suggestedFileName);
+    const fallbackPersisted = await this.fileResolutionService.persistToSystemDownloads(localPath, suggestedFileName, onTarget);
     if (customDirectoryBypassed && fallbackPersisted !== undefined && fallbackPersisted.isExported) {
       fallbackPersisted.customDirectoryBypassed = true;
     }
@@ -2040,30 +2135,6 @@ export class DownloadV2Service {
     return resolveAppResourceText(kind === 'saved'
       ? $r('app.string.download_saved_to_location', location, fileName)
       : $r('app.string.download_completed_saved_to', location, fileName));
-  }
-
-  private persistCompletionLocalDisplayPath(task: DownloadV2TaskEntity, displayPath: string): void {
-    this.engine.synchronizeTask(task.guid, {
-      persistence: {
-        tempFilePath: task.persistence.tempFilePath,
-        finalFileUri: task.persistence.finalFileUri,
-        finalDisplayPath: displayPath,
-        partialFilePath: task.persistence.partialFilePath,
-        finalFilePath: task.persistence.finalFilePath,
-        writtenBytes: task.persistence.writtenBytes,
-        expectedTotalBytes: task.persistence.expectedTotalBytes,
-        etag: task.persistence.etag,
-        lastModified: task.persistence.lastModified,
-        acceptRanges: task.persistence.acceptRanges,
-        contentRange: task.persistence.contentRange,
-        validatorCapturedAt: task.persistence.validatorCapturedAt,
-        downloadDriver: task.persistence.downloadDriver,
-        resumeMode: task.persistence.resumeMode,
-        needsFullRestart: task.persistence.needsFullRestart,
-        restartReason: task.persistence.restartReason,
-        segmentPlan: task.persistence.segmentPlan
-      }
-    });
   }
 
   private async markTaskResumeUnavailable(task: DownloadV2TaskEntity): Promise<void> {
@@ -2158,7 +2229,8 @@ export class DownloadV2Service {
     if (updatedTask === undefined) {
       return false;
     }
-    await this.cleanupLocalTempFile(task.persistence.tempFilePath, task.guid, task.suggestedFileName, 'cancel');
+    await this.cleanupLocalTempFile(task.persistence.tempFilePath, task.guid, task.suggestedFileName, 'cancel',
+      task.persistence.directFolderUri);
     await this.repository.flushPersistence();
     void this.scheduleNextQueuedDownloads('cancel_local');
     return true;
@@ -2168,14 +2240,16 @@ export class DownloadV2Service {
     path: string | undefined,
     guid: string,
     suggestedFileName: string,
-    reason: 'cancel' | 'retry' | 'remove' | 'completed_export' | 'manual_export'
+    reason: 'cancel' | 'retry' | 'remove' | 'completed_export' | 'manual_export',
+    directFolderUri?: string
   ): Promise<boolean> {
     const localPath = path?.trim() ?? '';
     if (localPath.length <= 0) {
       return true;
     }
     try {
-      const deleteResult = await this.fileResolutionService.deleteLocalPath(localPath);
+      const deleteResult = directFolderUri === undefined ? await this.fileResolutionService.deleteLocalPath(localPath) :
+        await new DownloadDirectTargetService().removePart(this.fileResolutionService, directFolderUri, localPath);
       hilog.info(
         DOWNLOAD_V2_SERVICE_DOMAIN,
         DOWNLOAD_V2_SERVICE_TAG,
@@ -2543,6 +2617,7 @@ export class DownloadV2Service {
         this.callbacks.onTaskChanged?.(task, this.resolveTaskChangeKind(task));
       },
       onTaskRemoved: (guid: string) => {
+        this.directoryService.finishTaskFolder(guid);
         this.previousStatusByGuid[guid] = undefined;
         this.systemNotificationService?.handleTaskRemoved(guid);
         this.callbacks.onTaskRemoved?.(guid);

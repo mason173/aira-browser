@@ -5,13 +5,13 @@ import {
 import {
   DownloadV2TaskEntity,
   MutableDownloadV2TaskEntityPatch,
+  clonePersistenceSnapshot,
   patchDownloadV2TaskEntity
 } from '../../domain/downloadv2/DownloadV2TaskEntity';
 import {
   DownloadV2Status,
   DownloadV2TaskBoundary
 } from '../../domain/downloadv2/DownloadV2Types';
-import { cloneDownloadV2SegmentPlanSnapshot } from '../../domain/downloadv2/DownloadV2SegmentTypes';
 import {
   normalizeBrowserDataScope,
   normalizeBrowserSessionPrivacyMode
@@ -183,24 +183,7 @@ export class InMemoryDownloadV2Repository implements DownloadV2Repository {
         receivedBytes: task.progress.receivedBytes,
         speedBytesPerSecond: task.progress.speedBytesPerSecond
       },
-      persistence: {
-        tempFilePath: task.persistence.tempFilePath,
-        finalFileUri: task.persistence.finalFileUri,
-        finalDisplayPath: task.persistence.finalDisplayPath,
-        partialFilePath: task.persistence.partialFilePath,
-        finalFilePath: task.persistence.finalFilePath,
-        writtenBytes: task.persistence.writtenBytes,
-        etag: task.persistence.etag,
-        lastModified: task.persistence.lastModified,
-        acceptRanges: task.persistence.acceptRanges,
-        contentRange: task.persistence.contentRange,
-        validatorCapturedAt: task.persistence.validatorCapturedAt,
-        downloadDriver: task.persistence.downloadDriver,
-        resumeMode: task.persistence.resumeMode,
-        needsFullRestart: task.persistence.needsFullRestart,
-        restartReason: task.persistence.restartReason,
-        segmentPlan: cloneDownloadV2SegmentPlanSnapshot(task.persistence.segmentPlan)
-      },
+      persistence: clonePersistenceSnapshot(task.persistence),
       runtime: {
         platformTaskId: task.runtime.platformTaskId,
         platformTaskToken: task.runtime.platformTaskToken,

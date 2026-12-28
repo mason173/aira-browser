@@ -1071,6 +1071,15 @@
     "note": "Lucide Operational font source"
   },
   {
+    "exportedFile": "vendor/lucide/aira-operational-icons/svg/toolbar-exit-browser.svg",
+    "originalSource": "Lucide 1.38.0 / power",
+    "primaryResourceFamily": "app_toolbar_exit_browser",
+    "resourceFamilies": [
+      "app_toolbar_exit_browser"
+    ],
+    "note": "Lucide Operational font source"
+  },
+  {
     "exportedFile": "vendor/lucide/aira-operational-icons/svg/toolbar-expand-hint.svg",
     "originalSource": "Lucide 1.38.0 / chevron-up",
     "primaryResourceFamily": "app_toolbar_expand_hint",

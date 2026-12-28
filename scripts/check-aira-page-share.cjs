@@ -74,6 +74,98 @@ test('the merged toolbar action opens page sharing while the address editor stil
   assert.deepEqual(commands, [['open', context, 'Example', url], ['copy', url]]);
 });
 
+function shareWithPendingClipboard() {
+  const { BrowserPageShareCoordinator } = load('core/browser/BrowserPageShareCoordinator');
+  const writes = [];
+  const events = [];
+  const { BrowserClipboardService } = load('services/share/BrowserClipboardService', {
+    '../../core/resources/AppResourceText': { resolveAppResourceText: resource => resource },
+    '@kit.BasicServicesKit': { pasteboard: {
+      createData: (_type, value) => value,
+      getSystemPasteboard: () => ({
+        setData: value => new Promise((resolve, reject) => writes.push({ value, resolve, reject }))
+      })
+    } }
+  });
+  const coordinator = new BrowserPageShareCoordinator(new BrowserClipboardService(), {}, {
+    generate: async () => ({ source: 'qr' })
+  }, {
+    publishSnapshot() {},
+    openDialog() {},
+    closeDialog: () => events.push('close'),
+    showToast: message => events.push(message)
+  });
+  return { coordinator, writes, events };
+}
+
+test('each visible share dialog copies the displayed URL once, then toasts without closing', async () => {
+  const shell = fs.readFileSync(path.join(etsRoot, 'app/pages/BrowserShellPage.ets'), 'utf8');
+  assert.match(shell, /onDidAppear:\s*\(\): void => this\.browserPageShareCoordinator\.handleDidAppear\(\)/);
+  const { coordinator, writes, events } = shareWithPendingClipboard();
+  const url = 'https://example.org/路径?a=1#section';
+  coordinator.open({}, 'Example', '  ' + url + '  ');
+  await settle();
+  assert.equal(writes.length, 0);
+  coordinator.handleDidAppear();
+  coordinator.handleDidAppear();
+  assert.deepEqual(writes.map(w => w.value), [url]);
+  assert.deepEqual(events, []);
+  writes[0].resolve();
+  await settle();
+  assert.deepEqual(events, ['app.string.web_page_share_auto_copied']);
+  coordinator.handleDidAppear();
+  coordinator.handleAction('copy');
+  assert.deepEqual(writes.map(w => w.value), [url, url]);
+  writes[1].resolve();
+  await settle();
+  assert.deepEqual(events.slice(1), ['close', 'app.string.reader_copy_link_done']);
+  coordinator.handleDidDisappear();
+  coordinator.open({}, 'Example', url);
+  coordinator.handleDidAppear();
+  assert.equal(writes.length, 3);
+  writes[2].resolve();
+  await settle();
+  assert.deepEqual(events.slice(3), ['app.string.web_page_share_auto_copied']);
+});
+
+test('aborted appearances, stale completions and clipboard failures never claim automatic success', async () => {
+  const { coordinator, writes, events } = shareWithPendingClipboard();
+  coordinator.open({}, 'Interrupted', 'https://example.org/aborted');
+  coordinator.handleWillDisappear();
+  coordinator.handleDidAppear();
+  coordinator.handleDidDisappear();
+  assert.equal(writes.length, 0);
+  coordinator.open({}, 'Old', 'https://example.org/old');
+  coordinator.handleDidAppear();
+  coordinator.handleWillDisappear();
+  coordinator.handleDidDisappear();
+  coordinator.open({}, 'New', 'https://example.org/new');
+  coordinator.handleDidAppear();
+  writes[0].resolve();
+  writes[1].reject(Error('clipboard unavailable'));
+  await settle();
+  coordinator.handleDidAppear();
+  assert.deepEqual(events, []);
+  assert.equal(writes.length, 2);
+  coordinator.handleAction('copy');
+  writes[2].reject(Error('clipboard unavailable'));
+  await settle();
+  assert.deepEqual(events, ['app.string.ui_copy_failed']);
+});
+
+test('manual copy takes over pending automatic feedback', async () => {
+  const { coordinator, writes, events } = shareWithPendingClipboard();
+  coordinator.open({}, 'Example', 'https://example.org');
+  coordinator.handleDidAppear();
+  coordinator.handleAction('copy');
+  writes[0].resolve();
+  await settle();
+  assert.deepEqual(events, []);
+  writes[1].resolve();
+  await settle();
+  assert.deepEqual(events, ['close', 'app.string.reader_copy_link_done']);
+});
+
 test('the dialog operates on the original page and ignores QR generation after dismissal', async () => {
   const { BrowserPageShareCoordinator } = load('core/browser/BrowserPageShareCoordinator');
   const events = [];

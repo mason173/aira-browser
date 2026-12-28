@@ -229,8 +229,14 @@ function cloneRequestContext(request: DownloadV2RequestContext): DownloadV2Reque
   };
 }
 
-function clonePersistenceSnapshot(snapshot?: DownloadV2PersistenceSnapshot): DownloadV2PersistenceSnapshot {
+export function clonePersistenceSnapshot(snapshot?: DownloadV2PersistenceSnapshot): DownloadV2PersistenceSnapshot {
   return {
+    exportState: snapshot?.exportState,
+    exportTargetUri: snapshot?.exportTargetUri,
+    exportTargetBytes: snapshot?.exportTargetBytes,
+    exportTargetDisplayPath: snapshot?.exportTargetDisplayPath,
+    requestedFolderUri: snapshot?.requestedFolderUri,
+    directFolderUri: snapshot?.directFolderUri,
     tempFilePath: snapshot?.tempFilePath,
     finalFileUri: snapshot?.finalFileUri,
     finalDisplayPath: snapshot?.finalDisplayPath,

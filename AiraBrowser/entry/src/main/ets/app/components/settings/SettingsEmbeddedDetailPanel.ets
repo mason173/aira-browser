@@ -6,7 +6,9 @@ import {
   AdBlockSettings,
   BrowserDownloadAutoClearPolicy,
   BrowserDownloadSettings,
-  BrowserPreferences,
+  DEFAULT_BROWSER_PROFILE_ID,
+  normalizeBrowserDataScope,
+  normalizeBrowserSessionPrivacyMode,
   BrowserPrivateDownloadFilePolicy,
   BrowserPrivateDownloadRecordPolicy,
   BrowserProfileId,
@@ -75,6 +77,7 @@ import {
   sharedAdBlockRuntimeGenerationCoordinator,
   sharedBrowserUserAgentSettingsRepository,
   createUserScriptManagementSessionCoordinator,
+  sharedDownloadPolicyService,
   sharedPasswordSettingsRepository,
   sharedPreferencesRepository,
   sharedTranslationSecretStore,
@@ -105,7 +108,10 @@ import { CustomHomepageSettingsScreen } from '../customhome/CustomHomepageSettin
 import { AiraProScreen } from '../membership/AiraProScreen';
 import { AppProxySettingsScreen } from './AppProxySettingsScreen';
 import { BrowserToolbarCustomizationScreen } from './BrowserToolbarCustomizationScreen';
-import { DownloadLocationDirectoryService } from '../../../services/download/DownloadLocationDirectoryService';
+import { BrowserWindowRuntime } from '../../runtime/BrowserWindowRuntime';
+import { DEFAULT_BROWSER_DOWNLOAD_SETTINGS } from '../../../data/preferences/PreferencesRepository';
+import { DownloadTaskBoundary } from '../../../domain/download/DownloadTypes';
+import { DownloadFolderAction, DownloadFolderSettingsService } from '../../../services/download/DownloadFolderSettingsService';
 import {
   CustomHomepageSettingsPageBinding
 } from '../../../core/customhome/CustomHomepageSettingsPageBinding';
@@ -191,18 +197,18 @@ export struct SettingsEmbeddedDetailPanel {
   @State private translationState: WebpageTranslationSettingsViewState =
     this.translationViewModel.buildState(sharedTranslationSettingsRepository.getSettings());
   @State private downloadState: DownloadSettingsSectionState =
-    this.downloadViewModel.buildState(sharedPreferencesRepository.getPreferences().downloads);
-  @State private askBeforeDownload: boolean = sharedPreferencesRepository.getPreferences().downloads.askBeforeDownload;
+    this.downloadViewModel.buildState(DEFAULT_BROWSER_DOWNLOAD_SETTINGS);
+  @State private askBeforeDownload: boolean = DEFAULT_BROWSER_DOWNLOAD_SETTINGS.askBeforeDownload;
   @State private allowCellularDownloads: boolean =
-    sharedPreferencesRepository.getPreferences().downloads.allowCellularDownloads;
+    DEFAULT_BROWSER_DOWNLOAD_SETTINGS.allowCellularDownloads;
   @State private autoResumeAfterRestart: boolean =
-    sharedPreferencesRepository.getPreferences().downloads.autoResumeAfterRestart;
+    DEFAULT_BROWSER_DOWNLOAD_SETTINGS.autoResumeAfterRestart;
   @State private autoClearPolicy: BrowserDownloadAutoClearPolicy =
-    sharedPreferencesRepository.getPreferences().downloads.autoClearPolicy;
+    DEFAULT_BROWSER_DOWNLOAD_SETTINGS.autoClearPolicy;
   @State private privateFilePolicy: BrowserPrivateDownloadFilePolicy =
-    sharedPreferencesRepository.getPreferences().downloads.privateFilePolicy;
+    DEFAULT_BROWSER_DOWNLOAD_SETTINGS.privateFilePolicy;
   @State private privateRecordPolicy: BrowserPrivateDownloadRecordPolicy =
-    sharedPreferencesRepository.getPreferences().downloads.privateRecordPolicy;
+    DEFAULT_BROWSER_DOWNLOAD_SETTINGS.privateRecordPolicy;
   @State private userAgentState: BrowserUserAgentSettingsViewState =
     this.userAgentViewModel.buildState(sharedBrowserUserAgentSettingsRepository.getSettings());
   @State private userScriptManagementSnapshot: UserScriptManagementSnapshot =
@@ -214,7 +220,14 @@ export struct SettingsEmbeddedDetailPanel {
   @State private translationWorkspaceProviderId: string = '';
   private pendingAdBlockEnableAfterConsent: boolean = false;
 
+  private panelActive: boolean = false;
+
+  aboutToDisappear(): void {
+    this.panelActive = false;
+  }
+
   aboutToAppear(): void {
+    this.panelActive = true;
     if (this.shellFamily !== 'large_screen') {
       this.userScriptManagementSession.setObserver((transition: UserScriptManagementTransition): void => {
         this.applyUserScriptManagementTransition(transition);
@@ -604,83 +617,54 @@ export struct SettingsEmbeddedDetailPanel {
           this.openDownloadSettingsOption(subpage);
         },
         onRequestFolderChange: (): void => {
-          this.requestCustomDownloadLocation();
+          void this.changeDownloadFolder('choose');
         },
         onResetToSystemDownloadLocation: (): void => {
-          this.resetToSystemDownloadLocation();
+          void this.changeDownloadFolder('reset');
         }
       })
     }
   }
 
-  /**
-   * Same folder picker as the download-management settings dialog. The settings
-   * pane is not a dialog, so the picker can open in place.
-   */
-  private requestCustomDownloadLocation(): void {
-    if (!new DownloadLocationDirectoryService().isFolderSelectionSupported()) {
-      this.showToast(localizeSettingsCopy('当前设备不支持选择文件夹。'));
-      return;
-    }
-    void this.chooseCustomDownloadLocation();
+  private downloadBoundary(): DownloadTaskBoundary {
+    const privacyMode = normalizeBrowserSessionPrivacyMode(this.privacyMode);
+    return {
+      windowId: BrowserWindowRuntime.getActiveWindowId(),
+      profileId: DEFAULT_BROWSER_PROFILE_ID,
+      privacyMode: privacyMode,
+      dataScope: normalizeBrowserDataScope(this.dataScope, privacyMode)
+    };
   }
 
-  private async chooseCustomDownloadLocation(): Promise<void> {
-    const directoryService = new DownloadLocationDirectoryService();
-    try {
-      const result = await directoryService.selectDirectory(this.getPickerContext());
-      if (result.status === 'unusable_folder') {
-        this.showToast(localizeSettingsCopy('这个文件夹不可用，请换一个再试。'));
-        return;
-      }
-      if (result.status !== 'selected' || result.selection === undefined) {
-        return;
-      }
-      const selection = result.selection;
-      const isWritable = await directoryService.verifyDirectoryWritable(selection.uri);
-      const currentSettings = sharedPreferencesRepository.getPreferences().downloads;
-      const previousUri = currentSettings.customLocationUri;
-      this.updateDownloadSettings({
-        defaultLocation: 'custom',
-        customLocationUri: selection.uri,
-        customLocationLabel: selection.label
-      });
-      if (previousUri.length > 0 && previousUri !== selection.uri) {
-        void directoryService.releaseDirectory(previousUri);
-      }
-      if (!isWritable) {
-        this.showToast(localizeSettingsCopy('已选择该文件夹。若下载时无法写入，将回退到系统下载目录。'));
-      } else if (!result.isPersisted) {
-        this.showToast(localizeSettingsCopy('已选择该文件夹。重启应用后需要重新授权。'));
-      }
-    } catch (_error) {
-      this.showToast(localizeSettingsCopy('选择下载位置失败'));
-    }
-  }
-
-  private resetToSystemDownloadLocation(): void {
-    const currentSettings = sharedPreferencesRepository.getPreferences().downloads;
-    if (currentSettings.defaultLocation !== 'custom') {
+  private async changeDownloadFolder(action: DownloadFolderAction): Promise<void> {
+    const boundary = this.downloadBoundary();
+    const isCurrent = (): boolean => this.panelActive && this.selectedDestination === 'downloads' &&
+      boundary.privacyMode === normalizeBrowserSessionPrivacyMode(this.privacyMode) &&
+      boundary.dataScope === normalizeBrowserDataScope(this.dataScope, boundary.privacyMode);
+    const result = await new DownloadFolderSettingsService(sharedDownloadPolicyService).change(
+      boundary, action, () => this.getPickerContext(), isCurrent);
+    if (!isCurrent()) {
       return;
     }
-    const previousUri = currentSettings.customLocationUri;
-    this.updateDownloadSettings({
-      defaultLocation: 'system_downloads',
-      customLocationUri: '',
-      customLocationLabel: ''
-    });
-    if (previousUri.length > 0) {
-      void new DownloadLocationDirectoryService().releaseDirectory(previousUri);
+    if (result.settings !== undefined) {
+      this.applyDownloadSettingsState(result.settings);
+    }
+    if (result.saved) {
+      this.handleSettingsChanged();
+    }
+    if (result.message !== undefined) {
+      this.showToast(result.message);
     }
   }
 
   private updateDownloadSettings(patch: Partial<BrowserDownloadSettings>): void {
-    const previousSettings = sharedPreferencesRepository.getPreferences().downloads;
+    const boundary = this.downloadBoundary();
+    const previousSettings = sharedDownloadPolicyService.readSettings(boundary);
     const nextSettings = this.downloadViewModel.buildSettingsPatch(previousSettings, patch);
     this.applyDownloadSettingsState(nextSettings);
-    sharedPreferencesRepository.updateDownloadSettings(nextSettings)
-      .then((preferences: BrowserPreferences) => {
-        this.applyDownloadSettingsState(preferences.downloads);
+    sharedDownloadPolicyService.updateSettings(boundary, nextSettings)
+      .then((settings: BrowserDownloadSettings) => {
+        this.applyDownloadSettingsState(settings);
         this.handleSettingsChanged();
       })
       .catch((_error: Error) => {
@@ -891,7 +875,9 @@ export struct SettingsEmbeddedDetailPanel {
     this.translationState = this.translationViewModel.buildState(
       sharedTranslationSettingsRepository.getSettings()
     );
-    this.applyDownloadSettingsState(sharedPreferencesRepository.getPreferences().downloads);
+    if (this.selectedDestination === 'downloads') {
+      this.applyDownloadSettingsState(sharedDownloadPolicyService.readSettings(this.downloadBoundary()));
+    }
     this.userAgentState = this.userAgentViewModel.buildState(sharedBrowserUserAgentSettingsRepository.getSettings());
     if (this.shellFamily !== 'large_screen') {
       this.activateUserScriptManagementSession();

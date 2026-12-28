@@ -39,6 +39,9 @@ def playlist(body):
     return ('#EXTM3U\n#EXT-X-TARGETDURATION:1\n' + body + '\n#EXT-X-ENDLIST\n').encode()
 
 fixtures.update({
+    '/empty': b'',
+    '/replaced.m3u8': playlist('#EXTINF:1,\n/replaced-part'),
+    '/truncated.m3u8': playlist('#EXTINF:1,\n/file\n#EXTINF:1,\n/truncate-prior'),
     '/cdn/index.m3u8': playlist('#EXTINF:1,\nsegment.ts'),
     '/crypto.m3u8': playlist('#EXT-X-MEDIA-SEQUENCE:42\n#EXT-X-KEY:METHOD=AES-128,URI="key1"\n#EXTINF:1,\nenc1\n#EXT-X-KEY:METHOD=AES-128,URI="key2",IV=0x63\n#EXTINF:1,\nenc2\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:1,\na.ts'),
     '/crypto-map.m3u8': playlist('#EXT-X-KEY:METHOD=AES-128,URI="key1",IV=0X2A\n#EXT-X-MAP:URI="enc-map"\n#EXTINF:1,\nenc1'),
@@ -77,6 +80,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         counts[self.path] = counts.get(self.path, 0) + 1
         if self.path == '/file':
             self.send(200, b'abcdefghij')
+        elif self.path in ('/replaced-file', '/replaced-part'):
+            # The worker opened its output before requesting this body. Replace
+            # the pathname so writes still succeed but the published length differs.
+            path = work / ('replaced-file.bin' if self.path == '/replaced-file' else 'replaced-part.bin.aira-hls.part.0')
+            path.unlink()
+            path.write_bytes(b'a')
+            self.send(200, b'abcdefghij')
+        elif self.path == '/truncate-prior':
+            if counts[self.path] == 1:
+                (work / 'truncated.bin.aira-hls.part.0').write_bytes(b'a')
+            self.send(200, b'k')
+        elif self.path == '/unknown-size':
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'abcdefghij')
         elif self.path == '/redirect':
             self.send(302, Location='/file')
         elif self.path == '/cookie-redirect':
@@ -162,6 +180,12 @@ def run(name, path, expected=None, error=None, headers=(), existing=False):
 
 try:
     run('get', '/file', b'abcdefghij')
+    run('empty', '/empty', b'')
+    run('unknown-size', '/unknown-size', b'abcdefghij')
+    run('replaced-file', '/replaced-file', error='文件大小')
+    run('replaced-part', '/replaced.m3u8', error='文件大小')
+    run('truncated', '/truncated.m3u8', error='文件大小', headers=['--hls-serial'])
+    run('truncated', '/truncated.m3u8', b'abcdefghijk', existing=True)
     run('redirect', '/redirect', b'abcdefghij')
     run('unsolicited-incomplete-range', '/unsolicited-range', error='partial file')
     run('cookie-redirect', '/cookie-redirect', b'abcdefghij')

@@ -561,6 +561,15 @@ export class BrowserBottomAddressPanelViewModel {
         enabled: true,
         disabledMessage: '',
         selected: input.appProxyActive === true
+      },
+      {
+        id: 'exitBrowser',
+        title: resolveBrowserBottomAddressPanelActionTitle('exitBrowser'),
+        trailingText: resolveBrowserBottomAddressPanelActionTrailingText('exitBrowser'),
+        icon: $r('sys.symbol.xmark_circle_fill'),
+        airaIconId: resolveBrowserBottomAddressPanelActionAiraIconId('exitBrowser'),
+        enabled: true,
+        disabledMessage: ''
       }
     ];
     return filterBrowserBottomAddressPanelActionsHiddenByVisiblePrimary(

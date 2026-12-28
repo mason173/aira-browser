@@ -92,7 +92,8 @@ export const DEFAULT_BROWSER_TOOLBAR_LAYOUT_SETTINGS: BrowserToolbarLayoutSettin
     'offline',
     'siteInfo',
     'reportSite',
-    'savedPages'
+    'savedPages',
+    'exitBrowser'
   ],
   secondaryActionIds: [],
   leadingSlotActionId: '',
@@ -155,7 +156,8 @@ const BROWSER_TOOLBAR_CONFIGURABLE_ACTION_IDS: string[] = [
   'downloads',
   'appProxySettings',
   'newPrivateTab',
-  'home'
+  'home',
+  'exitBrowser'
 ];
 
 const BROWSER_TOOLBAR_CORE_ACTION_IDS: string[] = [
@@ -1120,10 +1122,37 @@ export class PreferencesRepository {
   }
 
   async updateDownloadSettings(settings: BrowserDownloadSettings): Promise<BrowserPreferences> {
-    const normalizedDownloadSettings = this.normalizeDownloadSettings(settings);
-    this.mergeCachedPreferences({ downloads: normalizedDownloadSettings });
-    await this.storageAdapter.writeDownloadSettings(normalizedDownloadSettings);
-    this.notifyChanged('downloads');
+    const before = this.cachedPreferences.downloads;
+    const requested = this.normalizeDownloadSettings(settings);
+    const locationChanged = before.defaultLocation !== requested.defaultLocation ||
+      before.customLocationUri !== requested.customLocationUri || before.customLocationLabel !== requested.customLocationLabel;
+    await this.enqueueStorageWrite(async (): Promise<void> => {
+      // Other windows may have committed a folder or a switch while this write
+      // was queued. Apply only the changes made against the caller's snapshot.
+      const latest = this.cachedPreferences.downloads;
+      const location = locationChanged ? requested : latest;
+      const next: BrowserDownloadSettings = {
+        defaultLocation: location.defaultLocation,
+        customLocationUri: location.customLocationUri,
+        customLocationLabel: location.customLocationLabel,
+        askBeforeDownload: before.askBeforeDownload !== requested.askBeforeDownload ?
+          requested.askBeforeDownload : latest.askBeforeDownload,
+        allowCellularDownloads: before.allowCellularDownloads !== requested.allowCellularDownloads ?
+          requested.allowCellularDownloads : latest.allowCellularDownloads,
+        autoResumeAfterRestart: before.autoResumeAfterRestart !== requested.autoResumeAfterRestart ?
+          requested.autoResumeAfterRestart : latest.autoResumeAfterRestart,
+        hlsSegmentConcurrency: before.hlsSegmentConcurrency !== requested.hlsSegmentConcurrency ?
+          requested.hlsSegmentConcurrency : latest.hlsSegmentConcurrency,
+        autoClearPolicy: before.autoClearPolicy !== requested.autoClearPolicy ? requested.autoClearPolicy : latest.autoClearPolicy,
+        privateFilePolicy: before.privateFilePolicy !== requested.privateFilePolicy ?
+          requested.privateFilePolicy : latest.privateFilePolicy,
+        privateRecordPolicy: before.privateRecordPolicy !== requested.privateRecordPolicy ?
+          requested.privateRecordPolicy : latest.privateRecordPolicy
+      };
+      await this.storageAdapter.writeDownloadSettings(next);
+      this.mergeCachedPreferences({ downloads: next });
+      this.notifyChanged('downloads');
+    });
     return this.cachedPreferences;
   }
 

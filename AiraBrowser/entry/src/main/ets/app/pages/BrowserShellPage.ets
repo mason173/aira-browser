@@ -105,6 +105,7 @@ import { BrowserClipboardCopyResult, BrowserClipboardCopyTextRequest, BrowserCli
 import { BrowserDesktopBookmarkBarAction } from '../../core/browser/BrowserDesktopBookmarkBarViewModel';
 import { WebPageQrCodeService } from '../../services/share/WebPageQrCodeService';
 import { WebPageShareService } from '../../services/share/WebPageShareService';
+import { BrowserApplicationTerminationService } from '../../services/browser/BrowserApplicationTerminationService';
 import {
   BrowserPageShareAction,
   BrowserPageShareCoordinator,
@@ -1181,8 +1182,7 @@ import {
   PendingDownloadPromptState
 } from '../../services/download/DownloadRuntimeService';
 import { DownloadTaskBoundary } from '../../domain/download/DownloadTypes';
-import { DownloadLocationDirectoryService } from '../../services/download/DownloadLocationDirectoryService';
-import { DownloadSettingsViewModel } from '../../core/download/DownloadSettingsViewModel';
+import { DownloadFolderSettingsService } from '../../services/download/DownloadFolderSettingsService';
 import {
   ExternalNavigationPolicyService
 } from '../../services/web/ExternalNavigationPolicyService';
@@ -6697,6 +6697,7 @@ struct BrowserShellPage {
     cornerRadius: CENTERED_DIALOG_CORNER_RADIUS_VP,
     width: resolveCenteredDialogControllerWidth('xs'),
     autoCancel: true,
+    onDidAppear: (): void => this.browserPageShareCoordinator.handleDidAppear(),
     onWillDisappear: (): void => this.browserPageShareCoordinator.handleWillDisappear(),
     onDidDisappear: (): void => this.browserPageShareCoordinator.handleDidDisappear()
   });
@@ -6715,6 +6716,7 @@ struct BrowserShellPage {
   );
   private browserRootBottomPanelActionApplication: BrowserRootBottomPanelFixedActionApplication =
     new BrowserRootBottomPanelFixedActionApplication({
+      terminationService: new BrowserApplicationTerminationService(),
       activeTabRuntimeRestoreCoordinator: this.browserActiveTabRuntimeRestoreCoordinator,
       appProxyQuickSheetCoordinator: this.appProxyQuickSheetCoordinator,
       bookmarkActionCoordinator: this.browserBookmarkActionCoordinator,
@@ -12150,44 +12152,20 @@ struct BrowserShellPage {
    * confirm or cancel it afterwards.
    */
   private async changeDownloadLocationFromPrompt(): Promise<boolean> {
-    const directoryService = new DownloadLocationDirectoryService();
-    if (!directoryService.isFolderSelectionSupported()) {
-      this.showNativeToast($r('app.string.settings_web_download_folder_unsupported'));
-      return false;
-    }
+    const prompt = this.pendingDownloadPrompt;
     const boundary = this.getCurrentDownloadBoundary();
-    try {
-      const result = await directoryService.selectDirectory(this.getAbilityContext());
-      if (result.status === 'unusable_folder') {
-        this.showNativeToast($r('app.string.settings_web_download_folder_unavailable'));
-        return false;
-      }
-      if (result.status !== 'selected' || result.selection === undefined) {
-        return false;
-      }
-      const selection = result.selection;
-      const currentSettings = sharedDownloadPolicyService.readSettings(boundary);
-      const nextSettings = new DownloadSettingsViewModel().buildSettingsPatch(currentSettings, {
-        defaultLocation: 'custom',
-        customLocationUri: selection.uri,
-        customLocationLabel: selection.label
-      });
-      await sharedDownloadPolicyService.updateSettings(boundary, nextSettings);
-      if (currentSettings.customLocationUri.length > 0 &&
-        currentSettings.customLocationUri !== selection.uri) {
-        void directoryService.releaseDirectory(currentSettings.customLocationUri);
-      }
-      return true;
-    } catch (error) {
-      hilog.error(
-        LOG_DOMAIN,
-        LOG_TAG,
-        'change download location from prompt failed: %{public}s',
-        JSON.stringify(error)
-      );
-      this.showNativeToast($r('app.string.settings_web_download_folder_failed'));
+    if (prompt?.canChangeLocation !== true || boundary.privacyMode === 'private' ||
+      boundary.dataScope === 'session_ephemeral') {
       return false;
     }
+    const isCurrent = (): boolean => this.pendingDownloadPrompt?.guid === prompt.guid &&
+      this.pendingDownloadPrompt?.canChangeLocation === true;
+    const result = await new DownloadFolderSettingsService(sharedDownloadPolicyService).change(
+      boundary, 'choose', () => this.getAbilityContext(), isCurrent);
+    if (isCurrent() && result.message !== undefined) {
+      this.showNativeToast(result.message);
+    }
+    return result.saved && isCurrent();
   }
 
   private submitRootBottomAddressInput(rawInput: string): void {

@@ -316,6 +316,7 @@ export class BrowserBottomPanelActionPresentationCoordinator {
     result.find = findAction;
     result.settings = alwaysEnabled;
     result.appProxySettings = alwaysEnabled;
+    result.exitBrowser = alwaysEnabled;
     result.home = alwaysEnabled;
     result.share = alwaysEnabled;
     result.sendToDesktop = alwaysEnabled;

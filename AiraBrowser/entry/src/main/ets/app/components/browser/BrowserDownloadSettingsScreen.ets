@@ -25,7 +25,7 @@ import {
 import { DownloadSettingsScreenController } from '../../../core/download/DownloadSettingsScreenController';
 import { DownloadTaskBoundary } from '../../../domain/download/DownloadTypes';
 import { sharedDownloadPolicyService } from '../../bootstrap/BrowserAppRuntime';
-import { DownloadLocationDirectoryService } from '../../../services/download/DownloadLocationDirectoryService';
+import { DownloadFolderAction, DownloadFolderSettingsService } from '../../../services/download/DownloadFolderSettingsService';
 import { DEFAULT_BROWSER_DOWNLOAD_SETTINGS } from '../../../data/preferences/PreferencesRepository';
 import { SettingsNavigationCoordinator } from '../../router/SettingsNavigationCoordinator';
 import { BrowserBoundaryRouteState } from '../../../common/utils/RouteParamUtils';
@@ -163,6 +163,7 @@ export struct BrowserDownloadSettingsScreen {
   }
 
   aboutToDisappear(): void {
+    this.settingsReady = false;
     this.controller?.setBackHandler(undefined);
   }
 
@@ -234,7 +235,7 @@ export struct BrowserDownloadSettingsScreen {
                 this.onRequestFolderChange();
               },
               onResetToSystemDownloadLocation: (): void => {
-                this.resetToSystemDownloadLocation();
+                void this.changeDownloadFolder('reset');
               }
             })
           }
@@ -285,43 +286,27 @@ export struct BrowserDownloadSettingsScreen {
     this.navigationCoordinator.openDownloadSettingsOption(subpage, this.buildBoundaryState());
   }
 
-  /**
-   * The main page no longer routes through the option subpage. When an embedded
-   * host owns the picker it takes over; otherwise the phone path picks directly.
-   * Devices without folder selection simply keep the current location, because
-   * this content has no toast surface of its own.
-   */
   private onRequestFolderChange(): void {
-    if (!new DownloadLocationDirectoryService().isFolderSelectionSupported()) {
-      this.showToast(resolveAppResourceText($r('app.string.settings_web_download_folder_unsupported')));
-      return;
-    }
     if (this.delegateFolderPicker && this.onFolderChangeRequested !== undefined) {
       this.onFolderChangeRequested();
       return;
     }
-    void this.chooseCustomDownloadLocation();
+    void this.changeDownloadFolder('choose');
   }
 
-  /**
-   * The way back to the system folder. It also releases the persisted grant on
-   * the folder being abandoned, so the app does not keep authorization for a
-   * location it no longer uses.
-   */
-  private resetToSystemDownloadLocation(): void {
-    const currentSettings = readDownloadSettings(this.settingsBoundary);
-    if (currentSettings.defaultLocation !== 'custom') {
+  private async changeDownloadFolder(action: DownloadFolderAction): Promise<void> {
+    const boundary = this.settingsBoundary;
+    const isCurrent = (): boolean => this.settingsReady && this.settingsBoundary === boundary;
+    const result = await new DownloadFolderSettingsService(sharedDownloadPolicyService).change(
+      boundary, action, () => this.getUIContext().getHostContext() as common.UIAbilityContext, isCurrent);
+    if (!isCurrent()) {
       return;
     }
-    const previousUri = currentSettings.customLocationUri;
-    const nextSettings = this.downloadSettingsViewModel.buildSettingsPatch(currentSettings, {
-      defaultLocation: 'system_downloads',
-      customLocationUri: '',
-      customLocationLabel: ''
-    });
-    this.saveDownloadSettings(nextSettings, resolveAppResourceText($r('app.string.settings_web_download_save_location_failed')));
-    if (previousUri.length > 0) {
-      void new DownloadLocationDirectoryService().releaseDirectory(previousUri);
+    if (result.settings !== undefined) {
+      this.applySettingsState(result.settings);
+    }
+    if (result.message !== undefined) {
+      this.showToast(resolveAppResourceText(result.message));
     }
   }
 
@@ -364,8 +349,7 @@ export struct BrowserDownloadSettingsScreen {
 
   private saveDownloadSettings(
     settings: BrowserDownloadSettings,
-    failurePrefix: string,
-    silentOnSuccess: boolean = false
+    failurePrefix: string
   ): void {
     const previousSettings = readDownloadSettings(this.settingsBoundary);
     this.viewState = this.downloadSettingsViewModel.buildState(settings);
@@ -379,9 +363,7 @@ export struct BrowserDownloadSettingsScreen {
       this.settingsBoundary,
       settings
     ).then(() => {
-      if (!silentOnSuccess) {
-        this.showToast(resolveAppResourceText($r('app.string.settings_web_download_saved')));
-      }
+      this.showToast(resolveAppResourceText($r('app.string.settings_web_download_saved')));
     }).catch((error: Error) => {
       this.viewState = this.downloadSettingsViewModel.buildState(previousSettings);
       this.askBeforeDownload = previousSettings.askBeforeDownload;
@@ -410,58 +392,6 @@ export struct BrowserDownloadSettingsScreen {
       return error;
     }
     return JSON.stringify(error);
-  }
-
-  /**
-   * Picks and persists a custom download folder from the main settings page.
-   * It passes `silentOnSuccess` because the branches below give a more specific
-   * message about the folder that was just adopted than a bare "已保存".
-   */
-  private async chooseCustomDownloadLocation(): Promise<void> {
-    const directoryService = new DownloadLocationDirectoryService();
-    try {
-      if (!directoryService.isFolderSelectionSupported()) {
-        this.showToast(resolveAppResourceText($r('app.string.settings_web_download_folder_unsupported_fallback')));
-        return;
-      }
-      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const result = await directoryService.selectDirectory(context);
-      if (result.status !== 'selected' || result.selection === undefined) {
-        if (result.status === 'unusable_folder') {
-          this.showToast(resolveAppResourceText($r('app.string.settings_web_download_folder_unavailable')));
-        }
-        return;
-      }
-      const selection = result.selection;
-      // The probe is advisory. It can report a false negative (URI encoding,
-      // transient grants), and the export path already falls back on its own,
-      // so it must never discard the folder the user just picked.
-      const isWritable = await directoryService.verifyDirectoryWritable(selection.uri);
-      const currentSettings = readDownloadSettings(this.settingsBoundary);
-      const previousUri = currentSettings.customLocationUri;
-      const nextSettings = this.downloadSettingsViewModel.buildSettingsPatch(currentSettings, {
-        defaultLocation: 'custom',
-        customLocationUri: selection.uri,
-        customLocationLabel: selection.label
-      });
-      this.saveDownloadSettings(nextSettings, resolveAppResourceText($r('app.string.settings_web_download_save_location_failed')), true);
-      if (previousUri.length > 0 && previousUri !== selection.uri) {
-        void directoryService.releaseDirectory(previousUri);
-      }
-      if (!isWritable) {
-        this.showToast(resolveAppResourceText($r('app.string.settings_web_download_folder_selected_fallback')));
-      } else if (!result.isPersisted) {
-        this.showToast(resolveAppResourceText($r('app.string.settings_web_download_folder_selected_reauth')));
-      }
-    } catch (error) {
-      this.showToast(resolveAppResourceText($r('app.string.settings_web_download_folder_failed')));
-      hilog.error(
-        DOWNLOAD_SETTINGS_DOMAIN,
-        DOWNLOAD_SETTINGS_TAG,
-        'choose download location failed: %{public}s',
-        this.stringifyError(error)
-      );
-    }
   }
 
   private showToast(message: string): void {

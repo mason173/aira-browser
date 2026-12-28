@@ -1,4 +1,4 @@
-import { DownloadV2ManagementAction, DownloadV2Status } from '../../domain/downloadv2/DownloadV2Types';
+import { DownloadV2ExportState, DownloadV2ManagementAction, DownloadV2Status } from '../../domain/downloadv2/DownloadV2Types';
 import { resolveAppResourceText } from '../resources/AppResourceText';
 
 export interface DownloadSelectionCandidate {
@@ -14,8 +14,9 @@ export function buildDownloadSelectionTitle(selectedCount: number): string {
   return resolveAppResourceText($r('app.string.download_selection_title', selectedCount));
 }
 
-export function canSelectDownloadTask(status: DownloadV2Status): boolean {
-  return status !== 'canceled' && status !== 'removed';
+export function canSelectDownloadTask(status: DownloadV2Status, exportState?: DownloadV2ExportState): boolean {
+  // Neither copying nor a local retry can take a batch transfer command.
+  return status !== 'canceled' && status !== 'removed' && exportState !== 'saving' && exportState !== 'failed';
 }
 
 export type DownloadBatchAction = 'pause' | 'resume' | 'cancel';

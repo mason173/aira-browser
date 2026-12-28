@@ -681,6 +681,12 @@
     },
     {
       "properties": {
+        "name": "toolbar-exit-browser",
+        "code": 60964
+      }
+    },
+    {
+      "properties": {
         "name": "toolbar-expand-hint",
         "code": 60934
       }

@@ -1,5 +1,6 @@
 import {
   PERSONALIZATION_SYNC_ITEM_IDS,
+  PersonalizationCorePreferencesPayload,
   resolvePersonalizationSchemaVersion,
   PersonalizationSyncItemId,
   PersonalizationSyncItemSetting,
@@ -68,6 +69,15 @@ export class PersonalizationSyncMergeService {
             alternateSection
           );
           mergedSections[id] = mergedSection;
+          // Compare against the same completed layout on our private remote copy. An
+          // old client dropping an unsupported action must not cause a write on every poll.
+          const remoteCore = activeRemoteSection.payload as PersonalizationCorePreferencesPayload;
+          if (remoteCore.toolbarLayout !== undefined) {
+            const mergedCore = mergedSection.payload as PersonalizationCorePreferencesPayload;
+            remoteCore.toolbarLayout = this.snapshotService.completeLegacyToolbar(
+              remoteCore.toolbarLayout, mergedCore.toolbarLayout
+            );
+          }
           if (useRemote) {
             appliedRemoteCount += 1;
           }

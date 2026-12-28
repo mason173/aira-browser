@@ -192,6 +192,11 @@
           "actionId": "savedPages",
           "title": "我的网页",
           "resourceFamily": "app_toolbar_saved_pages"
+        },
+        {
+          "actionId": "exitBrowser",
+          "title": "退出浏览器",
+          "resourceFamily": "app_toolbar_exit_browser"
         }
       ]
     },

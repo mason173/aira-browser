@@ -5,11 +5,11 @@
     "familyName": "AiraOperationalIcons",
     "fontFile": "vendor/lucide/aira-operational-icons/AiraOperationalIcons.ttf",
     "packagedRawfile": "fonts/aira/aira-operational-icons.ttf",
-    "fontSha256": "fa2f2a66691d15f336a363f00276b753a7ba75074e3f8195a387c7c3c4f55d0a",
+    "fontSha256": "4eeeafc407fc331722c757572078a47c11b0a59736dc477017163d977e8f6021",
     "selectionFile": "vendor/lucide/aira-operational-icons/selection.json",
-    "selectionSha256": "1e3ef9778a099f20e19957f6a178a1be9e06a6aca66d21ab22cb717875958bfc",
+    "selectionSha256": "c52efcfe90262c49edc099aea472487909a12bba8755ec675636b88b4d5e4be6",
     "sourceManifestFile": "vendor/lucide/aira-operational-icons/source-manifest.json",
-    "sourceManifestSha256": "f49570f73684d2667866caf76233b60dd1d7a9aa9cad321c587d927dff918c38",
+    "sourceManifestSha256": "97bc1abc6e9c6afd6458d12314b5905e2b66a3dbc5cc2546f77ddfb534fcef6e",
     "fontQuarantinedIconIds": [
       "desktopCard.shortcut.history",
       "desktopCard.shortcut.bookmarks",
@@ -510,6 +510,15 @@
         "kind": "font",
         "glyph": "toolbar-slot-empty",
         "reason": "lucide-1.38.0"
+      }
+    },
+    {
+      "id": "browser.toolbar.exitBrowser",
+      "legacyResourceFamily": "app_toolbar_exit_browser",
+      "representation": {
+        "kind": "font",
+        "glyph": "toolbar-exit-browser",
+        "reason": "tabler-3.46.0"
       }
     },
     {
@@ -1884,6 +1893,11 @@
           "actionId": "savedPages",
           "title": "我的网页",
           "iconId": "browser.toolbar.savedPages"
+        },
+        {
+          "actionId": "exitBrowser",
+          "title": "退出浏览器",
+          "iconId": "browser.toolbar.exitBrowser"
         }
       ]
     },

@@ -197,17 +197,17 @@ export struct BrowserBottomChromeRenderer {
   presentation: BrowserBottomChromePresentation = DEFAULT_BROWSER_BOTTOM_CHROME_PRESENTATION;
   @Prop materialTint: ResourceColor = '';
   @StorageProp(BROWSER_EXQUISITE_MATERIAL_KEY) private exquisiteMaterial: boolean = false;
-  // Each mounted TabBar keeps its own native material, including while both rails are visible.
-  // ArkUI selects the device level and transparency. Scrolling never rebuilds these styles.
+  // Keep one automatic material per renderer across all segments and both rails.
+  // GENTLE and SMOOTH retain their separate, non-inverting TabBar materials.
   private readonly invertToolbarColors: boolean = shouldInvertFloatingToolbarColors();
-  private readonly leadingBarStyle: FloatingTabBarStyle | undefined =
-    createInteractiveFloatingBarStyle(this.invertToolbarColors);
   private readonly centerBarStyle: FloatingTabBarStyle | undefined =
     createInteractiveFloatingBarStyle(this.invertToolbarColors);
+  private readonly leadingBarStyle: FloatingTabBarStyle | undefined =
+    this.invertToolbarColors ? this.centerBarStyle : createInteractiveFloatingBarStyle(false);
   private readonly trailingBarStyle: FloatingTabBarStyle | undefined =
-    createInteractiveFloatingBarStyle(this.invertToolbarColors);
+    this.invertToolbarColors ? this.centerBarStyle : createInteractiveFloatingBarStyle(false);
   private readonly compactBarStyle: FloatingTabBarStyle | undefined =
-    createInteractiveFloatingBarStyle(this.invertToolbarColors);
+    this.invertToolbarColors ? this.centerBarStyle : createInteractiveFloatingBarStyle(false);
   @Prop materialShadowColor: ResourceColor = '';
   @Prop edgeHighlightColor: ResourceColor = BROWSER_BOTTOM_CHROME_LIGHT_EDGE_HIGHLIGHT_COLOR;
   @Prop primaryIconColor: ResourceColor = '';

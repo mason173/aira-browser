@@ -10,6 +10,8 @@ import {
   BrowserSessionPrivacyMode
 } from '../../common/models/BrowserModels';
 import { DownloadV2TaskEntity } from '../../domain/downloadv2/DownloadV2TaskEntity';
+import { resolveDownloadV2ExportState } from '../../domain/downloadv2/DownloadV2ExportState';
+import { downloadExportDetail } from './DownloadExportPresentation';
 import { DownloadV2Status } from '../../domain/downloadv2/DownloadV2Types';
 import { canShowDownloadInFolder } from '../../domain/download/DownloadTypes';
 import { DownloadFileType, resolveDownloadFileType } from './DownloadFileTypeResolver';
@@ -44,7 +46,7 @@ export interface DownloadRecentRecordView {
   progressKnown: boolean;
   progressValue: number;
   canOpenFile: boolean;
-  /** pause, resume, or open_location. Empty when this row has no leading hover control. */
+  /** pause, resume, save_to_system, or open_location. */
   leadingHoverAction: string;
   /** cancel or share_file. Empty when this row has no trailing hover control. */
   trailingHoverAction: string;
@@ -145,18 +147,24 @@ export class DownloadRecentRecordsViewModel {
   private buildRecord(task: DownloadV2TaskEntity, now: number): DownloadRecentRecordView {
     const totalBytes = resolveDownloadDisplayTotal(task.progress);
     const receivedBytes = this.normalizeBytes(task.progress.receivedBytes);
+    const exportState = resolveDownloadV2ExportState(task);
+    const hasLocalFile = (task.persistence.tempFilePath?.trim().length ?? 0) > 0;
+    const unavailable = task.status === 'completed' &&
+      (exportState === 'saving' || (exportState !== 'saved' && !hasLocalFile));
+    const detail = downloadExportDetail(exportState, task.persistence.finalDisplayPath);
+    const canRetry = exportState === 'failed' && hasLocalFile;
     return {
       guid: task.guid,
       fileName: this.resolveFileName(task),
       fileType: resolveDownloadFileType(this.resolveFileName(task), task.request.mimeType),
-      subtitle: this.buildSubtitle(task, receivedBytes, totalBytes, now),
+      subtitle: detail.length > 0 ? detail : this.buildSubtitle(task, receivedBytes, totalBytes, now),
       struckThrough: task.status === 'canceled',
       showProgress: this.showsProgress(task.status),
       progressKnown: resolveDownloadProgressFraction(task.progress) >= 0,
       progressValue: resolveDownloadProgressPercent(task.progress, task.status),
-      canOpenFile: task.status === 'completed',
-      leadingHoverAction: this.leadingHoverAction(task),
-      trailingHoverAction: this.trailingHoverAction(task.status),
+      canOpenFile: task.status === 'completed' && !unavailable,
+      leadingHoverAction: unavailable ? '' : canRetry ? 'save_to_system' : this.leadingHoverAction(task),
+      trailingHoverAction: unavailable ? '' : this.trailingHoverAction(task.status),
       profileId: task.profileId,
       privacyMode: task.privacyMode,
       dataScope: task.dataScope,

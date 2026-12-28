@@ -3,6 +3,7 @@ import {
   resolveDownloadDisplayTotal
 } from '../../domain/downloadv2/DownloadV2Progress';
 import { DownloadV2TaskEntity } from '../../domain/downloadv2/DownloadV2TaskEntity';
+import { resolveDownloadV2ExportState } from '../../domain/downloadv2/DownloadV2ExportState';
 import { resolveAppResourceText } from '../resources/AppResourceText';
 
 export class DownloadToolbarIndicatorState {
@@ -59,7 +60,7 @@ export function hasDesktopDownloadEntryActivity(
     if (task === undefined) {
       continue;
     }
-    if (task.status === 'running') {
+    if (task.status === 'running' || resolveDownloadV2ExportState(task) === 'saving') {
       return true;
     }
     const createdAt = task.timing.createdAt;
@@ -83,7 +84,8 @@ export function isDesktopDownloadEntryVisible(tasks: DownloadV2TaskEntity[]): bo
 
 export class DownloadToolbarIndicatorViewModel {
   buildState(tasks: DownloadV2TaskEntity[]): DownloadToolbarIndicatorState {
-    const activeTasks = tasks.filter((task: DownloadV2TaskEntity): boolean => task.status === 'running');
+    const activeTasks = tasks.filter((task: DownloadV2TaskEntity): boolean =>
+      task.status === 'running' || resolveDownloadV2ExportState(task) === 'saving');
     if (activeTasks.length === 0) {
       return createHiddenDownloadToolbarIndicatorState();
     }
@@ -91,6 +93,8 @@ export class DownloadToolbarIndicatorViewModel {
     let knownTotalBytes = 0;
     let knownReceivedBytes = 0;
     activeTasks.forEach((task: DownloadV2TaskEntity): void => {
+      // Export progress is unknown. Received bytes measure only the network transfer.
+      if (task.status !== 'running') return;
       const fraction = resolveDownloadProgressFraction(task.progress);
       if (fraction < 0) return;
       const weight = Math.max(1, resolveDownloadDisplayTotal(task.progress));

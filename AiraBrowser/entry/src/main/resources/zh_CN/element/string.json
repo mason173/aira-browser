@@ -9357,6 +9357,10 @@
       "value": "无法生成二维码。你仍可以复制链接或使用系统分享。"
     },
     {
+      "name": "web_page_share_auto_copied",
+      "value": "已自动复制网址"
+    },
+    {
       "name": "web_page_share_no_url",
       "value": "当前没有可分享的网址。"
     },
@@ -9567,6 +9571,14 @@
     {
       "name": "bottom_panel_action_settings_subtitle",
       "value": "偏好"
+    },
+    {
+      "name": "bottom_panel_action_exit_browser",
+      "value": "退出浏览器"
+    },
+    {
+      "name": "bottom_panel_exit_browser_failed",
+      "value": "无法关闭浏览器，请重试。"
     },
     {
       "name": "bottom_panel_action_app_proxy_settings",
@@ -9827,6 +9839,10 @@
     {
       "name": "bottom_panel_release_settings",
       "value": "松手打开设置"
+    },
+    {
+      "name": "bottom_panel_release_exit_browser",
+      "value": "松手退出浏览器"
     },
     {
       "name": "bottom_panel_release_app_proxy_settings",
@@ -20889,6 +20905,18 @@
       "value": "下载任务会从 Aira 中删除，对应文件将移入系统回收站。\n\n%1$s"
     },
     {
+      "name": "download_delete_local_file_message",
+      "value": "将删除下载任务和本地临时文件。临时文件会被永久删除，无法从回收站恢复。\n\n%1$s"
+    },
+    {
+      "name": "download_delete_local_task_message",
+      "value": "删除任务后，将无法再通过此记录打开文件或重试保存。\n\n%1$s"
+    },
+    {
+      "name": "download_deleted_local_file",
+      "value": "已删除下载任务和本地临时文件。"
+    },
+    {
       "name": "download_delete_task_message",
       "value": "只删除 Aira 中的下载任务，对应文件会保留。\n\n%1$s"
     },
@@ -20898,7 +20926,7 @@
     },
     {
       "name": "download_delete_selected_message",
-      "value": "确定删除选中的 %1$d 项下载吗？\n\n“仅删除任务”会让文件保留在设备上；“删除任务和文件”会把文件移入系统回收站。"
+      "value": "确定删除选中的 %1$d 项下载吗？\n\n“仅删除任务”会保留文件。选择“删除任务和文件”时，已保存到系统的文件将移入回收站，临时文件将永久删除。"
     },
     {
       "name": "download_deleted_records",
@@ -20969,6 +20997,26 @@
       "value": "下载完成：%1$s。"
     },
     {
+      "name": "download_export_saving",
+      "value": "正在保存到系统目录"
+    },
+    {
+      "name": "download_export_failed_short",
+      "value": "保存失败"
+    },
+    {
+      "name": "download_export_retry",
+      "value": "重试保存"
+    },
+    {
+      "name": "download_export_local_only",
+      "value": "仅保存在应用内"
+    },
+    {
+      "name": "download_export_retry_message",
+      "value": "保存失败，请重试保存 %1$s。"
+    },
+    {
       "name": "download_export_failed",
       "value": "下载完成，但自动导出到系统下载目录失败。文件仍保存在 Aira 临时下载目录：%1$s。"
     },
@@ -20990,7 +21038,7 @@
     },
     {
       "name": "download_response_size_mismatch",
-      "value": "下载响应与原文件大小不一致，请从原页面重新下载。"
+      "value": "文件大小异常，下载可能不完整，请重新下载。"
     },
     {
       "name": "download_connection_lost",

@@ -10,8 +10,9 @@ import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppRuntimeContext } from '../../app/runtime/AppRuntimeContext';
 import { resolveAppResourceText } from '../../core/resources/AppResourceText';
+import { resolveDownloadV2ExportState } from '../../domain/downloadv2/DownloadV2ExportState';
 import { DownloadV2TaskEntity } from '../../domain/downloadv2/DownloadV2TaskEntity';
-import { DownloadV2Status, isDownloadV2TerminalStatus } from '../../domain/downloadv2/DownloadV2Types';
+import { DownloadV2Status } from '../../domain/downloadv2/DownloadV2Types';
 
 const DOMAIN = 0x0000;
 const TAG = 'DownloadV2SystemNotify';
@@ -34,10 +35,14 @@ interface DownloadV2BackgroundNotificationState {
   progressPublished: boolean;
   lastProgressPercent: number;
   lastProgressAt: number;
+  lastTaskCount: number;
+  lastSavingCount: number;
+  lastPrimaryGuid: string;
 }
 
 interface DownloadV2AggregateProgress {
   taskCount: number;
+  savingCount: number;
   primaryTask: DownloadV2TaskEntity;
   totalBytes: number;
   receivedBytes: number;
@@ -46,9 +51,18 @@ interface DownloadV2AggregateProgress {
   totalEstimated: boolean;
 }
 
+type DownloadV2NotificationOutcome = 'saved' | 'export_failed' | 'download_failed';
+
+interface DownloadV2TerminalNotification {
+  guid: string;
+  outcome: DownloadV2NotificationOutcome;
+  fileName: string;
+}
+
 export class DownloadV2SystemNotificationService {
-  private runningTasksByGuid: Record<string, DownloadV2TaskEntity | undefined> = {};
-  private terminalNotificationQueue: DownloadV2TaskEntity[] = [];
+  private readonly runningTasksByGuid: Map<string, DownloadV2TaskEntity> = new Map();
+  private readonly terminalByGuid: Map<string, DownloadV2TerminalNotification> = new Map();
+  private terminalNotificationQueue: DownloadV2TerminalNotification[] = [];
   private backgroundState?: DownloadV2BackgroundNotificationState;
   private notificationPermissionRequested: boolean = false;
   private downloadTemplateSupported?: boolean;
@@ -56,21 +70,44 @@ export class DownloadV2SystemNotificationService {
   private reconcileRunning: boolean = false;
 
   handleTaskChanged(task: DownloadV2TaskEntity, previousStatus?: DownloadV2Status): void {
-    if (task.privacyMode === 'private') {
-      this.runningTasksByGuid[task.guid] = undefined;
-      this.requestReconcile();
+    if (task.privacyMode === 'private' || task.dataScope === 'session_ephemeral') {
+      this.handleTaskRemoved(task.guid);
       return;
     }
-    this.runningTasksByGuid[task.guid] = task.status === 'running' ? task : undefined;
-    if (isDownloadV2TerminalStatus(task.status) && task.status !== previousStatus &&
-      (task.status === 'completed' || task.status === 'failed')) {
-      this.terminalNotificationQueue.push(task);
+    const exportState = task.status === 'completed' ? resolveDownloadV2ExportState(task) : undefined;
+    if (exportState === 'local_only') {
+      this.handleTaskRemoved(task.guid);
+      return;
+    }
+    if (task.status === 'running' || exportState === 'saving') {
+      // The network transfer and export share a single dataTransfer task.
+      this.runningTasksByGuid.set(task.guid, task);
+      this.terminalByGuid.delete(task.guid);
+    } else {
+      const wasActive = this.runningTasksByGuid.delete(task.guid);
+      const outcome: DownloadV2NotificationOutcome | undefined = task.status === 'failed' ? 'download_failed' :
+        exportState === 'failed' ? 'export_failed' : exportState === 'saved' ? 'saved' : undefined;
+      const previous = this.terminalByGuid.get(task.guid);
+      if (outcome === undefined) {
+        this.terminalByGuid.delete(task.guid);
+      } else if (previous?.outcome !== outcome) {
+        const notice: DownloadV2TerminalNotification = {
+          guid: task.guid, outcome: outcome, fileName: this.resolveFileName(task)
+        };
+        this.terminalByGuid.set(task.guid, notice);
+        // Export transitions keep status=completed. Suppress already terminal
+        // rows on startup, but notify when a restored save reaches its result.
+        if (wasActive || previousStatus !== task.status || previous !== undefined) {
+          this.terminalNotificationQueue.push(notice);
+        }
+      }
     }
     this.requestReconcile();
   }
 
   handleTaskRemoved(guid: string): void {
-    this.runningTasksByGuid[guid.trim()] = undefined;
+    this.runningTasksByGuid.delete(guid.trim());
+    this.terminalByGuid.delete(guid.trim());
     this.requestReconcile();
   }
 
@@ -101,22 +138,22 @@ export class DownloadV2SystemNotificationService {
 
   private async reconcile(): Promise<void> {
     await this.publishQueuedTerminalNotifications();
-    const runningTasks = this.listRunningTasks();
-    if (runningTasks.length <= 0) {
+    let active = Array.from(this.runningTasksByGuid.values());
+    if (active.length <= 0) {
       await this.stopBackgroundTask();
       return;
     }
-    const state = await this.ensureBackgroundTask(runningTasks[0]);
+    const state = await this.ensureBackgroundTask(active[0]);
     if (state === undefined) {
       return;
     }
-    await this.publishProgressNotification(this.buildAggregateProgress(runningTasks), state);
-  }
-
-  private listRunningTasks(): DownloadV2TaskEntity[] {
-    return Object.keys(this.runningTasksByGuid)
-      .map((guid: string): DownloadV2TaskEntity | undefined => this.runningTasksByGuid[guid])
-      .filter((task?: DownloadV2TaskEntity): boolean => task !== undefined) as DownloadV2TaskEntity[];
+    // A short transfer may have finished while permission or the proxy was pending.
+    if (this.reconcileRequested) {
+      active = Array.from(this.runningTasksByGuid.values());
+    }
+    if (active.length > 0) {
+      await this.publishProgressNotification(this.buildAggregateProgress(active), state);
+    }
   }
 
   private async ensureBackgroundTask(
@@ -137,7 +174,10 @@ export class DownloadV2SystemNotificationService {
       systemProxyActive: false,
       progressPublished: false,
       lastProgressPercent: -1,
-      lastProgressAt: 0
+      lastProgressAt: 0,
+      lastTaskCount: 0,
+      lastSavingCount: 0,
+      lastPrimaryGuid: ''
     };
     this.backgroundState = state;
     try {
@@ -232,16 +272,24 @@ export class DownloadV2SystemNotificationService {
     }
     const now = Date.now();
     if (state.progressPublished &&
+      state.lastTaskCount === progress.taskCount && state.lastSavingCount === progress.savingCount &&
+      (progress.taskCount > 1 || state.lastPrimaryGuid === progress.primaryTask.guid) &&
       Math.abs(progress.progressPercent - state.lastProgressPercent) < MIN_PROGRESS_PERCENT_DELTA &&
       now - state.lastProgressAt < MIN_PROGRESS_NOTIFICATION_INTERVAL_MS) {
       return;
     }
     const request = await this.buildProgressNotificationRequest(progress, state);
+    if (this.runningTasksByGuid.get(progress.primaryTask.guid)?.status !== progress.primaryTask.status) {
+      return;
+    }
     try {
       await notificationManager.publish(request);
       state.progressPublished = true;
       state.lastProgressPercent = progress.progressPercent;
       state.lastProgressAt = now;
+      state.lastTaskCount = progress.taskCount;
+      state.lastSavingCount = progress.savingCount;
+      state.lastPrimaryGuid = progress.primaryTask.guid;
     } catch (error) {
       this.logNotificationFailure('publish progress', progress.primaryTask.guid, error as BusinessError);
     }
@@ -293,7 +341,8 @@ export class DownloadV2SystemNotificationService {
       request.template = {
         name: 'downloadTemplate',
         data: {
-          title: resolveAppResourceText($r('app.string.download_notification_downloading')),
+          title: progress.savingCount === progress.taskCount ? title :
+            resolveAppResourceText($r('app.string.download_notification_downloading')),
           fileName: fileName,
           progressValue: progress.progressPercent
         }
@@ -308,40 +357,48 @@ export class DownloadV2SystemNotificationService {
     }
     const queued = this.terminalNotificationQueue.slice();
     this.terminalNotificationQueue = [];
-    for (const task of queued) {
-      await this.publishTerminalNotification(task);
+    for (const notice of queued) {
+      await this.publishTerminalNotification(notice);
     }
   }
 
-  private async publishTerminalNotification(task: DownloadV2TaskEntity): Promise<void> {
-    if (!this.canPublishNotification() || !AppRuntimeContext.hasUIAbilityContext()) {
+  private async publishTerminalNotification(notice: DownloadV2TerminalNotification): Promise<void> {
+    if (this.terminalByGuid.get(notice.guid) !== notice ||
+      !this.canPublishNotification() || !AppRuntimeContext.hasUIAbilityContext()) {
       return;
     }
-    const completed = task.status === 'completed';
-    const request: notificationManager.NotificationRequest = {
-      id: this.buildTerminalNotificationId(task.guid) + (completed ? 0 : DOWNLOAD_FAILURE_NOTIFICATION_OFFSET),
-      notificationSlotType: notificationManager.SlotType.CONTENT_INFORMATION,
-      wantAgent: await this.createOpenDownloadsWantAgent(AppRuntimeContext.getUIAbilityContext()),
-      content: {
-        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
-        normal: {
-          title: resolveAppResourceText(completed
-            ? $r('app.string.download_status_complete')
-            : $r('app.string.download_status_failed')),
-          text: this.resolveFileName(task),
-          additionalText: resolveAppResourceText($r('app.string.download_notification_tap'))
-        }
-      }
-    };
     try {
+      const agent = await this.createOpenDownloadsWantAgent(AppRuntimeContext.getUIAbilityContext());
+      if (this.terminalByGuid.get(notice.guid) !== notice) {
+        return;
+      }
+      // A successful retry replaces the previous export failure for this file.
+      const id = this.buildTerminalNotificationId(notice.guid) +
+        (notice.outcome === 'download_failed' ? DOWNLOAD_FAILURE_NOTIFICATION_OFFSET : 0);
+      const request: notificationManager.NotificationRequest = {
+        id: id,
+        notificationSlotType: notificationManager.SlotType.CONTENT_INFORMATION,
+        wantAgent: agent,
+        content: {
+          notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+          normal: {
+            title: resolveAppResourceText(notice.outcome === 'saved' ? $r('app.string.download_status_complete') :
+              notice.outcome === 'export_failed' ? $r('app.string.download_export_failed_short') :
+              $r('app.string.download_status_failed')),
+            text: notice.fileName,
+            additionalText: resolveAppResourceText($r('app.string.download_notification_tap'))
+          }
+        }
+      };
       await notificationManager.publish(request);
     } catch (error) {
-      this.logNotificationFailure('publish terminal', task.guid, error as BusinessError);
+      this.logNotificationFailure('publish terminal', notice.guid, error as BusinessError);
     }
   }
 
   private buildAggregateProgress(tasks: DownloadV2TaskEntity[]): DownloadV2AggregateProgress {
     let primaryTask = tasks[0];
+    let savingCount = 0;
     let totalBytes = 0;
     let receivedBytes = 0;
     let totalWeight = 0;
@@ -350,7 +407,11 @@ export class DownloadV2SystemNotificationService {
     let totalKnown = true;
     let totalEstimated = false;
     tasks.forEach((task: DownloadV2TaskEntity): void => {
-      if (task.timing.updatedAt > primaryTask.timing.updatedAt) primaryTask = task;
+      if (task.status === 'completed') savingCount += 1;
+      if ((task.status === 'running' && primaryTask.status !== 'running') ||
+        (task.status === primaryTask.status && task.timing.updatedAt > primaryTask.timing.updatedAt)) {
+        primaryTask = task;
+      }
       const fraction = resolveDownloadProgressFraction(task.progress);
       const total = resolveDownloadDisplayTotal(task.progress);
       const weight = Math.max(1, total);
@@ -366,6 +427,7 @@ export class DownloadV2SystemNotificationService {
       ? Math.min(99, Math.max(0, Math.floor(completedWeight * 100 / totalWeight))) : 0;
     return {
       taskCount: tasks.length,
+      savingCount: savingCount,
       primaryTask: primaryTask,
       totalBytes: totalKnown ? totalBytes : 0,
       receivedBytes: receivedBytes,
@@ -376,13 +438,23 @@ export class DownloadV2SystemNotificationService {
   }
 
   private buildProgressTitle(progress: DownloadV2AggregateProgress): string {
-    const subject = progress.taskCount === 1
+    if (progress.savingCount === progress.taskCount) {
+      return resolveAppResourceText($r('app.string.download_export_saving'));
+    }
+    const downloading = progress.taskCount - progress.savingCount;
+    const subject = downloading === 1
       ? resolveAppResourceText($r('app.string.download_notification_downloading'))
-      : resolveAppResourceText($r('app.string.download_notification_files', progress.taskCount));
+      : resolveAppResourceText($r('app.string.download_notification_files', downloading));
     return progress.progressDeterminate ? `${subject} ${progress.progressPercent}%` : subject;
   }
 
   private buildProgressAdditionalText(progress: DownloadV2AggregateProgress): string {
+    if (progress.savingCount === progress.taskCount) {
+      return progress.receivedBytes > 0 ? this.formatSize(progress.receivedBytes) : '';
+    }
+    if (progress.savingCount > 0) {
+      return resolveAppResourceText($r('app.string.download_export_saving'));
+    }
     if (!progress.progressDeterminate || progress.totalBytes <= 0) {
       return `${this.formatSize(progress.receivedBytes)} · ${this.formatSpeed(progress.primaryTask)}`;
     }

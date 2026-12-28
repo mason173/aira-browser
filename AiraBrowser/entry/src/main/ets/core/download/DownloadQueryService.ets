@@ -1,10 +1,10 @@
 import {
   DownloadQueryGroup,
   DownloadTaskBoundary,
-  getDownloadV2QueryGroup,
   matchesDownloadTaskBoundary
 } from '../../domain/download/DownloadTypes';
 import { DownloadV2TaskEntity } from '../../domain/downloadv2/DownloadV2TaskEntity';
+import { resolveDownloadTaskGroup } from './DownloadExportPresentation';
 
 export interface DownloadQueryInput {
   tasks: DownloadV2TaskEntity[];
@@ -58,7 +58,7 @@ export class DownloadQueryService {
       other: 0
     };
     filteredTasks.forEach((task: DownloadV2TaskEntity) => {
-      const group = getDownloadV2QueryGroup(task.status);
+      const group = resolveDownloadTaskGroup(task);
       if (group === 'in_progress') {
         counts.active += 1;
         return;
@@ -118,7 +118,7 @@ export class DownloadQueryService {
     if (group === 'all') {
       return tasks.slice();
     }
-    return tasks.filter((task: DownloadV2TaskEntity) => getDownloadV2QueryGroup(task.status) === group);
+    return tasks.filter((task: DownloadV2TaskEntity) => resolveDownloadTaskGroup(task) === group);
   }
 
   private sortByRecency(tasks: DownloadV2TaskEntity[]): DownloadV2TaskEntity[] {

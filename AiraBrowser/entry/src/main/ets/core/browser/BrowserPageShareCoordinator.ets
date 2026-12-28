@@ -27,6 +27,7 @@ interface BrowserPageShareSession {
   url: string;
   qr?: WebPageQrCodeImage;
   qrLoading: boolean;
+  copyRevision: number;
 }
 
 export interface BrowserPageShareShell {
@@ -71,12 +72,21 @@ export class BrowserPageShareCoordinator {
       context: context,
       title: title.trim() || link,
       url: link,
-      qrLoading: true
+      qrLoading: true,
+      copyRevision: 0
     };
     this.session = session;
     this.publish(session);
     this.shell.openDialog();
     void this.generateQr(session);
+  }
+
+  handleDidAppear(): void {
+    const session = this.session;
+    if (session === undefined || this.closing || session.copyRevision > 0) {
+      return;
+    }
+    void this.copyLink(session, false);
   }
 
   handleAction(action: BrowserPageShareAction): void {
@@ -89,7 +99,7 @@ export class BrowserPageShareCoordinator {
         this.close();
         return;
       case 'copy':
-        void this.copyLink(session);
+        void this.copyLink(session, true);
         return;
       case 'save_qr':
         void this.saveQr(session);
@@ -128,18 +138,21 @@ export class BrowserPageShareCoordinator {
     this.publish(session);
   }
 
-  private async copyLink(session: BrowserPageShareSession): Promise<void> {
+  private async copyLink(session: BrowserPageShareSession, manual: boolean): Promise<void> {
+    // A manual tap supersedes any pending automatic feedback for this dialog.
+    const revision = ++session.copyRevision;
     const result = await this.clipboardService.copyText({
       value: session.url,
       emptyMessage: $r('app.string.web_page_share_no_url'),
-      successMessage: $r('app.string.reader_copy_link_done')
+      successMessage: manual ? $r('app.string.reader_copy_link_done') : $r('app.string.web_page_share_auto_copied')
     });
-    if (this.session === session && !this.closing) {
-      if (result.ok) {
-        this.close();
-      }
-      this.shell.showToast(result.message);
+    if (this.session !== session || this.closing || revision !== session.copyRevision || (!manual && !result.ok)) {
+      return;
     }
+    if (manual && result.ok) {
+      this.close();
+    }
+    this.shell.showToast(result.message);
   }
 
   private async saveQr(session: BrowserPageShareSession): Promise<void> {

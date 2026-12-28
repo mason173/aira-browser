@@ -796,6 +796,13 @@
       "lucideSlug": "scan-search"
     },
     {
+      "glyph": "toolbar-exit-browser",
+      "sourceFile": "svg/toolbar-exit-browser.svg",
+      "codePoint": 60964,
+      "sourceSha256": "ba7de35c8983139dcd9e416b59238876fd182610c036b1be4d75d6a9b2659ccd",
+      "lucideSlug": "power"
+    },
+    {
       "glyph": "toolbar-expand-hint",
       "sourceFile": "svg/toolbar-expand-hint.svg",
       "codePoint": 60934,

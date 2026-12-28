@@ -210,18 +210,18 @@ function accountCapsuleHugsName(source) {
   }
   const end = source.indexOf('\n  @Builder', start + 1);
   const body = end > start ? source.slice(start, end) : source.slice(start);
+  // The name and badge now share a weighted Row. Only the name can shrink,
+  // and no weighted child or spacer may separate the badge from the name.
+  const nameAt = body.indexOf('Text(this.liveAccountCapsule.label)');
   const badgeAt = body.indexOf('SettingsMembershipBadge({ kind: this.liveAccountCapsule.membershipBadge })');
-  const spacerAt = body.indexOf('Blank().layoutWeight(1)');
+  const groupWeightAt = body.indexOf('.layoutWeight(1)', nameAt);
   const chevronAt = body.indexOf("airaIconId: 'browser.toolbar.chevronRight'");
-  if (badgeAt < 0 || spacerAt < 0 || chevronAt < 0) {
+  if (!(nameAt >= 0 && nameAt < badgeAt && badgeAt < groupWeightAt && groupWeightAt < chevronAt)) {
     return false;
   }
-  // Badge before the spacer, spacer before the chevron.
-  if (!(badgeAt < spacerAt && spacerAt < chevronAt)) {
-    return false;
-  }
-  // The name itself must not stretch, or it would push the badge away from it.
-  return !/Text\(this\.liveAccountCapsule\.label\)[\s\S]{0,400}?\.layoutWeight\(1\)/.test(body);
+  const name = body.slice(nameAt, badgeAt);
+  return name.includes('.flexShrink(1)') && name.includes('TextOverflow.Ellipsis') &&
+    !name.includes('Blank(') && body.slice(badgeAt, groupWeightAt).includes('.flexShrink(0)');
 }
 
 const accountCapsuleViewModelPath = path.join(repoRoot,

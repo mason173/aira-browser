@@ -15,7 +15,12 @@ for check in \
   check-aira-media-resource-names.cjs \
   check-aira-media-durations.cjs \
   check-aira-download-directory-lifecycle.cjs \
+  check-aira-download-folder-settings.cjs \
   check-aira-download-export-ghost-guard.cjs \
+  check-aira-download-direct-target.cjs \
+  check-aira-download-save-recovery.cjs \
+  check-aira-download-export-notifications.cjs \
+  check-aira-download-export-ui.cjs \
   check-aira-download-selection.cjs \
   check-aira-download-rewind-does-not-move-page.cjs
 do

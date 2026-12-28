@@ -374,7 +374,7 @@ export class ArkWebDownloadBridge implements PlatformDownloadAdapter {
     const url = this.readUrl(item);
     const originalUrl = this.readOriginalUrl(item);
     const referrerUrl = this.readReferrerUrl(item);
-    return {
+    const snapshot: PlatformDownloadSnapshot = {
       guid: this.readGuid(item),
       url: url,
       originalUrl: originalUrl.length > 0 && originalUrl !== url ? originalUrl : undefined,
@@ -391,6 +391,17 @@ export class ArkWebDownloadBridge implements PlatformDownloadAdapter {
       platformTaskId: `${ARKWEB_TASK_PREFIX}${this.readGuid(item)}`,
       platformTaskToken: this.serializeDownload(item)
     };
+    if (snapshot.state === 'COMPLETED') {
+      try {
+        const path = item.getFullPath().trim();
+        if (path.length > 0) {
+          snapshot.completedPath = path;
+        }
+      } catch (_error) {
+        // The caller can still verify the originally requested download path.
+      }
+    }
+    return snapshot;
   }
 
   private readGuid(item: webview.WebDownloadItem): string {

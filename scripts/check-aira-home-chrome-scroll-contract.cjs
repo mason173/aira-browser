@@ -400,14 +400,49 @@ function checkFloatingToolbarMaterial() {
     renderer.indexOf('@Prop materialShadowColor:'));
   const bindings = [...renderer.matchAll(/barStyle: this\.(\w+BarStyle),/g)].map(match => match[1]);
   assert(fields.length > 0 && bindings.length === 4 && new Set(bindings).size === 4,
-    'each toolbar segment and the compact capsule must bind its own persistent style');
+    'each toolbar segment and the compact capsule must bind a stable style field');
+  const syncMethods = ['syncPresentation', 'isCompactProgressSettled', 'shouldSwapDisplayContent',
+    'applyPresentationMetadata', 'syncWebProtectionFeedbackCrossfade', 'shouldPresentWebProtectionFeedback']
+    .map(name => toolbarMethod(renderer, name));
+  const { BrowserBottomChromePresentationViewModel } = evaluateChromePresentationModule();
+  const model = new BrowserBottomChromePresentationViewModel();
   for (const level of Object.values(uiMaterial.MaterialLevel)) {
     let levelReads = 0;
     uiMaterial.getGlobalMaterialLevel = () => { levelReads++; return level; };
-    const mounted = toolbarProbe([fields], { createInteractiveFloatingBarStyle, shouldInvertFloatingToolbarColors });
-    const materials = bindings.map(name => mounted[name]?.systemMaterial);
+    const mounted = toolbarProbe([fields, ...syncMethods], {
+      createInteractiveFloatingBarStyle, shouldInvertFloatingToolbarColors,
+      BROWSER_BOTTOM_CHROME_PROGRESS_EPSILON: 0.001
+    });
+    const styles = bindings.map(name => mounted[name]);
+    const materials = styles.map(style => style?.systemMaterial);
     const invert = level === uiMaterial.MaterialLevel.EXQUISITE;
-    assert(levelReads === 1 && new Set(materials).size === 4 && materials.every((material, i) =>
+    const expectedCount = invert ? 1 : 4;
+    assert(new Set(styles).size === expectedCount && new Set(materials).size === expectedCount,
+      'share one automatic style across both rails on EXQUISITE and keep separate lower-tier plates');
+    // Simulate fresh, equivalent web presentations while the page is idle. Any new
+    // motion or display swap would call unbound animation methods and fail this probe.
+    for (const scrollPresentation of ['resting', 'compact']) {
+      const facts = {
+        ...buildChromePresentationFacts('low'), scrollPresentation,
+        webProtectionFeedback: { visible: false, displayText: '', accessibilityLabel: '' }
+      };
+      const initial = model.buildPresentation(facts);
+      Object.assign(mounted, {
+        currentPresentation: initial, targetFrame: initial.frame, compactFrame: initial.compactFrame,
+        targetScrollCompactProgress: initial.scrollCompactProgress,
+        lastDebugProtectionFeedbackVisible: initial.centerContent.webProtectionFeedback.visible,
+        lastDebugProtectionFeedbackMode: initial.mode, isAddressContextMenuEligible: () => false,
+        isSearchEngineMenuVisible: () => false, clearFocusReadyTimer() {}
+      });
+      for (let i = 0; i < 10; i++) {
+        mounted.presentation = model.buildPresentation(facts);
+        mounted.syncPresentation();
+        assert(mounted.compactFrame === initial.compactFrame && mounted.targetFrame === initial.frame &&
+          bindings.every((name, index) => mounted[name] === styles[index]),
+          'idle web updates must keep the existing toolbar geometry and native style references');
+      }
+    }
+    assert(levelReads === 1 && materials.every((material, i) =>
       material && material === mounted[bindings[i]].systemMaterial &&
       material.options.colorInvert === invert && material.options.materialColor === undefined &&
       material.options.style === uiMaterial.ImmersiveStyle.THIN && material.options.applyShadow &&

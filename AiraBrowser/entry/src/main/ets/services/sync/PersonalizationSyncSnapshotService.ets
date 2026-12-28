@@ -137,17 +137,22 @@ export class PersonalizationSyncSnapshotPolicy {
     const alternatePayload = alternateSection.payload as PersonalizationCorePreferencesPayload;
     const preferredToolbar = preferredPayload.toolbarLayout;
     const alternateToolbar = alternatePayload.toolbarLayout;
-    if (alternateToolbar === undefined || (preferredToolbar !== undefined &&
-      this.normalizeTimestamp(alternateToolbar.updatedAt) <= this.normalizeTimestamp(preferredToolbar.updatedAt))) {
+    const useAlternate = alternateToolbar !== undefined && (preferredToolbar === undefined ||
+      this.normalizeTimestamp(alternateToolbar.updatedAt) > this.normalizeTimestamp(preferredToolbar.updatedAt));
+    const selected = useAlternate ? alternateToolbar : preferredToolbar;
+    if (selected === undefined) {
       return preferredSection;
     }
-    const mergedToolbar: PersonalizationCoreToolbarLayoutPreferences = {
-      primaryActionIds: alternateToolbar.primaryActionIds?.slice(),
-      secondaryActionIds: alternateToolbar.secondaryActionIds?.slice(),
-      updatedAt: alternateToolbar.updatedAt
-    };
+    const mergedToolbar = this.completeLegacyToolbar(selected, useAlternate ? preferredToolbar : alternateToolbar);
+    if (mergedToolbar === preferredToolbar) {
+      return preferredSection;
+    }
     const mergedPayload = this.cloneObject<PersonalizationCorePreferencesPayload>(preferredPayload);
-    mergedPayload.toolbarLayout = mergedToolbar;
+    mergedPayload.toolbarLayout = {
+      primaryActionIds: mergedToolbar.primaryActionIds?.slice(),
+      secondaryActionIds: mergedToolbar.secondaryActionIds?.slice(),
+      updatedAt: mergedToolbar.updatedAt
+    };
     return {
       enabled: preferredSection.enabled,
       updatedAt: Math.max(
@@ -156,6 +161,32 @@ export class PersonalizationSyncSnapshotPolicy {
       ),
       payload: mergedPayload
     };
+  }
+
+  // Older builds filter exitBrowser out of both lists. Hiding it on a capable build
+  // always puts it in the secondary list, so absence is never an explicit removal.
+  completeLegacyToolbar(
+    layout: PersonalizationCoreToolbarLayoutPreferences,
+    reference: PersonalizationCoreToolbarLayoutPreferences | undefined
+  ): PersonalizationCoreToolbarLayoutPreferences {
+    const action = 'exitBrowser';
+    if (!layout.primaryActionIds || !layout.secondaryActionIds ||
+      layout.primaryActionIds.includes(action) || layout.secondaryActionIds.includes(action)) {
+      return layout;
+    }
+    const visibleIndex = reference?.primaryActionIds?.indexOf(action) ?? -1;
+    const hiddenIndex = reference?.secondaryActionIds?.indexOf(action) ?? -1;
+    if (visibleIndex < 0 && hiddenIndex < 0) {
+      return layout;
+    }
+    const primary = layout.primaryActionIds.slice();
+    const secondary = layout.secondaryActionIds.slice();
+    if (visibleIndex >= 0) {
+      primary.splice(visibleIndex, 0, action);
+    } else {
+      secondary.splice(hiddenIndex, 0, action);
+    }
+    return { primaryActionIds: primary, secondaryActionIds: secondary, updatedAt: layout.updatedAt };
   }
 
   sanitizeSectionForProvider(
@@ -1518,10 +1549,14 @@ export class PersonalizationSyncSnapshotService extends PersonalizationSyncSnaps
     }
     if (payload.toolbarLayout !== undefined) {
       const current = preferences.toolbarLayout;
+      const incoming = this.completeLegacyToolbar(payload.toolbarLayout, {
+        primaryActionIds: current.primaryActionIds,
+        secondaryActionIds: current.secondaryActionIds
+      });
       await this.dependencies.preferencesRepository.updateToolbarLayoutSettings({
-        primaryActionIds: payload.toolbarLayout.primaryActionIds?.slice() ?? current.primaryActionIds.slice(),
-        secondaryActionIds: payload.toolbarLayout.secondaryActionIds?.slice() ?? current.secondaryActionIds.slice(),
-        updatedAt: payload.toolbarLayout.updatedAt ?? current.updatedAt
+        primaryActionIds: incoming.primaryActionIds?.slice() ?? current.primaryActionIds.slice(),
+        secondaryActionIds: incoming.secondaryActionIds?.slice() ?? current.secondaryActionIds.slice(),
+        updatedAt: incoming.updatedAt ?? current.updatedAt
       }, 'sync');
       await onCoreApplied?.(this.buildCorePreferencesPayload());
     }

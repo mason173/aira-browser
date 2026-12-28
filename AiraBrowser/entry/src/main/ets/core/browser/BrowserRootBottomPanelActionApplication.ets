@@ -7,6 +7,7 @@ import {
 } from '../../common/models/BrowserModels';
 import { BrowserTabState, isBrowserTabTerminalBackAvailable } from '../tabs/TabManager';
 import { BrowserWebPrintService } from '../../services/web/BrowserWebPrintService';
+import { BrowserApplicationTerminationService } from '../../services/browser/BrowserApplicationTerminationService';
 import { BrowserActiveTabRuntimeRestoreCoordinator } from '../../services/web/BrowserActiveTabRuntimeRestoreCoordinator';
 import { ManualElementHideRuntimeCoordinator } from '../adblock/ManualElementHideRuntimeCoordinator';
 import { OfflinePageSaveCoordinator } from '../offline/OfflinePageSaveCoordinator';
@@ -54,6 +55,7 @@ import {
 import { BrowserWebHistoryCommandRuntimeCoordinator } from './BrowserWebHistoryCommandRuntimeCoordinator';
 import { BrowserRuntimeLifecyclePort } from '../../services/web/BrowserRuntimeLifecyclePort';
 import { AppIconResources } from '../resources/AppIconResources';
+import { resolveAppResourceText } from '../resources/AppResourceText';
 import { resolveCurrentSiteHost } from './AddressDisplayFormatter';
 import { BrowserBottomAddressPanelHeaderAction } from './BrowserBottomAddressPanelViewModel';
 import {
@@ -119,6 +121,7 @@ export interface BrowserRootBottomPanelFixedActionShell extends
 }
 
 interface BrowserRootBottomPanelFixedActionDependencies {
+  terminationService: BrowserApplicationTerminationService;
   activeTabRuntimeRestoreCoordinator: BrowserActiveTabRuntimeRestoreCoordinator;
   appProxyQuickSheetCoordinator: AppProxyQuickSheetCoordinator;
   bookmarkActionCoordinator: BrowserBookmarkActionCoordinator;
@@ -324,6 +327,7 @@ export class BrowserRootBottomPanelFixedActionApplication implements BrowserRoot
 
   private isShellDepartingPanelAction(isHomeLane: boolean, actionId: string): boolean {
     switch (actionId) {
+      case 'exitBrowser':
       case 'settings':
       case 'history':
       case 'openBookmarks':
@@ -345,6 +349,10 @@ export class BrowserRootBottomPanelFixedActionApplication implements BrowserRoot
   ): BrowserRootBottomPanelShellAction | undefined {
     if (dispatch.lane === 'header') {
       return this.applyHeaderAction(dispatch.actionId, showHomePage);
+    }
+    if (dispatch.actionId === 'exitBrowser') {
+      void this.exitBrowser();
+      return undefined;
     }
     if (dispatch.lane === 'home') {
       return this.applyHomeAction(dispatch.actionId);
@@ -627,6 +635,14 @@ export class BrowserRootBottomPanelFixedActionApplication implements BrowserRoot
       activeTabId: facts.activeTabId,
       tabs: facts.tabs
     }, this.shell);
+  }
+
+  private async exitBrowser(): Promise<void> {
+    try {
+      await this.dependencies.terminationService.terminateCurrentApplication(this.shell.readFacts().context);
+    } catch (_error) {
+      this.shell.showToast(resolveAppResourceText($r('app.string.bottom_panel_exit_browser_failed')));
+    }
   }
 
   private openPageShareDialog(): void {

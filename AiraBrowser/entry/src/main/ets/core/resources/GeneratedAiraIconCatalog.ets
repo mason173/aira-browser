@@ -48,6 +48,7 @@ export type AiraIconId =
   | "browser.toolbar.edit"
   | "browser.toolbar.elementInspection"
   | "browser.toolbar.emptySlot"
+  | "browser.toolbar.exitBrowser"
   | "browser.toolbar.expandHint"
   | "browser.toolbar.fillAddress"
   | "browser.toolbar.forward"
@@ -228,6 +229,7 @@ export type AiraRenderableIconId =
   | "browser.toolbar.edit"
   | "browser.toolbar.elementInspection"
   | "browser.toolbar.emptySlot"
+  | "browser.toolbar.exitBrowser"
   | "browser.toolbar.expandHint"
   | "browser.toolbar.fillAddress"
   | "browser.toolbar.forward"
@@ -417,6 +419,7 @@ export class GeneratedAiraIconCatalog {
       case "browser.toolbar.edit":
       case "browser.toolbar.elementInspection":
       case "browser.toolbar.emptySlot":
+      case "browser.toolbar.exitBrowser":
       case "browser.toolbar.expandHint":
       case "browser.toolbar.fillAddress":
       case "browser.toolbar.forward":
@@ -645,6 +648,8 @@ export class GeneratedAiraIconCatalog {
         return '\uE1BC';
       case "browser.toolbar.emptySlot":
         return '\uEE15';
+      case "browser.toolbar.exitBrowser":
+        return '\uEE24';
       case "browser.toolbar.expandHint":
         return '\uEE06';
       case "browser.toolbar.fillAddress":

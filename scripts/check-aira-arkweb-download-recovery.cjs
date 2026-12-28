@@ -61,7 +61,11 @@ function environment({ recoverable = true, admission = true, synchronousFinish =
         nativeResumes++;
         item.state = states.IN_PROGRESS;
         if (!finishWithoutProgress) delegate.updated(item);
-        if (synchronousFinish) { item.state = states.COMPLETED; delegate.finished(item); }
+        if (synchronousFinish) {
+          item.received = item.getTotalBytes();
+          item.state = states.COMPLETED;
+          delegate.finished(item);
+        }
       }
     }
   };
@@ -125,7 +129,7 @@ function environment({ recoverable = true, admission = true, synchronousFinish =
     'resolveInitialDownloadDriver', 'isHlsCapturedRequest', 'buildPlatformSnapshotFromTask',
     'shouldReconnectPersistedTask', 'reconnectPersistedActiveTasks', 'markTaskRestoreUnavailable', 'buildTaskLostFailure',
     'syncTaskFromPlatformEvent', 'flushSideEffectsForPlatformEvent', 'buildFailureFromPlatformEvent',
-    'resolveEngineEvent', 'resolveResumeCapability',
+    'resolveEngineEvent', 'resolveResumeCapability', 'hasDownloadSizeMismatch', 'incompleteDownloadFailure',
     'isPendingState', 'isRunningState', 'isPausedState', 'isPausingState', 'isCompletedState', 'isCanceledState', 'isFailureState'];
   const methods = names.map(name => {
     const method = owner.members.find(member => member.name?.text === name);
@@ -174,7 +178,7 @@ function environment({ recoverable = true, admission = true, synchronousFinish =
       service.buildFailureFromPlatformEvent = (_event, failure) => failure;
       service.flushSideEffectsForPlatformEvent = async () => {};
     }
-    service.completedPersistenceGuids = {};
+    service.exportsInFlight = new Map();
     service.finalizeCompletedTask = async () => {};
     service.cleanupLocalTempFile = async () => true;
     service.scheduleNextQueuedDownloads = async () => {};
@@ -392,6 +396,21 @@ function taskFor(method, url, snapshot = {}) {
     await interrupt(scenario);
     assert.equal(scenario.task.status, 'failed', 'Replacement must match the original file length');
     assert.equal(scenario.env.curlStarts, 1); assert.equal(scenario.errors.length, 1);
+  });
+  await test('a short or oversized ArkWeb result cannot replace the original total on completion', async () => {
+    for (const [total, received] of [[15631640, 900], [900, 900], [-1, 900], [15631640, 15631641]]) {
+      const { service, item, task, bridge, errors } = await startNetworkScenario();
+      let exports = 0;
+      service.finalizeCompletedTask = async () => { exports++; };
+      item.totalBytes = total;
+      item.received = received;
+      item.state = states.COMPLETED;
+      bridge.handleDownloadEvent('finished', item);
+      assert.equal(task.status, 'failed');
+      assert.equal(task.failure.sourceCode, 18);
+      assert.equal(errors.length, 1);
+      assert.equal(exports, 0);
+    }
   });
   await test('removing a task during compatibility cleanup prevents the replacement request', async () => {
     const scenario = await startNetworkScenario();

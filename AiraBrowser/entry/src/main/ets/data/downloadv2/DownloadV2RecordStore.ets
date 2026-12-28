@@ -20,6 +20,7 @@ import {
   DownloadV2FailureCode,
   DownloadV2Failure,
   DownloadV2PersistenceSnapshot,
+  DownloadV2ExportState,
   DownloadV2ProgressSnapshot,
   DownloadV2RequestContext,
   DownloadV2ResumeCapability,
@@ -81,6 +82,12 @@ interface PersistedDownloadV2ProgressSnapshot {
 }
 
 interface PersistedDownloadV2PersistenceSnapshot {
+  exportState?: DownloadV2ExportState;
+  exportTargetUri?: string;
+  exportTargetBytes?: number;
+  exportTargetDisplayPath?: string;
+  requestedFolderUri?: string;
+  directFolderUri?: string;
   tempFilePath?: string;
   finalFileUri?: string;
   finalDisplayPath?: string;
@@ -369,6 +376,12 @@ export class ArkDownloadV2RecordStore implements DownloadV2RecordStore {
         speedBytesPerSecond: record.progress.speedBytesPerSecond
       },
       persistence: {
+        exportState: record.persistence.exportState,
+        exportTargetUri: record.persistence.exportTargetUri,
+        exportTargetBytes: record.persistence.exportTargetBytes,
+        exportTargetDisplayPath: record.persistence.exportTargetDisplayPath,
+        requestedFolderUri: record.persistence.requestedFolderUri,
+        directFolderUri: record.persistence.directFolderUri,
         tempFilePath: record.persistence.tempFilePath,
         finalFileUri: record.persistence.finalFileUri,
         finalDisplayPath: record.persistence.finalDisplayPath,
@@ -439,6 +452,12 @@ export class ArkDownloadV2RecordStore implements DownloadV2RecordStore {
 
   private toPersistenceSnapshot(snapshot?: PersistedDownloadV2PersistenceSnapshot): DownloadV2PersistenceSnapshot {
     return {
+      exportState: this.normalizeExportState(snapshot?.exportState),
+      exportTargetUri: this.normalizeOptionalString(snapshot?.exportTargetUri),
+      exportTargetBytes: this.normalizeNonNegativeNumber(snapshot?.exportTargetBytes),
+      exportTargetDisplayPath: this.normalizeOptionalString(snapshot?.exportTargetDisplayPath),
+      requestedFolderUri: typeof snapshot?.requestedFolderUri === 'string' ? snapshot.requestedFolderUri.trim() : undefined,
+      directFolderUri: this.normalizeOptionalString(snapshot?.directFolderUri),
       tempFilePath: this.normalizeOptionalString(snapshot?.tempFilePath),
       finalFileUri: this.normalizeOptionalString(snapshot?.finalFileUri),
       finalDisplayPath: this.normalizeOptionalString(snapshot?.finalDisplayPath),
@@ -610,6 +629,10 @@ export class ArkDownloadV2RecordStore implements DownloadV2RecordStore {
     }
   }
 
+  private normalizeExportState(value?: string): DownloadV2ExportState | undefined {
+    return value === 'saving' || value === 'failed' || value === 'saved' || value === 'local_only' ? value : undefined;
+  }
+
   private normalizeDownloadDriver(value?: string): DownloadV2Driver | undefined {
     return normalizeDownloadV2DriverValue(value);
   }
@@ -717,25 +740,7 @@ function cloneDownloadV2TaskEntity(task: DownloadV2TaskEntity): DownloadV2TaskEn
       receivedBytes: task.progress.receivedBytes,
       speedBytesPerSecond: task.progress.speedBytesPerSecond
     },
-    persistence: {
-      tempFilePath: task.persistence.tempFilePath,
-      finalFileUri: task.persistence.finalFileUri,
-      finalDisplayPath: task.persistence.finalDisplayPath,
-      partialFilePath: task.persistence.partialFilePath,
-      finalFilePath: task.persistence.finalFilePath,
-      writtenBytes: task.persistence.writtenBytes,
-      expectedTotalBytes: task.persistence.expectedTotalBytes,
-      etag: task.persistence.etag,
-      lastModified: task.persistence.lastModified,
-      acceptRanges: task.persistence.acceptRanges,
-      contentRange: task.persistence.contentRange,
-      validatorCapturedAt: task.persistence.validatorCapturedAt,
-      downloadDriver: task.persistence.downloadDriver,
-      resumeMode: task.persistence.resumeMode,
-      needsFullRestart: task.persistence.needsFullRestart,
-      restartReason: task.persistence.restartReason,
-      segmentPlan: cloneDownloadV2SegmentPlanSnapshot(task.persistence.segmentPlan)
-    },
+    persistence: task.persistence,
     runtime: {
       platformTaskId: task.runtime.platformTaskId,
       platformTaskToken: task.runtime.platformTaskToken,

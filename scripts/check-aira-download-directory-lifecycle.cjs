@@ -24,6 +24,10 @@ function environment({ existingGrant = false, overlapProbeStats = false, failPro
   const handles = new Map();
   const policies = [];
   const persisted = new Set(existingGrant ? [selectedFolderUri] : []);
+  const runtime = {
+    getApplicationContext: () => ({ cacheDir: '/sandbox/cache' }),
+    hasUIAbilityContext: () => false
+  };
   let temporary = false;
   let active = false;
   let nextFd = 1;
@@ -58,6 +62,8 @@ function environment({ existingGrant = false, overlapProbeStats = false, failPro
       async revokePermission(items) { for (const item of items) { checkMode(item); persisted.delete(item.uri); } }
     },
     picker: {
+      DocumentSaveOptions: class {},
+      DocumentPickerMode: { DOWNLOAD: 2 },
       DocumentSelectOptions: class {},
       DocumentSelectMode: { FOLDER: 1 },
       DocumentViewPicker: class {
@@ -69,15 +75,16 @@ function environment({ existingGrant = false, overlapProbeStats = false, failPro
       getUriFromPath: value => `file://com.aira.browser${value}`
     },
     fileIo: {
-      OpenMode: { CREATE: 1, READ_WRITE: 2, TRUNC: 4 },
+      OpenMode: { READ_ONLY: 0, CREATE: 1, READ_WRITE: 2, TRUNC: 4 },
       async access(uri) { return files.has(uri); },
       async mkdir(uri) { files.set(uri, { size: 0 }); },
-      async open(uri) {
+      async open(uri, mode) {
         if (uri.startsWith('file://docs/')) {
           requireAccess();
           if (uriCreateUnsupported) throw { code: 13900002, message: 'No such file or directory' };
         }
-        const entry = { size: 0 };
+        if (!files.has(uri) && !(mode & 1)) throw { code: 13900002 };
+        const entry = (mode & 4) ? { size: 0 } : files.get(uri) ?? { size: 0 };
         files.set(uri, entry);
         const file = { fd: nextFd++ };
         handles.set(file.fd, entry);
@@ -89,6 +96,10 @@ function environment({ existingGrant = false, overlapProbeStats = false, failPro
         return payload.length;
       },
       async close(file) { handles.delete(file.fd); },
+      async fsync(fd) { assert.ok(handles.has(fd)); },
+      async copyFile(input, output) {
+        handles.get(output).size = handles.get(input).size;
+      },
       async copy(source, target) {
         requireAccess();
         if (denyUriCopy) deny();
@@ -100,9 +111,9 @@ function environment({ existingGrant = false, overlapProbeStats = false, failPro
       async stat(uri) {
         if (uri === selectedFolderUri) return { size: 0, isDirectory: () => true };
         if (overlapProbeStats && ++statCount === 2) await firstProbeDeleted;
-        const entry = files.get(uri);
+        const entry = typeof uri === 'number' ? handles.get(uri) : files.get(uri);
         if (!entry) throw { code: 13900002, message: 'No such file' };
-        return { size: entry.size };
+        return { size: entry.size, isFile: () => !entry.isDirectory };
       },
       async unlink(uri) { files.delete(uri); releaseDelayedStat(); }
     }
@@ -121,9 +132,7 @@ function environment({ existingGrant = false, overlapProbeStats = false, failPro
         if (id === '@kit.PerformanceAnalysisKit') return { hilog: log };
         if (id === '@kit.FileManagerServiceKit') return {};
         if (id === '@ohos.url') return {};
-        if (id.endsWith('/AppRuntimeContext')) return {
-          AppRuntimeContext: { getApplicationContext: () => ({ cacheDir: '/sandbox/cache' }) }
-        };
+        if (id.endsWith('/AppRuntimeContext')) return { AppRuntimeContext: runtime };
         if (id.endsWith('/AppResourceText')) return { resolveAppResourceText: value => value };
         assert.ok(id.startsWith('.'), `Unexpected platform dependency ${id}`);
         return load(path.resolve(path.dirname(filename), `${id}.ets`));
@@ -162,6 +171,7 @@ function environment({ existingGrant = false, overlapProbeStats = false, failPro
     directory: new directory.DownloadLocationDirectoryService(),
     fileResolution: service,
     fileIo: coreFileKit.fileIo,
+    picker: coreFileKit.picker, runtime,
     copyOriginal,
     complete: name => completion.persistFinishedDownload('/sandbox/result.png', name, {}),
     restart() { temporary = false; active = false; },
@@ -169,6 +179,21 @@ function environment({ existingGrant = false, overlapProbeStats = false, failPro
     get fallbackCount() { return fallbackCount; },
     policies, files, handles
   };
+}
+
+// Model sizes without allocating or fetching a multi-gigabyte download. Use
+// the real service, including the copy and system picker paths mocked out by
+// the directory-selection tests.
+const source = '/sandbox/restore.ipsw';
+const sourceBytes = 9 * 1024 ** 3 + 23;
+const target = folderUri + '/restore.ipsw';
+const targetPath = target.replace('file://docs', '');
+function exportEnvironment(options = {}) {
+  const env = environment({ existingGrant: true, ...options });
+  const service = new env.fileResolution.constructor();
+  env.files.set(source, { size: sourceBytes });
+  const save = callback => service.persistToDirectory(source, 'restore.ipsw', folderUri, 'Download/MyFiles', callback);
+  return { ...env, service, save };
 }
 
 async function run() {
@@ -194,6 +219,30 @@ async function run() {
     const result = await env.complete('existing-grant.png');
     assert.equal(result.finalFileUri, `${folderUri}/existing-grant.png`);
     assert.equal(env.fallbackCount, 0);
+  });
+  await scenario('switching folders while two windows are downloading defers revocation until both release', async () => {
+    const env = environment({ existingGrant: true });
+    const other = new env.directory.constructor();
+    env.directory.retainTaskFolder('phone', folderUri);
+    other.retainTaskFolder('desktop', folderUri);
+    await env.directory.releaseDirectory(folderUri);
+    env.restart();
+    assert.equal((await other.activateDirectory(folderUri)).usable, true);
+    other.finishTaskFolder('desktop');
+    env.restart();
+    assert.equal((await env.directory.activateDirectory(folderUri)).usable, true);
+    env.directory.finishTaskFolder('phone');
+    env.restart();
+    assert.equal((await env.directory.activateDirectory(folderUri)).usable, false);
+  });
+  await scenario('selecting the original folder again cancels its pending revocation', async () => {
+    const env = environment({ existingGrant: true });
+    env.directory.retainTaskFolder('active', folderUri);
+    await env.directory.releaseDirectory(folderUri);
+    await env.directory.selectDirectory({});
+    env.directory.finishTaskFolder('active');
+    env.restart();
+    assert.equal((await env.directory.activateDirectory(folderUri)).usable, true);
   });
   await scenario('a Documents provider that rejects child URI open can still receive URI copies', async () => {
     const documentsUri = 'file://docs/storage/Users/currentUser/Documents';
@@ -305,6 +354,219 @@ async function run() {
     await env.fileResolution.rewriteFileDescriptors(1, 2);
     assert.equal(Buffer.concat(chunks).toString(), source.toString());
   });
+  await scenario('checkpoint records actual bytes and conflict name before creating a public file', async () => {
+    const { save, files, service, handles } = exportEnvironment();
+    files.set(target, { size: 123 });
+    files.set(targetPath.replace('.ipsw', '%20(1).ipsw'), { size: 234 });
+    const uri = target.replace('.ipsw', '%20(2).ipsw');
+    const display = 'Download/MyFiles/restore (2).ipsw';
+    let journal;
+    const result = await save(async (...entry) => {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(files.has(uri), false);
+      journal = entry;
+    });
+    assert.deepEqual(journal, [uri, display, sourceBytes]);
+    assert.equal(result.finalFileUri, uri);
+    assert.equal(result.finalDisplayPath, display);
+    assert.equal(result.isExported, true);
+    assert.equal(files.get(target).size, 123);
+    assert.equal(handles.size, 0);
+    assert.equal(await service.isCompleteExport(uri, sourceBytes), true);
+  });
+  await scenario('a rejected checkpoint writes nothing and releases the reservation', async () => {
+    const { save, files } = exportEnvironment();
+    const result = await save(async () => { throw new Error('persistence failed'); });
+    assert.equal(result.stopFallback, true);
+    assert.deepEqual(Array.from(files.keys()), [source]);
+    assert.equal((await save()).finalFileUri, target);
+  });
+  await scenario('a document created during checkpointing is never overwritten', async () => {
+    const { save, files } = exportEnvironment();
+    const result = await save(async uri => { files.set(uri, { size: 700 }); });
+    assert.equal(result.isExported, false);
+    assert.equal(files.get(target).size, 700);
+    assert.equal(files.size, 2);
+  });
+  await scenario('open detects an existing nonempty descriptor without truncating it', async () => {
+    const { save, fileIo, files, handles } = exportEnvironment();
+    const open = fileIo.open;
+    fileIo.open = async (uri, mode) => {
+      if (uri === target) files.set(uri, { size: 777 });
+      return open(uri, mode);
+    };
+    const result = await save();
+    assert.equal(result.isExported, false);
+    assert.equal(files.get(target).size, 777);
+    assert.equal(handles.size, 0);
+  });
+  await scenario('interrupted exports require a readable URI and exact file size', async () => {
+    const { service, files } = exportEnvironment();
+    files.set(targetPath, { size: sourceBytes });
+    assert.equal(await service.isCompleteExport(targetPath, sourceBytes), false);
+    for (const bytes of [undefined, 0, sourceBytes - 1, sourceBytes + 1]) {
+      if (bytes !== undefined) files.set(target, { size: bytes });
+      assert.equal(await service.isCompleteExport(target, sourceBytes), false);
+      await service.deleteZeroByteExport(target);
+      assert.equal(files.get(targetPath).size, sourceBytes);
+      assert.equal(files.get(target)?.size, bytes);
+    }
+    files.set(target, { size: sourceBytes, isDirectory: true });
+    assert.equal(await service.isCompleteExport(target, sourceBytes), false);
+    files.set(target, { size: sourceBytes });
+    files.set(targetPath, { size: sourceBytes + 1 });
+    assert.equal(await service.isCompleteExport(target, sourceBytes), false);
+    files.delete(targetPath);
+    assert.equal(await service.isCompleteExport(target, sourceBytes), true);
+    files.set(target, { size: 0 });
+    assert.equal(await service.isCompleteExport(target, 0), false);
+  });
+  await scenario('URI-only Documents provider receives exactly one payload transfer', async () => {
+    const { save, fileIo, files } = exportEnvironment({ uriCreateUnsupported: true });
+    const copy = fileIo.copy;
+    let copies = 0;
+    fileIo.copy = async (from, to) => {
+      if (to === target) copies++;
+      return copy(from, to);
+    };
+    const result = await save();
+    assert.equal(result.isExported, true);
+    assert.equal(copies, 1);
+    assert.equal(files.get(target).size, sourceBytes);
+  });
+  await scenario('a partial URI copy is preserved even if the folder grant is lost', async () => {
+    const { save, fileIo, files } = exportEnvironment({ uriCreateUnsupported: true });
+    const { copy, stat } = fileIo;
+    fileIo.copy = async (from, to) => {
+      if (to !== target) return copy(from, to);
+      files.set(target, { size: 2048 });
+      throw { code: 13900012 };
+    };
+    fileIo.stat = async uri => {
+      if (uri === target && files.has(target)) throw { code: 13900012 };
+      return stat(uri);
+    };
+    assert.equal((await save()).stopFallback, true);
+    assert.equal(files.get(target).size, 2048);
+  });
+  await scenario('descriptor copy unsupported before any write can use bounded streaming', async () => {
+    const { fileIo, files, handles, save } = exportEnvironment();
+    const bytes = 600 * 1024 + 1;
+    files.get(source).size = bytes;
+    fileIo.copyFile = async () => { throw { code: 13900031 }; };
+    const buffers = new Set();
+    fileIo.read = async (_input, buffer, { offset, length }) => {
+      buffers.add(buffer);
+      return Math.min(bytes - offset, length);
+    };
+    const write = fileIo.write;
+    fileIo.write = async (fd, payload) => {
+      if (handles.get(fd) !== files.get(target)) return write(fd, payload);
+      handles.get(fd).size += payload.byteLength;
+      return payload.byteLength;
+    };
+    assert.equal((await save()).isExported, true);
+    assert.equal(buffers.size, 1);
+    assert.equal(files.get(target).size, bytes);
+  });
+  await scenario('permission denial before writing can still fall back to the system folder', async () => {
+    const { save, fileIo, files } = exportEnvironment();
+    const open = fileIo.open;
+    fileIo.open = async (uri, mode) => {
+      if (uri === target) throw { code: 13900012 };
+      return open(uri, mode);
+    };
+    const result = await save();
+    assert.equal(result.isExported, false);
+    assert.notEqual(result.stopFallback, true);
+    assert.deepEqual(Array.from(files.keys()), [source]);
+  });
+  await scenario('DOWNLOAD picker uses UI context when available and returns a normalized folder', async () => {
+    const { picker, service, runtime, fileIo, files, directory } = exportEnvironment();
+    await directory.selectDirectory({});
+    const systemFolder = 'file://docs/storage/Users/currentUser/Download/com.aira.browser';
+    const contexts = [];
+    picker.DocumentViewPicker = class {
+      constructor(context) { contexts.push(context); }
+      async save(options) {
+        assert.equal(options.pickerMode, picker.DocumentPickerMode.DOWNLOAD);
+        return [systemFolder + '//'];
+      }
+    };
+    assert.equal(await service.resolveSystemDownloadFolder(), systemFolder);
+    const context = { ui: true };
+    runtime.hasUIAbilityContext = () => true;
+    runtime.getUIAbilityContext = () => context;
+    fileIo.mkdir = async () => { throw { code: 13900012 }; };
+    files.set(systemFolder + '/restore.ipsw', { size: 9 });
+    let entry;
+    const result = await service.persistToSystemDownloads(source, 'restore.ipsw', async (...args) => { entry = args; });
+    assert.deepEqual(contexts, [undefined, context]);
+    assert.deepEqual(entry, [systemFolder + '/restore%20(1).ipsw',
+      'Download/com.aira.browser/restore (1).ipsw', sourceBytes]);
+    assert.equal(result.finalFileUri, entry[0]);
+    assert.equal(result.finalDisplayPath, entry[1]);
+  });
+  await scenario('a failed flush to Download/Aira cannot start a second transfer through the picker', async () => {
+    const { directory, service, fileIo, files } = exportEnvironment();
+    await directory.selectDirectory({});
+    let openedPicker = false;
+    service.resolveSystemDownloadFolder = async () => { openedPicker = true; return folderUri; };
+    fileIo.fsync = async () => { throw { code: 13900005 }; };
+    const result = await service.persistToSystemDownloads(source, 'restore.ipsw');
+    assert.equal(result.stopFallback, true);
+    assert.equal(openedPicker, false);
+    assert.equal(files.get(target.replace('MyFiles', 'Aira')).size, sourceBytes);
+  });
+  await scenario('completion does not duplicate an unconfirmed custom-folder transfer in system downloads', async () => {
+    const env = environment({ existingGrant: true });
+    env.fileResolution.copyLocalPathWithoutOverwrite = env.copyOriginal;
+    env.files.set('/sandbox/result.png', { size: sourceBytes });
+    env.fileIo.fsync = async () => { throw { code: 13900005 }; };
+    const result = await env.complete('restore.ipsw');
+    assert.equal(result.stopFallback, true);
+    assert.equal(env.fallbackCount, 0);
+    assert.equal(env.files.get(target).size, sourceBytes);
+  });
+  for (const fault of ['disk full', 'file too large', 'partial copy', 'empty copy', 'sync', 'input close',
+    'output close', 'wrong length', 'unreadable URI']) {
+    await scenario(`${fault} retains the source and does not restart a large transfer`, async () => {
+      const { fileIo, files, handles, save } = exportEnvironment();
+      const { close, stat } = fileIo;
+      let copies = 0;
+      fileIo.copyFile = async (input, output) => {
+        copies++;
+        const file = handles.get(output);
+        if (fault === 'disk full') throw { code: 13900025 };
+        if (fault === 'file too large') throw { code: 13900024 };
+        if (fault === 'partial copy') { file.size = 100; throw { code: 13900031 }; }
+        if (fault === 'empty copy') return;
+        file.size = fault === 'wrong length' ? sourceBytes - 1 : handles.get(input).size;
+      };
+      fileIo.fsync = async () => { if (fault === 'sync') throw { code: 13900005 }; };
+      fileIo.close = async file => {
+        const entry = handles.get(file.fd);
+        await close(file);
+        if ((fault === 'input close' && entry === files.get(source)) ||
+          (fault === 'output close' && entry === files.get(target))) throw { code: 13900005 };
+      };
+      fileIo.stat = async uri => {
+        if (fault === 'unreadable URI' && uri === target && copies > 0) {
+          files.set(targetPath, { size: sourceBytes });
+          throw { code: 13900012 };
+        }
+        return stat(uri);
+      };
+      const result = await save();
+      assert.equal(result.isExported, false);
+      assert.equal(result.stopFallback, true);
+      assert.equal(copies, 1);
+      assert.equal(handles.size, 0);
+      assert.equal(files.get(source).size, sourceBytes);
+      if (['disk full', 'file too large', 'empty copy'].includes(fault)) assert.equal(files.has(target), false);
+      else assert.ok(files.get(target).size > 0);
+    });
+  }
   if (failures.length) throw new Error(`${failures.length} download directory lifecycle scenarios failed`);
 }
 

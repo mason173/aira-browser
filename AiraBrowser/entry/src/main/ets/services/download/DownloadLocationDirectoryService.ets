@@ -128,6 +128,32 @@ export function resolveCustomDownloadDirectory(
 }
 
 export class DownloadLocationDirectoryService {
+  // The picker belongs to a window, but a folder grant is shared by all
+  // windows. A pending save must outlive a settings change in another one.
+  private static readonly folderByTask: Map<string, string> = new Map<string, string>();
+  private static readonly deferredReleases: Set<string> = new Set<string>();
+
+  retainTaskFolder(guid: string, uri: string, noLongerSelected: boolean = false): void {
+    const folder = this.normalizeDirectoryUri(uri);
+    if (folder.length > 0 && guid.length > 0) {
+      DownloadLocationDirectoryService.folderByTask.set(guid, folder);
+      if (noLongerSelected) {
+        DownloadLocationDirectoryService.deferredReleases.add(folder);
+      }
+    }
+  }
+
+  finishTaskFolder(guid: string): void {
+    const folder = DownloadLocationDirectoryService.folderByTask.get(guid);
+    if (folder === undefined) {
+      return;
+    }
+    DownloadLocationDirectoryService.folderByTask.delete(guid);
+    if (DownloadLocationDirectoryService.deferredReleases.has(folder)) {
+      void this.releaseDirectory(folder);
+    }
+  }
+
   /**
    * Picks a folder through the system file picker.
    *
@@ -163,6 +189,7 @@ export class DownloadLocationDirectoryService {
       };
     }
     const isPersisted = await this.persistDirectory(uri);
+    DownloadLocationDirectoryService.deferredReleases.delete(uri);
     return {
       status: 'selected',
       selection: {
@@ -255,6 +282,14 @@ export class DownloadLocationDirectoryService {
     if (!this.isAcceptableDirectoryUri(uri) || !this.isFolderAuthorizationSupported()) {
       return;
     }
+    const folder = this.normalizeDirectoryUri(uri);
+    for (const active of DownloadLocationDirectoryService.folderByTask.values()) {
+      if (active === folder) {
+        DownloadLocationDirectoryService.deferredReleases.add(folder);
+        return;
+      }
+    }
+    DownloadLocationDirectoryService.deferredReleases.delete(folder);
     try {
       await fileShare.revokePermission([this.buildPolicy(uri)]);
     } catch (error) {

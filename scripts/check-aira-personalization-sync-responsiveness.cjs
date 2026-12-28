@@ -394,6 +394,99 @@ test('all four providers confirm a write before saving, then skip unchanged writ
   }
 });
 
+test('exitBrowser order and hiding round-trip across devices without syncing slot bindings', async () => {
+  for (const kind of ['webdav', 'self_hosted', 'aira_cloud', 'huawei_space']) {
+    const source = await runFixture(kind);
+    const receiver = await runFixture(kind);
+    const initial = source.f.prefs.getPreferences().toolbarLayout;
+    const primary = initial.primaryActionIds.filter(id => id !== 'exitBrowser');
+    primary.splice(2, 0, 'exitBrowser');
+    await source.f.prefs.updateToolbarLayoutSettings({ ...initial, primaryActionIds: primary,
+      menuSlotActionId: 'exitBrowser', updatedAt: 100 });
+    await source.run();
+    receiver.remote.state = structuredClone(source.remote.state);
+    assert.equal((await receiver.run()).uploaded, false, kind);
+    const received = receiver.f.prefs.getPreferences().toolbarLayout;
+    assert.deepEqual(received.primaryActionIds, primary);
+    assert.notEqual(received.menuSlotActionId, 'exitBrowser');
+    await receiver.f.prefs.updateToolbarLayoutSettings({ ...received,
+      primaryActionIds: primary.filter(id => id !== 'exitBrowser'), secondaryActionIds: ['exitBrowser'], updatedAt: 200 });
+    assert.equal((await receiver.run()).uploaded, true, kind);
+    source.remote.state = structuredClone(receiver.remote.state);
+    assert.equal((await source.run()).uploaded, false, kind);
+    const hidden = source.f.prefs.getPreferences().toolbarLayout;
+    assert.equal(hidden.primaryActionIds.includes('exitBrowser'), false);
+    assert.deepEqual([...hidden.secondaryActionIds], ['exitBrowser']);
+    assert.equal(hidden.menuSlotActionId, 'exitBrowser');
+  }
+});
+
+test('a legacy toolbar cannot reset exitBrowser or trigger repeated repair writes', async () => {
+  for (const hidden of [false, true]) {
+    const s = await runFixture('webdav');
+    const layout = structuredClone(s.snapshot.sections.core_preferences.payload.toolbarLayout);
+    layout.primaryActionIds = layout.primaryActionIds.filter(id => id !== 'exitBrowser');
+    if (hidden) layout.secondaryActionIds.push('exitBrowser');
+    else layout.primaryActionIds.splice(2, 0, 'exitBrowser');
+    layout.updatedAt = 100;
+    await s.f.prefs.updateToolbarLayoutSettings(layout);
+    await s.run();
+    const core = s.remote.state.snapshot.sections.core_preferences;
+    const legacy = core.payload.toolbarLayout;
+    legacy.primaryActionIds = legacy.primaryActionIds.filter(id => id !== 'exitBrowser');
+    legacy.secondaryActionIds = legacy.secondaryActionIds.filter(id => id !== 'exitBrowser');
+    core.updatedAt += 1000;
+    s.events.length = 0;
+    await s.run();
+    assert.deepEqual(s.events, ['read', 'healthy']);
+    const local = () => structuredClone(s.f.service.buildCorePreferencesPayload().toolbarLayout);
+    assert.deepEqual(local(), layout);
+    // A real drag on an old device still moves the other buttons.
+    legacy.primaryActionIds.reverse();
+    legacy.updatedAt = 200;
+    core.updatedAt += 1000;
+    const expected = structuredClone(legacy);
+    if (hidden) expected.secondaryActionIds.push('exitBrowser');
+    else expected.primaryActionIds.splice(2, 0, 'exitBrowser');
+    assert.equal((await s.run()).uploaded, false);
+    assert.deepEqual(local(), expected);
+    s.events.length = 0;
+    await s.run();
+    assert.deepEqual(s.events, ['read', 'healthy']);
+    await s.f.service.applyCorePreferences({ toolbarLayout: structuredClone(legacy) });
+    assert.deepEqual(local(), expected);
+    // Explicit edits still publish to a legacy head, even if only this button changed.
+    const edited = structuredClone(legacy);
+    if (hidden) edited.primaryActionIds.unshift('exitBrowser');
+    else edited.secondaryActionIds.push('exitBrowser');
+    edited.updatedAt = 300;
+    await s.f.prefs.updateToolbarLayoutSettings(edited);
+    assert.equal((await s.run()).uploaded, true);
+    assert.deepEqual(s.remote.state.snapshot.sections.core_preferences.payload.toolbarLayout, edited);
+    assert.equal((await s.run()).uploaded, false);
+  }
+});
+
+test('toolbar compatibility leaves the remote input, unselected sections and write confirmation intact', async () => {
+  const { PersonalizationSyncComputeExecutor } = load('services/sync/PersonalizationSyncComputeExecutor');
+  const executor = new PersonalizationSyncComputeExecutor();
+  const s = await runFixture('webdav');
+  const local = s.snapshot;
+  const legacy = await executor.project(local);
+  const layout = legacy.sections.core_preferences.payload.toolbarLayout;
+  layout.primaryActionIds = layout.primaryActionIds.filter(id => id !== 'exitBrowser');
+  const original = structuredClone(legacy);
+  const merged = await executor.mergeSnapshots(local, legacy, s.config);
+  assert.equal(merged.shouldUpload, false);
+  assert.deepEqual(legacy, original);
+  assert.equal(await executor.sectionsExactlyEqual(merged.snapshot, legacy), false);
+  const disabledLocal = await s.f.snapshot('first', ['search']);
+  s.config.items.find(item => item.id === 'core_preferences').enabled = false;
+  const preserved = await executor.mergeSnapshots(disabledLocal, legacy, s.config);
+  assert.equal(preserved.shouldUpload, false);
+  assert.deepEqual(preserved.snapshot.sections.core_preferences, original.sections.core_preferences);
+});
+
 test('a changed destination or a mismatched read-back never advances an old baseline', async () => {
   for (const kind of ['webdav', 'self_hosted', 'aira_cloud', 'huawei_space']) {
     const s = await runFixture(kind);

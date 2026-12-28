@@ -51,6 +51,13 @@ equal timestamps keep the preferred side. Theme, appearance, and general setting
 section. A mixed section carries the newer section-envelope timestamp and is written back through the existing complete
 snapshot/CAS path so an older remote toolbar cannot later overwrite a locally newer drag order.
 
+On 2026-12-27, `exitBrowser` joined the existing toolbar arrays. Hiding it moves it to `secondaryActionIds`.
+Older clients can drop it from both arrays when saving preferences. In that case the app takes just its group and
+index from the other layout, or from the device when restoring a backup. All other actions keep the winning order
+and the toolbar clock stays unchanged. The upload comparison fills the same gap on a copy of the remote layout
+so mixed versions can finish syncing without repeated writes. Explicit positions on both devices still follow
+the toolbar clock, and write confirmation still checks the complete snapshot.
+
 Amended 2026-07-31: Novel Bookshelf is an explicitly authorized fifth device-local Personalization selection, but it is
 not a fifth G2 section. It uses the independent companion snapshot and provider storage defined by ADR-0063, so the
 exact four-section allowlist and old-client G2 validation remain unchanged.

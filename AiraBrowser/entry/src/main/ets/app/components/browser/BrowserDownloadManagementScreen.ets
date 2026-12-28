@@ -24,9 +24,8 @@ import {
   DownloadManagementListState,
   DownloadManagerViewModel
 } from '../../../core/download/DownloadManagerViewModel';
-import { DownloadSettingsViewModel } from '../../../core/download/DownloadSettingsViewModel';
 import { sharedDownloadPolicyService } from '../../bootstrap/BrowserAppRuntime';
-import { DownloadLocationDirectoryService } from '../../../services/download/DownloadLocationDirectoryService';
+import { DownloadFolderSettingsService } from '../../../services/download/DownloadFolderSettingsService';
 import {
   buildDownloadSelectionTitle,
   canSelectDownloadTask,
@@ -40,8 +39,7 @@ import {
 import { DownloadBatchActionCoordinator } from '../../../core/download/DownloadBatchActionCoordinator';
 import {
   DownloadQueryGroup,
-  DownloadTaskBoundary,
-  getDownloadV2QueryGroup
+  DownloadTaskBoundary
 } from '../../../domain/download/DownloadTypes';
 import { DownloadV2ManagementAction, DownloadV2Status } from '../../../domain/downloadv2/DownloadV2Types';
 import {
@@ -78,11 +76,6 @@ import {
   ManagementLargeScreenShell,
   ManagementLargeScreenTextButton
 } from '../common/ManagementLargeScreenShell';
-
-interface HiddenDownloadTaskSnapshot {
-  guid: string;
-  group: DownloadQueryGroup;
-}
 
 interface OptimisticControlSnapshot {
   targetStatus: DownloadV2Status;
@@ -181,9 +174,8 @@ export struct BrowserDownloadManagementScreen {
   @State cancelConfirmGuid: string = '';
   @State cancelConfirmFileName: string = '';
   @State completedDeleteConfirmGuid: string = '';
-  @State completedDeleteConfirmFileName: string = '';
   @State completedDeleteConfirmMode: CompletedDownloadDeleteMode = 'task_only';
-  @State locallyHiddenTasks: HiddenDownloadTaskSnapshot[] = [];
+  @State private locallyHiddenGuids: string[] = [];
   @State isSelectionMode: boolean = false;
   @State selectedGuids: string[] = [];
   @State private batchActionBusy: boolean = false;
@@ -192,6 +184,8 @@ export struct BrowserDownloadManagementScreen {
   private groupScrollers: DownloadGroupScrollers = new DownloadGroupScrollers();
   @LocalStorageProp(BROWSER_WINDOW_SAFE_TOP_INSET_STORAGE_KEY) private topSafeInsetVp: number = 0;
   private downloadSettingsDialogOpen: boolean = false;
+  private pendingFolderBoundary?: DownloadTaskBoundary;
+  private choosingDownloadFolder: boolean = false;
   private pageActive: boolean = true;
   // CustomDialogController is only valid when it is a member-variable
   // initializer inside the component; rebuilding it per open is unsupported and
@@ -217,6 +211,9 @@ export struct BrowserDownloadManagementScreen {
     backgroundBlurStyle: BlurStyle.NONE,
     cornerRadius: CENTERED_DIALOG_CORNER_RADIUS_VP,
     width: resolveCenteredDialogControllerWidth('m'),
+    onDidDisappear: (): void => {
+      this.onDownloadSettingsDialogClosed();
+    },
     onWillDismiss: (dismissDialogAction: DismissDialogAction): void => {
       this.downloadSettingsDialogOpen = false;
       dismissDialogAction.dismiss();
@@ -227,6 +224,7 @@ export struct BrowserDownloadManagementScreen {
   private optimisticControlByGuid: Map<string, OptimisticControlSnapshot> = new Map();
 
   aboutToAppear(): void {
+    this.pageActive = true;
     this.onBackHandlerChange?.((): boolean => this.handleScreenBack());
     try {
       let routeParams: BrowserPrivateBoundaryRouteParams | undefined;
@@ -265,6 +263,7 @@ export struct BrowserDownloadManagementScreen {
   aboutToDisappear(): void {
     this.onBackHandlerChange?.(undefined);
     this.pageActive = false;
+    this.pendingFolderBoundary = undefined;
     this.closeDownloadSettingsDialog();
     this.logDownloadManagementLifecycle('about_to_disappear');
     this.stopAutoRefreshTimer();
@@ -331,7 +330,7 @@ export struct BrowserDownloadManagementScreen {
     ForEach(this.downloadListState.groups, (group: DownloadManagementGroupState) => {
       ManagementLargeScreenNavItem({
         title: group.label,
-        count: `${group.count}`,
+        count: `${this.getRowsForGroup(group.group).length}`,
         selected: this.selectedGroup === group.group,
         iconId: group.group === 'completed' ? 'browser.shortcut.downloads' : 'settings.downloads',
         onSelect: (): void => {
@@ -428,7 +427,7 @@ export struct BrowserDownloadManagementScreen {
               })
             }
           }, (row: DownloadManagementRowState): string =>
-            `${row.guid}:${this.isRowSelected(row.guid) ? 'selected' : 'idle'}:${this.isSelectionMode ? 'edit' : 'browse'}`)
+            this.downloadRowKey(row))
         }
         .layoutWeight(1)
         .width('100%')
@@ -632,7 +631,7 @@ export struct BrowserDownloadManagementScreen {
   }
 
   private openDownloadSettingsDialog(): void {
-    if (this.downloadSettingsDialogOpen) {
+    if (this.downloadSettingsDialogOpen || this.pendingFolderBoundary !== undefined || this.choosingDownloadFolder) {
       return;
     }
     // The folder picker closes this dialog and reopens it afterwards. The
@@ -652,62 +651,40 @@ export struct BrowserDownloadManagementScreen {
     try {
       this.downloadSettingsDialogController.close();
     } catch (_error) {
+      this.pendingFolderBoundary = undefined;
     }
   }
 
   private pickCustomDownloadLocationFromDialog(): void {
+    if (!this.downloadSettingsDialogOpen || !this.pageActive || this.choosingDownloadFolder) {
+      return;
+    }
+    this.pendingFolderBoundary = this.getCurrentDownloadBoundary();
     this.closeDownloadSettingsDialog();
-    setTimeout((): void => {
-      void this.chooseCustomDownloadLocationAfterDialog();
-    }, 180);
   }
 
-  private async chooseCustomDownloadLocationAfterDialog(): Promise<void> {
-    const directoryService = new DownloadLocationDirectoryService();
-    const settingsViewModel = new DownloadSettingsViewModel();
-    try {
-      if (!directoryService.isFolderSelectionSupported()) {
-        this.showToast(resolveAppResourceText($r('app.string.settings_web_download_folder_unsupported_fallback')));
-      } else {
-        const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-        const result = await directoryService.selectDirectory(context);
-        if (result.status === 'unusable_folder') {
-          this.showToast(resolveAppResourceText($r('app.string.settings_web_download_folder_unavailable')));
-        } else if (result.status === 'selected' && result.selection !== undefined) {
-          const selection = result.selection;
-          // Advisory probe: a false negative must not discard the user's pick,
-          // because the export path handles a real write failure on its own.
-          const isWritable = await directoryService.verifyDirectoryWritable(selection.uri);
-          const boundary = this.getCurrentDownloadBoundary();
-          const currentSettings = sharedDownloadPolicyService.readSettings(boundary);
-          const nextSettings = settingsViewModel.buildSettingsPatch(currentSettings, {
-            defaultLocation: 'custom',
-            customLocationUri: selection.uri,
-            customLocationLabel: selection.label
-          });
-          await sharedDownloadPolicyService.updateSettings(boundary, nextSettings);
-          if (currentSettings.customLocationUri.length > 0 &&
-            currentSettings.customLocationUri !== selection.uri) {
-            void directoryService.releaseDirectory(currentSettings.customLocationUri);
-          }
-          if (!isWritable) {
-            this.showToast(resolveAppResourceText($r('app.string.settings_web_download_folder_selected_fallback')));
-          } else if (!result.isPersisted) {
-            this.showToast(resolveAppResourceText($r('app.string.settings_web_download_folder_selected_reauth')));
-          }
-        }
-      }
-    } catch (error) {
-      this.showToast(resolveAppResourceText($r('app.string.settings_web_download_folder_failed')));
-      hilog.error(
-        DOWNLOAD_MANAGEMENT_DOMAIN,
-        DOWNLOAD_MANAGEMENT_TAG,
-        'choose download location failed: %{public}s',
-        this.stringifyError(error)
-      );
+  private onDownloadSettingsDialogClosed(): void {
+    const boundary = this.pendingFolderBoundary;
+    this.pendingFolderBoundary = undefined;
+    if (this.pageActive && boundary !== undefined) {
+      void this.chooseCustomDownloadLocationAfterDialog(boundary);
     }
-    if (this.pageActive) {
-      this.openDownloadSettingsDialog();
+  }
+
+  private async chooseCustomDownloadLocationAfterDialog(boundary: DownloadTaskBoundary): Promise<void> {
+    this.choosingDownloadFolder = true;
+    try {
+      const result = await new DownloadFolderSettingsService(sharedDownloadPolicyService).change(
+        boundary, 'choose', () => this.getUIContext().getHostContext() as common.UIAbilityContext,
+        () => this.pageActive);
+      if (this.pageActive && result.message !== undefined) {
+        this.showToast(resolveAppResourceText(result.message));
+      }
+    } finally {
+      this.choosingDownloadFolder = false;
+      if (this.pageActive) {
+        this.openDownloadSettingsDialog();
+      }
     }
   }
 
@@ -807,7 +784,7 @@ export struct BrowserDownloadManagementScreen {
           }
         })
       }, (row: DownloadManagementRowState) =>
-        `${row.guid}:${this.isRowSelected(row.guid) ? 'selected' : 'idle'}:${this.isSelectionMode ? 'edit' : 'browse'}`)
+        this.downloadRowKey(row))
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
@@ -1211,12 +1188,23 @@ export struct BrowserDownloadManagementScreen {
     if (this.completedDeleteConfirmGuid.length === 0) {
       return;
     }
+    const item = sharedDownloadRuntimeService.listTasksSnapshot(this.getCurrentDownloadBoundary())
+      .find((candidate) => candidate.guid === this.completedDeleteConfirmGuid);
+    if (item === undefined) {
+      this.clearCompletedDeleteConfirmation();
+      return;
+    }
+    const hasPublicFile = (item.persistence.finalFileUri?.trim().length ?? 0) > 0;
     const deleteFile = this.completedDeleteConfirmMode === 'task_and_file';
+    const fileName = item.suggestedFileName || resolveAppResourceText($r('app.string.browser_ui_browser_download_management_screen_020'));
+    const message = hasPublicFile
+      ? (deleteFile ? $r('app.string.download_delete_file_message', fileName)
+        : $r('app.string.download_delete_task_message', fileName))
+      : (deleteFile ? $r('app.string.download_delete_local_file_message', fileName)
+        : $r('app.string.download_delete_local_task_message', fileName));
     showCenteredAlertDialog({
       title: deleteFile ? resolveAppResourceText($r('app.string.browser_ui_browser_download_management_screen_016')) : resolveAppResourceText($r('app.string.browser_ui_browser_download_management_screen_012')),
-      message: deleteFile
-        ? resolveAppResourceText($r('app.string.download_delete_file_message', this.completedDeleteConfirmFileName))
-        : resolveAppResourceText($r('app.string.download_delete_task_message', this.completedDeleteConfirmFileName)),
+      message: resolveAppResourceText(message),
       autoCancel: true,
       primaryButton: {
         value: resolveAppResourceText($r('app.string.settings_account_cancel')),
@@ -1231,7 +1219,7 @@ export struct BrowserDownloadManagementScreen {
           const mode = this.completedDeleteConfirmMode;
           this.clearCompletedDeleteConfirmation();
           if (mode === 'task_and_file') {
-            void this.confirmDeleteCompletedTaskAndFile(guid);
+            void this.confirmDeleteCompletedTaskAndFile(guid, hasPublicFile);
             return;
           }
           this.confirmDeleteCompletedTaskOnly(guid);
@@ -1244,17 +1232,13 @@ export struct BrowserDownloadManagementScreen {
   }
 
   private requestCompletedDelete(guid: string, mode: CompletedDownloadDeleteMode): void {
-    const item = sharedDownloadRuntimeService.listTasksSnapshot(this.getCurrentDownloadBoundary())
-      .find((candidate) => candidate.guid === guid);
     this.completedDeleteConfirmGuid = guid;
-    this.completedDeleteConfirmFileName = item?.suggestedFileName ?? resolveAppResourceText($r('app.string.browser_ui_browser_download_management_screen_020'));
     this.completedDeleteConfirmMode = mode;
     this.presentCompletedDeleteDialogIfNeeded();
   }
 
   private clearCompletedDeleteConfirmation(): void {
     this.completedDeleteConfirmGuid = '';
-    this.completedDeleteConfirmFileName = '';
     this.completedDeleteConfirmMode = 'task_only';
   }
 
@@ -1272,7 +1256,7 @@ export struct BrowserDownloadManagementScreen {
     );
   }
 
-  private async confirmDeleteCompletedTaskAndFile(guid: string): Promise<void> {
+  private async confirmDeleteCompletedTaskAndFile(guid: string, hasPublicFile: boolean): Promise<void> {
     const boundary = this.getCurrentDownloadBoundary();
     this.hideTaskLocally(guid);
     const result = await sharedDownloadRuntimeService.deleteCompletedFileAndRemoveRecordForBoundary(guid, boundary);
@@ -1286,7 +1270,8 @@ export struct BrowserDownloadManagementScreen {
       return;
     }
     const successText = result.fileStatus === 'deleted'
-      ? resolveAppResourceText($r('app.string.browser_ui_browser_download_management_screen_002'))
+      ? resolveAppResourceText(hasPublicFile ? $r('app.string.browser_ui_browser_download_management_screen_002')
+        : $r('app.string.download_deleted_local_file'))
       : resolveAppResourceText($r('app.string.browser_ui_browser_download_management_screen_040'));
     this.showToast(successText);
     this.completeAsyncDownloadTaskAction(true, successText, '');
@@ -1316,7 +1301,7 @@ export struct BrowserDownloadManagementScreen {
       this.buildBoundarySummary(boundary),
       this.statusText,
       this.getRowsForGroup(this.selectedGroup).length,
-      this.locallyHiddenTasks.length
+      this.locallyHiddenGuids.length
     );
   }
 
@@ -1437,6 +1422,9 @@ export struct BrowserDownloadManagementScreen {
   }
 
   private handleRowAction(guid: string, action: DownloadManagementRowAction): void {
+    if (this.findVisibleRowByGuid(guid)?.exportState === 'saving') {
+      return;
+    }
     if (action === 'enter_selection') {
       this.runAfterContextMenuDismiss((): void => {
         this.enterSelectionMode(guid);
@@ -1490,84 +1478,37 @@ export struct BrowserDownloadManagementScreen {
   }
 
   private hideTaskLocally(guid: string): void {
-    if (this.findHiddenTaskSnapshotIndex(guid) >= 0) {
-      return;
-    }
-    this.locallyHiddenTasks = this.locallyHiddenTasks.concat([{
-      guid: guid,
-      group: this.resolveVisibleGroupForGuid(guid)
-    }]);
+    this.hideTasksLocally([guid]);
     this.refreshState();
   }
 
   private hideTasksLocally(guids: string[]): void {
-    const nextHidden: HiddenDownloadTaskSnapshot[] = [];
-    guids.forEach((guid: string) => {
-      if (this.findHiddenTaskSnapshotIndex(guid) >= 0) {
-        return;
-      }
-      nextHidden.push({
-        guid: guid,
-        group: this.resolveVisibleGroupForGuid(guid)
-      });
-    });
-    if (nextHidden.length === 0) {
-      return;
-    }
-    this.locallyHiddenTasks = this.locallyHiddenTasks.concat(nextHidden);
+    this.locallyHiddenGuids = Array.from(new Set<string>(this.locallyHiddenGuids.concat(guids)));
   }
 
   private showTaskLocally(guid: string): void {
-    this.locallyHiddenTasks = this.locallyHiddenTasks
-      .filter((task: HiddenDownloadTaskSnapshot) => task.guid !== guid);
+    this.locallyHiddenGuids = this.locallyHiddenGuids.filter((hidden: string) => hidden !== guid);
     this.refreshState();
   }
 
   private filterLocallyHiddenListState(state: DownloadManagementListState): DownloadManagementListState {
-    if (this.locallyHiddenTasks.length <= 0) {
+    if (this.locallyHiddenGuids.length <= 0) {
       return state;
     }
-    const hiddenGuids = this.locallyHiddenTasks.map((task: HiddenDownloadTaskSnapshot) => task.guid);
+    const hiddenGuids = new Set<string>(this.locallyHiddenGuids);
     return {
       groups: state.groups.map((group: DownloadManagementGroupState): DownloadManagementGroupState => {
-        const hiddenCount = this.locallyHiddenTasks
-          .filter((task: HiddenDownloadTaskSnapshot) => task.group === group.group).length;
+        // Exports can change groups without a transport status change. Count only rows
+        // still present in this snapshot, so a committed removal is never subtracted twice.
+        const rows = group.rows.filter((row: DownloadManagementRowState) => !hiddenGuids.has(row.guid));
         return {
           group: group.group,
           label: group.label,
-          count: Math.max(0, group.count - hiddenCount),
-          rows: group.rows.filter((row: DownloadManagementRowState) => hiddenGuids.indexOf(row.guid) < 0)
+          count: rows.length,
+          rows: rows
         };
       })
     };
-  }
-
-  private findHiddenTaskSnapshotIndex(guid: string): number {
-    return this.locallyHiddenTasks.findIndex((task: HiddenDownloadTaskSnapshot) => task.guid === guid);
-  }
-
-  private resolveVisibleGroupForGuid(guid: string): DownloadQueryGroup {
-    const row = this.findVisibleRowByGuid(guid);
-    if (row !== undefined) {
-      return this.resolveCountedGroupFromStatus(row.status);
-    }
-    const task = sharedDownloadRuntimeService.listTasksSnapshot(this.getCurrentDownloadBoundary())
-      .find((candidate) => candidate.guid === guid);
-    if (task !== undefined) {
-      return this.resolveCountedGroupFromStatus(task.status);
-    }
-    return this.selectedGroup;
-  }
-
-  private resolveCountedGroupFromStatus(status: DownloadV2Status): DownloadQueryGroup {
-    const group = getDownloadV2QueryGroup(status);
-    if (group === 'completed') {
-      return 'completed';
-    }
-    if (group === 'in_progress' || group === 'pending' || group === 'paused' || group === 'failed') {
-      return 'in_progress';
-    }
-    return this.selectedGroup;
   }
 
   private removeVisibleRow(guid: string): void {
@@ -1886,7 +1827,7 @@ export struct BrowserDownloadManagementScreen {
     const rows = this.presentationMode === 'native_tab' ? this.resolveDesktopRows() :
       this.getRowsForGroup(this.selectedGroup);
     rows.forEach((row: DownloadManagementRowState) => {
-      if (canSelectDownloadTask(row.status)) {
+      if (canSelectDownloadTask(row.status, row.exportState)) {
         candidates.push({
           guid: row.guid,
           status: row.status
@@ -1898,6 +1839,11 @@ export struct BrowserDownloadManagementScreen {
 
   private isRowSelected(guid: string): boolean {
     return this.selectedGuids.indexOf(guid) >= 0;
+  }
+
+  private downloadRowKey(row: DownloadManagementRowState): string {
+    return `${row.guid}:${row.exportState ?? ''}:${this.isRowSelected(row.guid) ? 'selected' : 'idle'}:` +
+      (this.isSelectionMode ? 'edit' : 'browse');
   }
 
   private setRowSelected(guid: string, isSelected: boolean): void {
@@ -1992,6 +1938,8 @@ export struct BrowserDownloadManagementScreen {
     deletingGuids.forEach((guid: string) => {
       if (sharedDownloadRuntimeService.removeTaskRecordForBoundary(guid, boundary)) {
         removedCount += 1;
+      } else {
+        this.showTaskLocally(guid);
       }
     });
     this.showToast(removedCount > 0
@@ -2010,6 +1958,8 @@ export struct BrowserDownloadManagementScreen {
       );
       if (result.recordRemoved) {
         removedCount += 1;
+      } else {
+        this.showTaskLocally(deletingGuids[index]);
       }
     }
     this.showToast(removedCount > 0
