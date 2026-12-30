@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.9.30 (1000624)
+
+2026-12-30
+
+If your self-hosted server rejects your credentials, you can now pair again without reinstalling Aira.
+
+- Tap “Pair again” in the sync error dialog and enter the server’s current pairing code to renew your device credentials.
+- If you rebuilt the server at the same address, confirm the new instance to pair with it. Your local data stays on the device. Turn sync back on in Sync settings when you’re ready.
+
 ## 4.9.29 (1000623)
 
 2026-12-30
