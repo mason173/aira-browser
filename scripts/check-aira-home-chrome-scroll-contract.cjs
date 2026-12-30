@@ -1121,9 +1121,10 @@ function checkWebScrollCapsule() {
   const region = ['resolveFloatingHeaderInteractionHeight', 'resolveFloatingHeaderInteractionOffsetY'];
   const controls = toolbarProbe(region.map(name => toolbarMethod(address, name)));
   const host = toolbarProbe([...region, 'resolveFloatingHeaderSurfaceHeight', 'resolveFloatingHeaderTranslateY',
-    'shouldTranslateToolbarDrag'].map(name => toolbarMethod(panel, name)));
+    'shouldTranslateToolbarDrag', 'resolveFloatingHeaderScrollTranslateY', 'isFloatingInputLayout',
+    'resolveOverlayPanelTranslateY'].map(name => toolbarMethod(panel, name)));
   Object.assign(host, { getFloatingHeaderHeight: () => 68, floatingHeaderChromeVisible: false,
-    floatingHostResizeTranslateY: 0, isDraggingPanel: false });
+    panelDetent: 'low', motionState: { visible: true }, floatingHostResizeTranslateY: 0, isDraggingPanel: false });
   const input = { tabId: 'web', webPageVisible: true, currentDetent: 'low', scrollBehavior: 'compact',
     currentPresentation: 'resting', presentationChangeAllowed: true };
   const changes = [];
@@ -1151,6 +1152,57 @@ function checkWebScrollCapsule() {
   assert(host.resolveFloatingHeaderSurfaceHeight() === 68, 'the legacy viewer must keep its own header geometry');
 }
 
+function checkWebScrollToolbarReveal() {
+  const panel = fs.readFileSync(panelPath, 'utf8');
+  const methods = ['resolveFloatingHeaderLayoutTop', 'resolveFloatingHeaderTranslateY',
+    'resolveFloatingHeaderScrollTranslateY', 'shouldTranslateToolbarDrag', 'resolveFloatingHeaderGlobalTop',
+    'shouldLockFloatingInputGeometry',
+    'isFloatingInputLayout', 'shouldAnchorFloatingHeaderToBottom', 'resolveFixedFloatingHeaderGlobalTop',
+    'resolveFloatingPanelMotionGlobalTop', 'resolveFloatingHeaderTop', 'getFloatingTopTotalHeight',
+    'shouldShowFloatingTopContent', 'getOverlayPanelTop', 'getOverlayPanelAnchorHeight', 'getPanelHeight',
+    'getFloatingHeaderHeight', 'getOverlayLowPanelHeight', 'resolveFloatingBottomGap',
+    'resolveOverlayPanelTranslateY', 'resolveOverlayPanelHiddenTranslateY', 'shouldEnableFloatingHeaderInteraction',
+    'shouldEnableOverlayPanelHitTest', 'isPeekDetent', 'resolveFloatingHeaderPresentationOpacity',
+    'shouldHideOverlayPanel'];
+  const host = toolbarProbe(methods.map(name => toolbarMethod(panel, name)));
+  Object.assign(host, {
+    mode: 'overlay', floatingBlocksEnabled: true, floatingLayoutMode: 'stack', panelDetent: 'low',
+    floatingHeaderChromeVisible: false, floatingHeaderPresentationOpacity: 1, floatingHeaderInteractionEnabled: true,
+    isDraggingPanel: false, floatingHostResizeTranslateY: 0, getOverlayHostHeight: () => 800,
+    motionState: { visible: true, bottomInset: 0, keyboardOverlayInset: 0, floatingBottomLiftVp: 0 }
+  });
+  host.currentPanelHeight = host.getOverlayLowPanelHeight();
+  for (const lift of [0, 16]) {
+    const coordinator = new scrollModule.BrowserBottomChromeScrollCoordinator();
+    const input = { tabId: 'web', webPageVisible: true, currentDetent: 'low', scrollBehavior: 'hidden',
+      currentPresentation: 'resting', presentationChangeAllowed: true };
+    host.motionState.floatingBottomLiftVp = lift;
+    host.floatingExpandedSurfaceCoversHeader = lift > 0;
+    const anchor = 800 - host.currentPanelHeight - host.resolveFloatingBottomGap();
+    const changes = [];
+    for (const [time, scrollOffsetY] of [[1000, 0], [1100, 42], [1450, 14], [1800, 47], [2150, 8]]) {
+      const next = coordinator.handleWebScrollMove({ ...input, scrollOffsetY }, time);
+      input.currentPresentation = next.presentation;
+      if (next.changed) changes.push(next.presentation);
+      const visible = next.presentation !== 'hidden';
+      host.motionState.visible = visible;
+      const layout = host.resolveFloatingHeaderLayoutTop();
+      const visual = layout + host.resolveFloatingHeaderTranslateY();
+      assert(layout === anchor, `full hide/reveal moved native glass layout from ${anchor} to ${layout}`);
+      assert(visual === (visible ? anchor : 800) && host.shouldEnableFloatingHeaderInteraction() === visible,
+        'full hide must move the toolbar offscreen once and release its touch targets until reveal');
+      assert(host.resolveFloatingHeaderPresentationOpacity() === 1, 'scroll travel must not fade the toolbar');
+    }
+    assert(changes.join(',') === 'hidden,resting,hidden,resting', 'expected two full hide/reveal cycles');
+  }
+  host.motionState.visible = false;
+  host.floatingHeaderChromeVisible = true;
+  assert(host.resolveFloatingHeaderScrollTranslateY() === 0, 'the viewer keeps its own header and shadow together');
+  host.floatingHeaderChromeVisible = false;
+  host.floatingLayoutMode = 'input';
+  assert(host.resolveFloatingHeaderScrollTranslateY() === 0, 'keyboard positioning owns the input header');
+}
+
 function checkToolbarGlassDrag() {
   const panel = fs.readFileSync(panelPath, 'utf8');
   const address = fs.readFileSync(addressPanelPath, 'utf8');
@@ -1162,11 +1214,12 @@ function checkToolbarGlassDrag() {
     address.includes('this.syncPanelDragHeight(frame)'),
     'move the glass by translation without springing between finger positions');
   const methods = ['shouldTranslateToolbarDrag', 'resolveFloatingHeaderLayoutTop',
+    'resolveFloatingHeaderScrollTranslateY', 'resolveOverlayPanelTranslateY',
     'resolveFloatingHeaderTranslateY', 'resolveFloatingSurfaceMotionDuration'].map(name => toolbarMethod(panel, name));
   methods.push(toolbarMethod(address, 'syncPanelDragHeight'));
   const drag = toolbarProbe(methods, { WEB_BOTTOM_DRAG_EXPANDED_CONTENT_REVEAL_THRESHOLD: 2 });
   Object.assign(drag, {
-    isDraggingPanel: true, panelDetent: 'low', floatingHeaderChromeVisible: false,
+    isDraggingPanel: true, panelDetent: 'low', floatingHeaderChromeVisible: false, motionState: { visible: true },
     floatingHostResizeTranslateY: 3,
     activeChromeGestureSource: 'center-capsule', shouldUseThreeBlockBottomChrome: () => true,
     isFloatingInputLayout: () => false, isAddressInputPresentationActive: () => false,
@@ -1382,6 +1435,7 @@ const checks = [
   checkToolbarResponsiveGridContract,
   checkUnifiedToolbarPageContract,
   checkWebScrollCapsule,
+  checkWebScrollToolbarReveal,
   checkToolbarGlassDrag,
   checkToolbarGestureFrameContract,
   checkRoutedToolbarBackdropContract,

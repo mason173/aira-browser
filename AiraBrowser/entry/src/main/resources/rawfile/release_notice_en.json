@@ -1,13 +1,11 @@
 {
   "enabled": true,
-  "noticeId": "aira-4.9.22-1000616",
-  "title": "Aira 4.9.22 update",
-  "updatedAt": "2026-12-24",
-  "summary": "You can now manage pop-ups by site, choose where web apps open, and edit user scripts more easily.",
+  "noticeId": "aira-4.9.29-1000623",
+  "title": "Aira 4.9.29 update",
+  "updatedAt": "2026-12-30",
+  "summary": "The floating toolbar now moves more smoothly as you scroll through a page.",
   "items": [
-    "When Aira blocks a pop-up, you can allow it once or choose to always allow or block pop-ups from that site.",
-    "Change or reset the URL a web app opens the next time you launch it from the home screen.",
-    "Search your script, jump to a line, and review your changes before saving."
+    "Reduced flicker in the glass background when the bottom toolbar reappears after sliding fully out of view."
   ],
   "actionLabel": "View changelog"
 }

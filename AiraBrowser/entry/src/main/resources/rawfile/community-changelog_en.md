@@ -1,5 +1,38 @@
 # Changelog
 
+## 4.9.29 (1000623)
+
+2026-12-30
+
+The floating toolbar now moves more smoothly as you scroll through a page.
+
+- Reduced flicker in the glass background when the bottom toolbar reappears after sliding fully out of view.
+
+## 4.9.28 (1000622)
+
+2026-12-28
+
+Downloads save more reliably, and switching between tabs feels smoother even with many tabs open.
+
+- Downloads now save to your chosen folder. If a file fails to save, you can retry from the downloads list.
+- Share several downloaded files at once. Press Back to leave selection mode.
+- Opening the page sharing panel automatically copies the URL to your clipboard.
+- You can add an “Exit Browser” button to the toolbar. The floating toolbar’s glass effect is steadier when you drag or collapse it.
+- On supported devices, you can turn on “Highest-quality immersive lighting” in Settings under Laboratory.
+- The private browsing home page no longer displays a watermark.
+
+## 4.9.25 (1000619)
+
+2026-12-25
+
+The toolbar can now match the page color, and long pages scroll more smoothly during translation.
+
+- In light mode, the split toolbar and search dock match the top of the page by default. Text and icons adjust for contrast. You can turn this off in toolbar settings.
+- The floating toolbar, tab overview, and video controls have a new glass look. Buttons are easier to tap near the edges.
+- Touch and hold a bookmark, then drag it to reorder your list.
+- Select multiple videos in resource discovery to copy their links or download them together.
+- Switching between Bing and custom wallpapers now updates the home page immediately.
+
 ## 4.9.22 (1000616)
 
 2026-12-24

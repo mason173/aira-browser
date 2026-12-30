@@ -1804,13 +1804,22 @@ export struct BrowserDetentBottomPanel {
       !this.isFloatingInputLayout() && this.panelDetent === 'low';
   }
 
+  // A full scroll hide keeps the three native glass bars mounted at the low detent.
+  // Global coordinates include the offscreen travel for other panel surfaces and
+  // measurements. Move just that distance out of the header's layout animation.
+  private resolveFloatingHeaderScrollTranslateY(): number {
+    return !this.floatingHeaderChromeVisible && this.panelDetent === 'low' && !this.isFloatingInputLayout() ?
+      this.resolveOverlayPanelTranslateY() : 0;
+  }
+
   private resolveFloatingHeaderLayoutTop(): number {
-    return this.shouldTranslateToolbarDrag() ?
+    const top = this.shouldTranslateToolbarDrag() ?
       this.resolveFixedFloatingHeaderGlobalTop() : this.resolveFloatingHeaderGlobalTop();
+    return top - this.resolveFloatingHeaderScrollTranslateY();
   }
 
   private resolveFloatingHeaderTranslateY(): number {
-    const offset = this.floatingHostResizeTranslateY;
+    const offset = this.floatingHostResizeTranslateY + this.resolveFloatingHeaderScrollTranslateY();
     if (!this.shouldTranslateToolbarDrag()) {
       return offset;
     }
