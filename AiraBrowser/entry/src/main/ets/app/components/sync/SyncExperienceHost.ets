@@ -98,6 +98,10 @@ export struct SyncExperienceHost {
         this.closeOutcomeLinesDialog();
         this.syncNow();
       },
+      onPairAgain: () => {
+        this.closeOutcomeLinesDialog();
+        this.openPersonalServerManagement();
+      },
       onChangeMethod: () => {
         this.closeOutcomeLinesDialog();
         this.activeSheetVisible = true;
@@ -383,11 +387,8 @@ export struct SyncExperienceHost {
     if (this.isBusy || this.boundary.privacyMode === 'private') {
       return;
     }
-    if (remoteKind === 'self_hosted' && this.state.hasActiveProvider &&
-      this.state.goalOptions.some((option): boolean => option.id === 'self_hosted' && option.isSelected)) {
-      this.navigationCoordinator.openSyncPersonalServerConfig(
-        this.buildBoundary('sync_experience_personal_server')
-      );
+    if (remoteKind === 'self_hosted' && this.isPersonalServerActive()) {
+      this.openPersonalServerManagement();
       return;
     }
     this.isBusy = true;
@@ -611,6 +612,20 @@ export struct SyncExperienceHost {
     this.showOutcomeOrDialog(outcome);
   }
 
+  private isPersonalServerActive(): boolean {
+    return this.state.hasActiveProvider &&
+      this.state.goalOptions.some((option): boolean => option.id === 'self_hosted' && option.isSelected);
+  }
+
+  private openPersonalServerManagement(): void {
+    if (this.isBusy || this.boundary.privacyMode === 'private') {
+      return;
+    }
+    this.navigationCoordinator.openSyncPersonalServerConfig(
+      this.buildBoundary('sync_experience_personal_server')
+    );
+  }
+
   private showFailureRecoveryDialog(outcome: SyncExperienceActionOutcome): void {
     if (outcome.bookmarkFailure?.code === 'BKM-PROTOCOL-UPDATE-001') {
       showCenteredAlertDialog({
@@ -660,6 +675,13 @@ export struct SyncExperienceHost {
           }
         ]
       });
+      return;
+    }
+    const personalServerFailure = outcome.remoteKind === 'self_hosted' ||
+      (outcome.remoteKind === undefined && outcome.retryAction === 'sync' && this.isPersonalServerActive());
+    if (personalServerFailure && this.boundary.privacyMode !== 'private') {
+      // Re-selecting a previously paired server would retry the same saved credentials.
+      this.showMultipleOutcomeLines(outcome, outcome.retryAction === 'sync' ? 'retry_pair' : 'pair_change', true);
       return;
     }
     if (outcome.retryAction === 'sync' && outcome.remoteKind !== undefined) {
@@ -824,9 +846,13 @@ export struct SyncExperienceHost {
     return outcome.messageLines !== undefined && outcome.messageLines.length > 1;
   }
 
-  private showMultipleOutcomeLines(outcome: SyncExperienceActionOutcome, actionKind: string): boolean {
+  private showMultipleOutcomeLines(
+    outcome: SyncExperienceActionOutcome,
+    actionKind: string,
+    includeSingle: boolean = false
+  ): boolean {
     const diagnostics = outcome.bookmarkDiagnostics ?? '';
-    if (!this.hasMultipleOutcomeLines(outcome) && diagnostics.length === 0) {
+    if (!includeSingle && !this.hasMultipleOutcomeLines(outcome) && diagnostics.length === 0) {
       return false;
     }
     const lines = this.hasMultipleOutcomeLines(outcome) ? outcome.messageLines ?? [] : [outcome.message];

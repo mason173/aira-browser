@@ -12349,6 +12349,26 @@
       "value": "Connect and pair"
     },
     {
+      "name": "settings_sync_self_host_instance_changed",
+      "value": "The server at this address has changed"
+    },
+    {
+      "name": "settings_sync_self_host_replace_confirm",
+      "value": "Previous instance: %1$s\nNew instance: %2$s\n\nContinue only if you rebuilt this server. Pairing will stop sync with the previous instance and keep your local data. You’ll need to turn sync back on for the new instance."
+    },
+    {
+      "name": "settings_sync_self_host_pairing_changed",
+      "value": "The pairing details changed. Check the server address and try pairing again."
+    },
+    {
+      "name": "settings_sync_self_host_replaced",
+      "value": "Paired with the new instance. To start syncing, return to Sync settings and select Self-hosting."
+    },
+    {
+      "name": "settings_sync_self_host_replaced_cleanup_pending",
+      "value": "Paired with the new instance. History sync status hasn’t updated yet. Reopen Sync settings and check it before turning sync back on."
+    },
+    {
       "name": "settings_sync_self_host_pair_again",
       "value": "Pair again"
     },

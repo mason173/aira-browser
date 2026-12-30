@@ -12349,6 +12349,26 @@
       "value": "連線並配對"
     },
     {
+      "name": "settings_sync_self_host_instance_changed",
+      "value": "此地址的伺服器例項已更換"
+    },
+    {
+      "name": "settings_sync_self_host_replace_confirm",
+      "value": "原例項：%1$s\n新例項：%2$s\n\n請確認這是你重建的伺服器。配對成功後將停止與原例項同步，保留本機資料。請在同步設定中手動啟用新例項。"
+    },
+    {
+      "name": "settings_sync_self_host_pairing_changed",
+      "value": "配對資訊已變更，請核對伺服器地址後重新配對。"
+    },
+    {
+      "name": "settings_sync_self_host_replaced",
+      "value": "已與新例項配對。若要開始同步，請返回同步設定，選擇「私有化部署」。"
+    },
+    {
+      "name": "settings_sync_self_host_replaced_cleanup_pending",
+      "value": "已與新例項配對。歷史記錄同步狀態尚未更新，請重新開啟同步設定，確認後再開啟同步。"
+    },
+    {
       "name": "settings_sync_self_host_pair_again",
       "value": "重新配對"
     },

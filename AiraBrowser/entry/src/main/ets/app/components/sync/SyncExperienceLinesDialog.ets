@@ -16,6 +16,7 @@ export struct SyncExperienceLinesDialog {
   @Link actionKind: string;
   @Prop bookmarkDiagnostics: string = '';
   onRetry: () => void = () => {};
+  onPairAgain: () => void = () => {};
   onChangeMethod: () => void = () => {};
   onDismiss: () => void = () => {};
 
@@ -53,7 +54,7 @@ export struct SyncExperienceLinesDialog {
       .edgeEffect(EdgeEffect.Spring)
 
       Column({ space: 8 }) {
-        if (this.actionKind === 'retry' || this.actionKind === 'retry_change') {
+        if (this.actionKind === 'retry' || this.actionKind === 'retry_change' || this.actionKind === 'retry_pair') {
           BrowserSheetActionButton({
             stacked: true,
             label: $r('app.string.settings_sync_retry_sync'),
@@ -68,7 +69,22 @@ export struct SyncExperienceLinesDialog {
             }
           })
         }
-        if (this.actionKind === 'change' || this.actionKind === 'retry_change') {
+        if (this.actionKind === 'retry_pair' || this.actionKind === 'pair_change') {
+          BrowserSheetActionButton({
+            stacked: true,
+            label: $r('app.string.settings_sync_self_host_pair_again'),
+            emphasis: this.actionKind === 'pair_change' ? 'primary' : 'ghost',
+            accentColor: this.storedAccentColor,
+            fillAvailableWidth: false,
+            buttonWidth: '100%',
+            buttonHeight: 44,
+            fontSize: 15,
+            onAction: () => {
+              this.onPairAgain();
+            }
+          })
+        }
+        if (this.actionKind === 'change' || this.actionKind === 'retry_change' || this.actionKind === 'pair_change') {
           BrowserSheetActionButton({
             stacked: true,
             label: $r('app.string.settings_sync_change_method'),

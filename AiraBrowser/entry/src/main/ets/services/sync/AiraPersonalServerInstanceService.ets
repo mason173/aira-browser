@@ -88,6 +88,15 @@ export interface AiraPersonalServerPairingResult {
   config: AiraPersonalServerConfig;
 }
 
+export class AiraPersonalServerInstanceChangedError extends Error {
+  readonly discovery: AiraPersonalServerDiscovery;
+
+  constructor(discovery: AiraPersonalServerDiscovery) {
+    super(resolveAppResourceText($r('app.string.settings_sync_self_host_switch_instance')));
+    this.discovery = discovery;
+  }
+}
+
 export class AiraPersonalServerDeviceAuthProvider implements AiraCloudBookmarkApiAuthProvider {
   private readonly token: string;
 
@@ -150,12 +159,12 @@ export class AiraPersonalServerInstanceService {
     pairingCode: string,
     deviceId: string,
     deviceName: string = 'Aira HarmonyOS',
-    activeInstanceId: string = ''
+    expectedInstanceId: string = ''
   ): Promise<AiraPersonalServerPairingResult> {
     const discovery = await this.discover(baseUrl);
-    if (activeInstanceId.length > 0 && discovery.instanceId !== activeInstanceId) {
-      // Refuse before exchanging the single-use code or changing the active identity.
-      throw new Error(resolveAppResourceText($r('app.string.settings_sync_self_host_switch_instance')));
+    if (expectedInstanceId.length > 0 && discovery.instanceId !== expectedInstanceId) {
+      // Discovery is public. Never submit a pairing code to an unexpected instance.
+      throw new AiraPersonalServerInstanceChangedError(discovery);
     }
     const request: PersonalServerPairingRequest = {
       code: pairingCode.trim(),

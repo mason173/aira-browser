@@ -26,7 +26,10 @@ import {
   createDefaultAiraPersonalServerConfig,
   resolveAiraPersonalServerConfig
 } from '../../common/models/AiraSyncModels';
-import { SyncExperienceActionOutcome } from '../../core/sync/SyncExperienceCoordinator';
+import {
+  SyncExperienceActionOutcome,
+  SyncPersonalServerReplacement
+} from '../../core/sync/SyncExperienceCoordinator';
 import { SyncSettingsRefreshSignal } from '../../core/sync/SyncSettingsRefreshSignal';
 import { resolveAppResourceText } from '../../core/resources/AppResourceText';
 
@@ -208,29 +211,39 @@ struct SyncPersonalServerConfigPage {
     };
   }
 
-  private pair(): void {
+  private pair(confirmed?: SyncPersonalServerReplacement): void {
     if (!this.canPair()) {
       return;
     }
     this.isBusy = true;
     this.statusText = resolveAppResourceText($r('app.string.settings_sync_self_host_status_connecting'));
-    void this.pairAndPersist().finally((): void => {
+    void this.pairAndPersist(confirmed).finally((): void => {
       this.isBusy = false;
     });
   }
 
-  private async pairAndPersist(): Promise<void> {
+  private async pairAndPersist(confirmed?: SyncPersonalServerReplacement): Promise<void> {
     let paired = false;
     try {
-      const config = await sharedSyncExperienceCoordinator.pairPersonalServer(
+      const result = await sharedSyncExperienceCoordinator.pairPersonalServer(
         this.baseUrl,
         this.pairingCode,
-        this.deviceName
+        this.deviceName,
+        confirmed
       );
+      if (result instanceof SyncPersonalServerReplacement) {
+        this.confirmReplacement(result);
+        return;
+      }
       paired = true;
       this.pairingCode = '';
-      this.applyConfig(config);
-      if (this.activateExperienceAfterPair) {
+      this.applyConfig(result.config);
+      let message: ResourceStr = $r('app.string.settings_sync_self_host_connected_credentials_message');
+      if (confirmed !== undefined) {
+        message = result.cleanupPending
+          ? $r('app.string.settings_sync_self_host_replaced_cleanup_pending')
+          : $r('app.string.settings_sync_self_host_replaced');
+      } else if (this.activateExperienceAfterPair) {
         const outcome: SyncExperienceActionOutcome =
           await sharedSyncExperienceCoordinator.completeConfiguredGoal('self_hosted');
         if (outcome.type !== 'completed') {
@@ -244,12 +257,11 @@ struct SyncPersonalServerConfigPage {
           return;
         }
         this.statusText = resolveAppResourceText($r('app.string.settings_sync_self_host_status_connected_sync'));
+        message = $r('app.string.settings_sync_self_host_connected_sync_message');
       }
       showCenteredAlertDialog({
         title: $r('app.string.settings_sync_self_host_connected_title'),
-        message: this.activateExperienceAfterPair
-          ? $r('app.string.settings_sync_self_host_connected_sync_message')
-          : $r('app.string.settings_sync_self_host_connected_credentials_message'),
+        message: message,
         autoCancel: true,
         secondaryButton: {
           value: $r('app.string.settings_sync_self_host_done'),
@@ -273,6 +285,21 @@ struct SyncPersonalServerConfigPage {
         this.refreshSignal.bump();
       }
     }
+  }
+
+  private confirmReplacement(replacement: SyncPersonalServerReplacement): void {
+    this.statusText = resolveAppResourceText($r('app.string.settings_sync_self_host_instance_changed'));
+    showCenteredAlertDialog({
+      title: $r('app.string.settings_sync_self_host_instance_changed'),
+      message: $r('app.string.settings_sync_self_host_replace_confirm',
+        replacement.previousInstanceId, replacement.instanceId),
+      autoCancel: true,
+      primaryButton: { value: $r('app.string.settings_sync_self_host_cancel'), action: () => {} },
+      secondaryButton: {
+        value: $r('app.string.settings_sync_self_host_pair_again'),
+        action: () => { this.pair(replacement); }
+      }
+    });
   }
 
   private applyConfig(config: AiraPersonalServerConfig): void {

@@ -12349,6 +12349,26 @@
       "value": "连接并配对"
     },
     {
+      "name": "settings_sync_self_host_instance_changed",
+      "value": "此地址的服务器实例已更换"
+    },
+    {
+      "name": "settings_sync_self_host_replace_confirm",
+      "value": "原实例：%1$s\n新实例：%2$s\n\n请确认是你重建的服务器。配对成功后将停止与原实例同步，保留本机数据。请在同步设置中手动启用新实例。"
+    },
+    {
+      "name": "settings_sync_self_host_pairing_changed",
+      "value": "配对信息已变化，请核对服务器地址后重新配对。"
+    },
+    {
+      "name": "settings_sync_self_host_replaced",
+      "value": "已与新实例配对。要开始同步，请返回同步设置，选择「私有化部署」。"
+    },
+    {
+      "name": "settings_sync_self_host_replaced_cleanup_pending",
+      "value": "已与新实例配对。历史记录同步状态尚未更新，请重新打开同步设置，确认后再开启同步。"
+    },
+    {
       "name": "settings_sync_self_host_pair_again",
       "value": "重新配对"
     },

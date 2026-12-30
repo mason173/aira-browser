@@ -9,6 +9,7 @@ import {
   AiraBookmarkHistoryDescriptor,
   AiraBookmarkSyncRemoteObservation,
   AiraDeferredSyncDomains,
+  AiraPersonalServerConfig,
   AiraSyncDomainRuntimeState,
   AiraSyncBaselineRecord,
   AiraSyncDomainId,
@@ -877,62 +878,58 @@ export class AiraSyncConfigStore {
       const normalizedBaseUrl = baseUrl.trim().replace(/\/+$/, '');
       const normalizedInstanceId = instanceId.trim();
       const sameInstance = previous.baseUrl === normalizedBaseUrl && previous.instanceId === normalizedInstanceId;
-      return {
-        sourceId: settings.sourceId,
-        bookmarkGenerationInitializedAt: settings.bookmarkGenerationInitializedAt,
-        remoteKind: settings.remoteKind,
-        bookmarkSyncEnabled: settings.bookmarkSyncEnabled,
-        personalizationSyncEnabled: settings.personalizationSyncEnabled,
-        providerStates: settings.providerStates,
-        additionalBackupEnabled: settings.additionalBackupEnabled,
-        additionalBackupRemoteKinds: settings.additionalBackupRemoteKinds,
-        additionalBackupIntervalDays: settings.additionalBackupIntervalDays,
-        webdav: settings.webdav,
-        huaweiCloud: settings.huaweiCloud,
-        huaweiSpace: settings.huaweiSpace,
-        selfHosted: {
-          baseUrl: normalizedBaseUrl,
-          instanceId: normalizedInstanceId,
-          protocolVersion: Math.floor(protocolVersion),
-          credentialId: credentialId.trim(),
-          deviceToken: deviceToken.trim(),
-          deviceName: deviceName.trim(),
-          remoteStatusCache: sameInstance ? previous.remoteStatusCache : null
-        },
-        updatedAt: Date.now(),
-        pendingBookmarkSyncAt: settings.pendingBookmarkSyncAt,
-        pendingBookmarkProviderSwitchFrom: settings.pendingBookmarkProviderSwitchFrom
-      };
+      const replaced = previous.instanceId.length > 0 && previous.instanceId !== normalizedInstanceId;
+      return this.buildSettingsWithPersonalServer(settings, {
+        baseUrl: normalizedBaseUrl,
+        instanceId: normalizedInstanceId,
+        protocolVersion: Math.floor(protocolVersion),
+        credentialId: credentialId.trim(),
+        deviceToken: deviceToken.trim(),
+        deviceName: deviceName.trim(),
+        remoteStatusCache: sameInstance ? previous.remoteStatusCache : null
+      }, replaced);
     });
   }
 
   async clearPersonalServerConfig(): Promise<AiraSyncSettings> {
     return this.mutateSettings((settings: AiraSyncSettings): AiraSyncSettings => {
-      const activeRemoved = settings.remoteKind === 'self_hosted';
-      const backupRemoteKinds = settings.additionalBackupRemoteKinds.filter(
-        (kind: AiraSyncProviderKind): boolean => kind !== 'self_hosted'
-      );
-      return {
-        sourceId: settings.sourceId,
-        bookmarkGenerationInitializedAt: settings.bookmarkGenerationInitializedAt,
-        remoteKind: activeRemoved ? 'none' : settings.remoteKind,
-        bookmarkSyncEnabled: activeRemoved ? false : settings.bookmarkSyncEnabled,
-        personalizationSyncEnabled: activeRemoved ? false : settings.personalizationSyncEnabled,
-        providerStates: settings.providerStates.filter((state: AiraSyncProviderRuntimeState): boolean => {
-          return state.remoteKind !== 'self_hosted';
-        }),
-        additionalBackupEnabled: settings.additionalBackupEnabled && backupRemoteKinds.length > 0,
-        additionalBackupRemoteKinds: backupRemoteKinds,
-        additionalBackupIntervalDays: settings.additionalBackupIntervalDays,
-        webdav: settings.webdav,
-        huaweiCloud: settings.huaweiCloud,
-        huaweiSpace: settings.huaweiSpace,
-        selfHosted: createDefaultAiraPersonalServerConfig(),
-        updatedAt: Date.now(),
-        pendingBookmarkSyncAt: activeRemoved ? 0 : settings.pendingBookmarkSyncAt,
-        pendingBookmarkProviderSwitchFrom: activeRemoved ? 'none' : settings.pendingBookmarkProviderSwitchFrom
-      };
+      return this.buildSettingsWithPersonalServer(settings, createDefaultAiraPersonalServerConfig(), true);
     });
+  }
+
+  // A rebuilt server can reuse the URL. Retire the old sync selection and runtime
+  // state in the same settings write that publishes the new credentials.
+  private buildSettingsWithPersonalServer(
+    settings: AiraSyncSettings,
+    config: AiraPersonalServerConfig,
+    removePrevious: boolean
+  ): AiraSyncSettings {
+    const activeRemoved = removePrevious && settings.remoteKind === 'self_hosted';
+    const backupRemoteKinds = removePrevious
+      ? settings.additionalBackupRemoteKinds.filter((kind: AiraSyncProviderKind): boolean => kind !== 'self_hosted')
+      : settings.additionalBackupRemoteKinds;
+    return {
+      sourceId: settings.sourceId,
+      bookmarkGenerationInitializedAt: settings.bookmarkGenerationInitializedAt,
+      remoteKind: activeRemoved ? 'none' : settings.remoteKind,
+      bookmarkSyncEnabled: activeRemoved ? false : settings.bookmarkSyncEnabled,
+      personalizationSyncEnabled: activeRemoved ? false : settings.personalizationSyncEnabled,
+      providerStates: removePrevious
+        ? settings.providerStates.filter((state: AiraSyncProviderRuntimeState): boolean => {
+            return state.remoteKind !== 'self_hosted';
+          })
+        : settings.providerStates,
+      additionalBackupEnabled: settings.additionalBackupEnabled && backupRemoteKinds.length > 0,
+      additionalBackupRemoteKinds: backupRemoteKinds,
+      additionalBackupIntervalDays: settings.additionalBackupIntervalDays,
+      webdav: settings.webdav,
+      huaweiCloud: settings.huaweiCloud,
+      huaweiSpace: settings.huaweiSpace,
+      selfHosted: config,
+      updatedAt: Date.now(),
+      pendingBookmarkSyncAt: activeRemoved ? 0 : settings.pendingBookmarkSyncAt,
+      pendingBookmarkProviderSwitchFrom: activeRemoved ? 'none' : settings.pendingBookmarkProviderSwitchFrom
+    };
   }
 
   async saveHuaweiCloudConfig(

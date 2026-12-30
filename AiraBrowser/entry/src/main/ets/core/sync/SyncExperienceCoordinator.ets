@@ -87,7 +87,34 @@ import { SyncWebdavProviderRole } from './SyncWebdavConfigViewModel';
 import { SyncFailurePresentationService } from './SyncFailurePresentationService';
 import { HUAWEI_SPACE_UNAVAILABLE_MESSAGE } from '../../services/sync/HuaweiCloudSyncErrorMessageService';
 import { WebNetworkAvailabilityService } from '../../services/web/WebNetworkAvailabilityService';
-import { AIRA_PERSONAL_SERVER_INSTANCE_SERVICE } from '../../services/sync/AiraPersonalServerInstanceService';
+import {
+  AIRA_PERSONAL_SERVER_INSTANCE_SERVICE,
+  AiraPersonalServerInstanceChangedError,
+  AiraPersonalServerPairingResult
+} from '../../services/sync/AiraPersonalServerInstanceService';
+import { resolveAppResourceText } from '../resources/AppResourceText';
+
+// Keep the confirmation bound to both ends of the change, without retaining either secret.
+export class SyncPersonalServerReplacement {
+  readonly baseUrl: string;
+  readonly previousInstanceId: string;
+  readonly previousCredentialId: string;
+  readonly instanceId: string;
+
+  constructor(previous: AiraPersonalServerConfig, instanceId: string) {
+    this.baseUrl = previous.baseUrl;
+    this.previousInstanceId = previous.instanceId;
+    this.previousCredentialId = previous.credentialId;
+    this.instanceId = instanceId;
+  }
+}
+
+export interface SyncPersonalServerPaired {
+  config: AiraPersonalServerConfig;
+  cleanupPending: boolean;
+}
+
+type SyncPersonalServerPairingOutcome = SyncPersonalServerPaired | SyncPersonalServerReplacement;
 
 export type SyncExperienceActionOutcomeType =
   | 'completed'
@@ -597,21 +624,40 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
   pairPersonalServer(
     baseUrl: string,
     pairingCode: string,
-    deviceName: string
-  ): Promise<AiraPersonalServerConfig> {
-    return this.automaticRuntime.runProviderTransition(async (): Promise<AiraPersonalServerConfig> => {
+    deviceName: string,
+    confirmed?: SyncPersonalServerReplacement
+  ): Promise<SyncPersonalServerPairingOutcome> {
+    return this.automaticRuntime.runProviderTransition(async (): Promise<SyncPersonalServerPairingOutcome> => {
       const settings = await this.syncConfigStore.initialize();
-      const activeInstance = settings.remoteKind === 'self_hosted'
-        ? resolveAiraPersonalServerConfig(settings).instanceId : '';
-      const result = await AIRA_PERSONAL_SERVER_INSTANCE_SERVICE.pair(
-        baseUrl, pairingCode, settings.sourceId, deviceName, activeInstance
-      );
+      const previous = resolveAiraPersonalServerConfig(settings);
+      const service = AIRA_PERSONAL_SERVER_INSTANCE_SERVICE;
+      if (confirmed !== undefined && (service.normalizeBaseUrl(baseUrl) !== confirmed.baseUrl ||
+        previous.baseUrl !== confirmed.baseUrl || previous.instanceId !== confirmed.previousInstanceId ||
+        previous.credentialId !== confirmed.previousCredentialId || confirmed.instanceId.length === 0)) {
+        throw new Error(resolveAppResourceText($r('app.string.settings_sync_self_host_pairing_changed')));
+      }
+      let result: AiraPersonalServerPairingResult;
+      try {
+        result = await service.pair(baseUrl, pairingCode, settings.sourceId, deviceName,
+          confirmed?.instanceId ?? previous.instanceId);
+      } catch (error) {
+        if (error instanceof AiraPersonalServerInstanceChangedError && error.discovery.baseUrl === previous.baseUrl) {
+          if (confirmed !== undefined) {
+            throw new Error(resolveAppResourceText($r('app.string.settings_sync_self_host_pairing_changed')));
+          }
+          // Release the transition queue while the user reviews the new identity.
+          return new SyncPersonalServerReplacement(previous, error.discovery.instanceId);
+        }
+        throw error as Error;
+      }
       const config = result.config;
       const saved = await this.syncConfigStore.savePersonalServerConfig(
         config.baseUrl, config.instanceId, config.protocolVersion,
         config.credentialId, config.deviceToken, config.deviceName
       );
-      return resolveAiraPersonalServerConfig(saved);
+      const cleanupPending = settings.remoteKind === 'self_hosted' && saved.remoteKind !== 'self_hosted'
+        ? await this.cleanupRemovedPersonalServer() : false;
+      return { config: resolveAiraPersonalServerConfig(saved), cleanupPending: cleanupPending };
     });
   }
 
@@ -619,17 +665,22 @@ export class SyncExperienceCoordinator implements AiraCloudBookmarkV4BootstrapTr
     return this.automaticRuntime.runProviderTransition(async (): Promise<ResourceStr | undefined> => {
       const settings = await this.syncConfigStore.initialize();
       await this.syncConfigStore.clearPersonalServerConfig();
-      if (settings.remoteKind === 'self_hosted') {
-        try {
-          this.automaticRuntime.cancelBookmarkAutomaticSync();
-          this.automaticRuntime.cancelPersonalizationAutomaticSync();
-          await this.reconcileHistoryAccountLifecycle();
-        } catch (_error) {
-          return $r('app.string.settings_sync_self_host_cleanup_pending');
-        }
+      if (settings.remoteKind === 'self_hosted' && await this.cleanupRemovedPersonalServer()) {
+        return $r('app.string.settings_sync_self_host_cleanup_pending');
       }
       return undefined;
     });
+  }
+
+  private async cleanupRemovedPersonalServer(): Promise<boolean> {
+    try {
+      this.automaticRuntime.cancelBookmarkAutomaticSync();
+      this.automaticRuntime.cancelPersonalizationAutomaticSync();
+      await this.reconcileHistoryAccountLifecycle();
+      return false;
+    } catch (_error) {
+      return true;
+    }
   }
 
   async configureWebdavAndActivate(

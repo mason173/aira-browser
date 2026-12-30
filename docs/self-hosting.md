@@ -27,3 +27,9 @@ and desktops can then use the same server for sync, Page Push, and Cross-device 
 
 Disconnecting a Personal Server removes its device credential and instance configuration from the client. It does not
 delete local browser data.
+
+If the phone's credential stops working, choose **Pair again** in the sync error dialog or open
+**Sync > Manage self-hosting**. Check the server address and enter the server's current pairing code.
+If you rebuilt the server at the same address, Aira shows the previous and new instance IDs. Confirm only if you
+recognize the change. After pairing with a replacement instance, select **Self-hosting** in Sync settings to resume
+sync. Renewing a credential on the same instance keeps your sync settings. Neither path requires reinstalling Aira.

@@ -265,3 +265,93 @@ test('account or instance replacements cannot inherit a deferred domain', async 
   await store.savePersonalServerConfig(newUrl, 'two', 1, 'pair', 'stub', 'test');
   checkPending(await restart(), 'self_hosted', false, false);
 });
+
+const serverUrl = 'https://server.invalid';
+const pairServer = (store, id, credential) =>
+  store.savePersonalServerConfig(serverUrl + '/', id, 1, credential, credential + '-token', 'Phone');
+
+async function pairedFixture(active = true) {
+  const context = await fixture(true);
+  const { store, writes } = context;
+  await pairServer(store, 'one', 'original');
+  if (active) await store.setActiveRemoteKind('self_hosted');
+  await store.markBookmarkGenerationInitialized(123);
+  await store.saveBookmarkSyncCompletion('self_hosted', observation('old-server'));
+  for (const domain of ['personalization', 'bookmark_backup', 'personalization_backup']) {
+    await store.saveProviderRuntimeState('self_hosted', 'healthy', '', true, domain, 'old-server');
+  }
+  await store.markBookmarkSyncPending(456);
+  writes.length = 0;
+  return context;
+}
+
+for (const active of [true, false]) {
+  test('a new instance at the same URL atomically retires the ' + (active ? 'active' : 'inactive') +
+    ' personal server without changing other providers', async () => {
+    const { store, writes, restart } = await pairedFixture(active);
+    const before = store.getCommittedSettings();
+    const previousId = store.getProviderId('self_hosted');
+    await pairServer(store, 'two', 'replacement');
+    assert.equal(writes.length, 1);
+    const saved = await restart();
+    assert.deepEqual(writes[0], structuredClone(saved));
+    assert.equal(saved.remoteKind, active ? 'none' : 'aira_cloud');
+    assert.equal(saved.bookmarkSyncEnabled, !active);
+    assert.equal(saved.personalizationSyncEnabled, !active);
+    assert.equal(saved.pendingBookmarkSyncAt, active ? 0 : 456);
+    assert.equal(saved.sourceId, before.sourceId);
+    assert.equal(saved.bookmarkGenerationInitializedAt, 123);
+    assert.equal(saved.additionalBackupEnabled, true);
+    assert.deepEqual(Array.from(saved.additionalBackupRemoteKinds), ['webdav']);
+    assert.deepEqual(saved.webdav, before.webdav);
+    assert.deepEqual(webdavState(saved), webdavState(before));
+    assert.deepEqual(saved.huaweiCloud, before.huaweiCloud);
+    assert.notEqual(store.getProviderId('self_hosted'), previousId);
+    assert.equal(saved.selfHosted.instanceId, 'two');
+    assert.equal(saved.selfHosted.credentialId, 'replacement');
+    assert.equal(saved.selfHosted.deviceToken, 'replacement-token');
+    assert.equal(saved.selfHosted.remoteStatusCache, null);
+    for (const domain of ['bookmark', 'personalization', 'bookmark_backup', 'personalization_backup']) {
+      const state = models.resolveAiraSyncDomainRuntimeState(saved, 'self_hosted', domain);
+      assert.deepEqual(structuredClone(state), structuredClone(models.createAiraSyncDomainRuntimeState()));
+    }
+  });
+}
+
+test('personal server credential rotation keeps the active domains, pending work and status cache', async () => {
+  const { store, writes, restart } = await pairedFixture();
+  const before = store.getCommittedSettings();
+  await pairServer(store, 'one', 'renewed');
+  assert.equal(writes.length, 1);
+  const saved = await restart();
+  assert.equal(saved.selfHosted.credentialId, 'renewed');
+  assert.equal(saved.selfHosted.deviceToken, 'renewed-token');
+  assert.equal(saved.selfHosted.remoteStatusCache.commitId, 'old-server');
+  assert.deepEqual(saved.providerStates, before.providerStates);
+  assert.equal(saved.remoteKind, 'self_hosted');
+  assert.equal(saved.bookmarkSyncEnabled, true);
+  assert.equal(saved.personalizationSyncEnabled, true);
+  assert.equal(saved.pendingBookmarkSyncAt, 456);
+  assert.equal(store.isPersonalizationTargetCurrent(before, 'self_hosted'), false);
+});
+
+test('a failed personal server replacement restores the old pairing and selection through restart', async () => {
+  const { store, adapter, restart } = await pairedFixture();
+  const before = await restart();
+  adapter.failAfterPut = true;
+  await assert.rejects(pairServer(store, 'two', 'replacement'), /flush failure/);
+  assert.deepEqual(store.getCommittedSettings(), before);
+  assert.deepEqual(await restart(), before);
+});
+
+test('explicit disconnect removes the pairing and active selection without touching WebDAV', async () => {
+  const { store, writes, restart } = await pairedFixture();
+  const before = store.getCommittedSettings();
+  await store.clearPersonalServerConfig();
+  assert.equal(writes.length, 1);
+  const saved = await restart();
+  assert.equal(saved.remoteKind, 'none');
+  assert.deepEqual(structuredClone(saved.selfHosted), structuredClone(models.createDefaultAiraPersonalServerConfig()));
+  assert.deepEqual(saved.webdav, before.webdav);
+  assert.deepEqual(webdavState(saved), webdavState(before));
+});
